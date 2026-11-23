@@ -51,5 +51,6 @@ LEGAL
   SDL3: zlib licence (licenses/SDL3.txt). MoltenVK: Apache 2.0 licence (licenses/MoltenVK.txt).
   xBR-lv2 by Hyllian: MIT licence (licenses/xBR-lv2.txt).
   Launcher fonts: Roboto (SIL Open Font License, licenses/Roboto-OFL.txt) and Material Symbols
-  (Apache License 2.0, licenses/MaterialSymbols-Apache-2.0.txt).
+  (Apache License 2.0, licenses/MaterialSymbols-Apache-2.0.txt), drawn with stb_truetype by Sean Barrett
+  (MIT licence or public domain, licenses/stb.txt).
   Team Buddies and its data, names and trademarks belong to their owners.

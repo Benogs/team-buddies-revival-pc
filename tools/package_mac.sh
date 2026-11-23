@@ -50,7 +50,12 @@ for f in TeamBuddies TeamBuddiesLauncher $LIBS; do codesign --verify --strict "$
 
 # archive into a temp file, then swap it in (a failed run never leaves a half-written archive)
 mkdir -p "$DIST"
-COPYFILE_DISABLE=1 tar -C "$STAGE" --uid 0 --gid 0 --numeric-owner -czf "$DIST/$NAME.tar.gz.partial" "$NAME"
+# no extended attributes, ACLs or Mac metadata (com.apple.provenance and the like would land in pax headers, which
+# GNU tar warns about on every file); COPYFILE_DISABLE alone only stops the ._ files
+COPYFILE_DISABLE=1 tar -C "$STAGE" --uid 0 --gid 0 --numeric-owner --no-xattrs --no-acls --no-mac-metadata \
+    -czf "$DIST/$NAME.tar.gz.partial" "$NAME"
+if gzip -dc "$DIST/$NAME.tar.gz.partial" | LC_ALL=C grep -aq 'LIBARCHIVE\.xattr\|SCHILY\.xattr\|SCHILY\.acl'; then
+    echo "the archive still carries extended attributes"; rm -f "$DIST/$NAME.tar.gz.partial"; exit 1; fi
 mv "$DIST/$NAME.tar.gz.partial" "$DIST/$NAME.tar.gz"
 
 # SHA256SUMS.txt: this archive's line replaced, the other packages' kept
