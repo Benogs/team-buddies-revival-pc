@@ -598,6 +598,12 @@ static std::string branch_cond(u32 i) {
     return "false";
 }
 
+// Runtime hooks called when a game function returns (declared in runtime/rec.h), for port options that change
+// what the game computes. ENG 800AAA14 builds the view frustum's planes; the widescreen hack opens the side ones.
+static const struct { const char* img; u32 entry; const char* hook; } k_return_hooks[] = {
+    {"ENG", 0x800AAA14u, "rt_hook_frustum_planes"},
+};
+
 struct Emitter {
     std::ostringstream o;
     int ii;
@@ -653,6 +659,9 @@ struct Emitter {
         }
         const bool escapes = lw_ra && !sw_ra;
         const std::string unwind = "if (c->escape) { if (c->escape == ra_entry) c->escape = 0; return; }";
+        std::string ret_hook;
+        for (const auto& h : k_return_hooks)
+            if (im.id == h.img && f->entry == h.entry) ret_hook = std::string(h.hook) + "(c);";
         o << "void " << fname(ii, f->entry) << "(CPU* c) {\n";
         o << "    const u32 ra_entry = c->r[31]; (void)ra_entry;\n";
         o << "    SAFEPOINT();\n";
@@ -780,10 +789,12 @@ struct Emitter {
                 if (rs == 31 && escapes) {
                     line("{ const u32 t = c->r[31];");
                     line(delay_code(a), 2);
+                    line(ret_hook, 2);
                     line("if (t != ra_entry) c->escape = t;", 2);
                     line("return; }", 2);
                 } else if (rs == 31) {
                     line(delay_code(a));
+                    line(ret_hook);
                     line("return;");
                 } else if (OP(prev) == 9 && RS(prev) == 0 && RT(prev) == rs) {
                     u32 t = (u32)SIMM(prev);

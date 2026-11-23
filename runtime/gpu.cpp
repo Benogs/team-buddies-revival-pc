@@ -37,8 +37,29 @@ u16* gpu_vram() { return s_vram; }
 
 void gpu_init() {
     s_vram = new u16[1024 * 512];
+    gpu_power_on();
+}
+
+// everything as at power-on (GP1(00) below keeps VRAM and the rest): the soft reset that starts an online
+// session; the renderer's own copy of VRAM is cleared too
+void gpu_power_on() {
     memset(s_vram, 0, 1024 * 512 * 2);
+    icons_vram_changed(); // the HD text / icon lookups keyed on the old VRAM are stale now
+    hd_text_vram_changed();
     gpu_reset();
+    s_tex_disable_allowed = false;
+    s_field = 0;
+    memset(s_cmd, 0, sizeof s_cmd);
+    s_cmd_need = 0;
+    s_polyline = false;
+    s_up_x = s_up_y = s_up_w = s_up_h = s_up_n = s_up_total = 0;
+    s_up_buf.clear();
+    s_dn_x = s_dn_y = s_dn_w = s_dn_h = s_dn_i = s_dn_total = 0;
+    s_gpuread = 0;
+    if (g_renderer) {
+        g_renderer->vram_write(0, 0, 1024, 512, s_vram, st);
+        g_renderer->flush();
+    }
 }
 
 void gpu_reset() {
@@ -106,8 +127,17 @@ DisplayInfo gpu_display() {
 void gpu_vblank() {
     s_field ^= 1;
     if (g_renderer) {
-        DisplayInfo d = gpu_display();
-        if (!interp_present(d)) g_renderer->present(d); // frame_rate 60: an in-between frame instead
+        static bool held = false;
+        if (netplay_warping()) { // an online session starting: the game runs ahead, the window keeps its picture
+            g_renderer->flush();
+            platform_hold_frame();
+            held = true;
+        } else {
+            if (held) interp_reset(); // nothing of the frames nobody saw is blended in
+            held = false;
+            DisplayInfo d = gpu_display();
+            if (!interp_present(d)) g_renderer->present(d); // frame_rate 60: an in-between frame instead
+        }
     }
     extern u64 g_dbg_frames;
     icons_frame_start(g_dbg_frames + 1);
@@ -145,6 +175,7 @@ static void draw_polygon() {
         st.clut = (u16)(uvw[0] >> 16);
         set_texpage(uvw[1] >> 16);
     }
+    if (g_gpu_skip_draw) return; // online: another player's view (the state above is still set, as the game expects)
     int flags = (tex ? PF_TEXTURED : 0) | (semi ? PF_SEMI : 0) | (raw && tex ? PF_RAW : 0) | (gouraud ? PF_GOURAUD : 0);
     if (tex && (s_e1 & 0x800) && s_tex_disable_allowed) flags &= ~PF_TEXTURED;
     GpuDrawState ds = st;
@@ -180,6 +211,7 @@ static void draw_rect() {
     s32 x = sx11(xy) + s_offx, y = sx11(xy >> 16) + s_offy;
     u8 u = 0, vv = 0;
     if (tex) { u32 uv = s_cmd[i++]; u = (u8)uv; vv = (u8)(uv >> 8); st.clut = (u16)(uv >> 16); }
+    if (g_gpu_skip_draw) return;
     s32 w, h;
     switch (size) {
     case 0: { u32 wh = s_cmd[i++]; w = wh & 0x3FF; h = (wh >> 16) & 0x1FF; break; }
@@ -203,6 +235,7 @@ static void draw_rect() {
 }
 
 static void draw_line_seg(u32 c0, u32 xy0, u32 c1, u32 xy1, bool semi, bool gouraud) {
+    if (g_gpu_skip_draw) return;
     Vertex a, b;
     a.x = sx11(xy0) + s_offx; a.y = sx11(xy0 >> 16) + s_offy;
     b.x = sx11(xy1) + s_offx; b.y = sx11(xy1 >> 16) + s_offy;
@@ -255,6 +288,7 @@ static void exec_command() {
     switch (c) {
     case 0x00: case 0x01: break;
     case 0x02: {
+        if (g_gpu_skip_draw) break;
         u32 xy = s_cmd[1], wh = s_cmd[2];
         int x = xy & 0x3F0, y = (xy >> 16) & 0x1FF;
         int fw = ((wh & 0x3FF) + 0xF) & ~0xF, fh = (wh >> 16) & 0x1FF;

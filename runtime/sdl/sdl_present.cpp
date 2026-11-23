@@ -6,6 +6,7 @@
 #include "../platform_common.h"
 #include "shaders_spirv.inc"
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 static SDL_GPUDevice* s_gpu;
@@ -21,10 +22,8 @@ static SDL_GPUTexture* s_image;        // CPU-made pictures (software renderer, 
 static SDL_GPUTransferBuffer* s_image_up;
 static int s_image_w, s_image_h;
 static SDL_GPUGraphicsPipeline* s_pipe_ov_window, * s_pipe_ov_shot; // the FPS counter's chip (premultiplied alpha)
-static SDL_GPUTexture* s_ov;
-static SDL_GPUTransferBuffer* s_ov_up;
-static int s_ov_w, s_ov_h;
-static unsigned s_ov_version;
+struct OverlayTex { SDL_GPUTexture* tex; SDL_GPUTransferBuffer* up; int w, h; unsigned version; };
+static OverlayTex s_ov[2]; // the chips over the picture: the FPS counter, the notices
 
 SDL_GPUDevice* sdl_gpu() { return s_gpu; }
 
@@ -104,7 +103,7 @@ static SDL_GPUSampler* make_sampler(SDL_GPUFilter filter) {
 // vsync on: every frame shown, at a refresh. Off: the newest frame at each refresh without tearing (as DXGI's
 // flip model in a window does), else right away.
 static void apply_present_mode() {
-    const int want = g_settings.vsync ? 1 : 0;
+    const int want = settings_vsync(g_settings) ? 1 : 0;
     if (!s_claimed || want == s_vsync) return;
     s_vsync = want;
     SDL_Window* w = sdl_window();
@@ -127,8 +126,11 @@ void sdl_present_shutdown() {
     if (s_shot_dl) SDL_ReleaseGPUTransferBuffer(s_gpu, s_shot_dl);
     if (s_image) SDL_ReleaseGPUTexture(s_gpu, s_image);
     if (s_image_up) SDL_ReleaseGPUTransferBuffer(s_gpu, s_image_up);
-    if (s_ov) SDL_ReleaseGPUTexture(s_gpu, s_ov);
-    if (s_ov_up) SDL_ReleaseGPUTransferBuffer(s_gpu, s_ov_up);
+    for (OverlayTex& t : s_ov) {
+        if (t.tex) SDL_ReleaseGPUTexture(s_gpu, t.tex);
+        if (t.up) SDL_ReleaseGPUTransferBuffer(s_gpu, t.up);
+        t = {};
+    }
     if (s_pipe_window) SDL_ReleaseGPUGraphicsPipeline(s_gpu, s_pipe_window);
     if (s_pipe_shot) SDL_ReleaseGPUGraphicsPipeline(s_gpu, s_pipe_shot);
     if (s_pipe_ov_window) SDL_ReleaseGPUGraphicsPipeline(s_gpu, s_pipe_ov_window);
@@ -139,11 +141,11 @@ void sdl_present_shutdown() {
     SDL_DestroyGPUDevice(s_gpu);
     s_gpu = nullptr;
     s_claimed = false;
-    s_shot = s_image = s_ov = nullptr;
-    s_shot_dl = s_image_up = s_ov_up = nullptr;
+    s_shot = s_image = nullptr;
+    s_shot_dl = s_image_up = nullptr;
     s_pipe_window = s_pipe_shot = s_pipe_ov_window = s_pipe_ov_shot = nullptr;
     s_point = s_linear = nullptr;
-    s_shot_w = s_shot_h = s_image_w = s_image_h = s_ov_w = s_ov_h = 0;
+    s_shot_w = s_shot_h = s_image_w = s_image_h = 0;
     s_vsync = -1;
 }
 
@@ -162,8 +164,15 @@ void sdl_present_init() {
             return;
         }
         s_claimed = true;
+#ifdef __APPLE__
+        // SDL sizes the swapchain by the frames in flight (at least 2 images). In fullscreen macOS shows the
+        // drawables straight on the display and holds both of 2 for ~2 vblanks, so with 1 in flight every
+        // acquire waits 2 vblanks: 30 fps, half speed. 3 in flight = 3 images; the game's own timer still paces.
+        SDL_SetGPUAllowedFramesInFlight(s_gpu, 3);
+#else
         // one frame in flight, as with DXGI: the picture shown is the newest one drawn
         SDL_SetGPUAllowedFramesInFlight(s_gpu, 1);
+#endif
         apply_present_mode();
     }
     SDL_GPUShader* vs = sdl_shader("vs_present");
@@ -217,12 +226,12 @@ static bool shot_target(int w, int h) {
     return false;
 }
 
-// the FPS counter's chip into s_ov (copied when it changed); false if there is nothing to draw
-static bool overlay_upload(SDL_GPUCommandBuffer* cmd, const FpsOverlay* o) {
+// a chip into its texture (copied when it changed); false if there is nothing to draw
+static bool overlay_upload(SDL_GPUCommandBuffer* cmd, const FpsOverlay* o, OverlayTex& t) {
     if (!o || !s_pipe_ov_shot) return false;
-    if (!s_ov || s_ov_w != o->w || s_ov_h != o->h) {
-        if (s_ov) SDL_ReleaseGPUTexture(s_gpu, s_ov);
-        if (s_ov_up) SDL_ReleaseGPUTransferBuffer(s_gpu, s_ov_up);
+    if (!t.tex || t.w != o->w || t.h != o->h) {
+        if (t.tex) SDL_ReleaseGPUTexture(s_gpu, t.tex);
+        if (t.up) SDL_ReleaseGPUTransferBuffer(s_gpu, t.up);
         SDL_GPUTextureCreateInfo ti = {};
         ti.type = SDL_GPU_TEXTURETYPE_2D;
         ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -231,48 +240,48 @@ static bool overlay_upload(SDL_GPUCommandBuffer* cmd, const FpsOverlay* o) {
         ti.height = (Uint32)o->h;
         ti.layer_count_or_depth = 1;
         ti.num_levels = 1;
-        s_ov = SDL_CreateGPUTexture(s_gpu, &ti);
+        t.tex = SDL_CreateGPUTexture(s_gpu, &ti);
         SDL_GPUTransferBufferCreateInfo bi = {};
         bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
         bi.size = (Uint32)o->w * (Uint32)o->h * 4;
-        s_ov_up = SDL_CreateGPUTransferBuffer(s_gpu, &bi);
-        s_ov_w = o->w;
-        s_ov_h = o->h;
-        s_ov_version = o->version - 1; // copy it below
-        if (!s_ov || !s_ov_up) {
-            log_once("gpu fps", "gpu: no FPS counter texture (%s)\n", SDL_GetError());
-            if (s_ov) SDL_ReleaseGPUTexture(s_gpu, s_ov);
-            if (s_ov_up) SDL_ReleaseGPUTransferBuffer(s_gpu, s_ov_up);
-            s_ov = nullptr;
-            s_ov_up = nullptr;
-            s_ov_w = s_ov_h = 0;
+        t.up = SDL_CreateGPUTransferBuffer(s_gpu, &bi);
+        t.w = o->w;
+        t.h = o->h;
+        t.version = o->version - 1; // copy it below
+        if (!t.tex || !t.up) {
+            log_once("gpu fps", "gpu: no overlay texture (%s)\n", SDL_GetError());
+            if (t.tex) SDL_ReleaseGPUTexture(s_gpu, t.tex);
+            if (t.up) SDL_ReleaseGPUTransferBuffer(s_gpu, t.up);
+            t.tex = nullptr;
+            t.up = nullptr;
+            t.w = t.h = 0;
             return false;
         }
     }
-    if (s_ov_version == o->version) return true;
-    u8* p = (u8*)SDL_MapGPUTransferBuffer(s_gpu, s_ov_up, true);
+    if (t.version == o->version) return true;
+    u8* p = (u8*)SDL_MapGPUTransferBuffer(s_gpu, t.up, true);
     if (!p) return false;
     memcpy(p, o->rgba, (size_t)o->w * o->h * 4);
-    SDL_UnmapGPUTransferBuffer(s_gpu, s_ov_up);
+    SDL_UnmapGPUTransferBuffer(s_gpu, t.up);
     SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureTransferInfo src = {};
-    src.transfer_buffer = s_ov_up;
+    src.transfer_buffer = t.up;
     src.pixels_per_row = (Uint32)o->w;
     src.rows_per_layer = (Uint32)o->h;
     SDL_GPUTextureRegion dst = {};
-    dst.texture = s_ov;
+    dst.texture = t.tex;
     dst.w = (Uint32)o->w;
     dst.h = (Uint32)o->h;
     dst.d = 1;
     SDL_UploadToGPUTexture(cp, &src, &dst, true);
     SDL_EndGPUCopyPass(cp);
-    s_ov_version = o->version;
+    t.version = o->version;
     return true;
 }
 
 static void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int tw, int th, SDL_GPUGraphicsPipeline* pipe,
                  SDL_GPUTexture* tex, float u0, float v0, float u1, float v1, int native_h, bool enabled,
-                 SDL_GPUGraphicsPipeline* ov_pipe, const FpsOverlay* ov) {
+                 SDL_GPUGraphicsPipeline* ov_pipe, const FpsOverlay* const ovs[2]) {
     SDL_GPUColorTargetInfo ct = {};
     ct.texture = target;
     ct.clear_color = {0, 0, 0, 1};
@@ -292,13 +301,15 @@ static void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int tw, int 
         SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
         SDL_DrawGPUPrimitives(rp, 4, 1, 0, 0);
     }
-    if (ov && ov_pipe) {
+    for (int i = 0; i < 2 && ov_pipe; i++) {
+        const FpsOverlay* ov = ovs[i];
+        if (!ov) continue;
         SDL_GPUViewport vp = {(float)ov->x, (float)ov->y, (float)ov->w, (float)ov->h, 0, 1};
         SDL_SetGPUViewport(rp, &vp);
         SDL_BindGPUGraphicsPipeline(rp, ov_pipe);
         const float rect[4] = {0, 0, 1, 1};
         SDL_PushGPUVertexUniformData(cmd, 0, rect, sizeof rect);
-        SDL_GPUTextureSamplerBinding b = {s_ov, s_point};
+        SDL_GPUTextureSamplerBinding b = {s_ov[i].tex, s_point};
         SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
         SDL_DrawGPUPrimitives(rp, 4, 1, 0, 0);
     }
@@ -316,8 +327,9 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
     apply_present_mode();
     if (tex_w <= 0 || tex_h <= 0) tex = nullptr;
     SDL_GPUCommandBuffer* cmd = sdl_cmd();
-    const FpsOverlay* ov = fps_overlay(wh);
-    if (!overlay_upload(cmd, ov)) ov = nullptr;
+    const FpsOverlay* ov[2] = {fps_overlay(wh), notice_overlay(ww, wh)};
+    for (int i = 0; i < 2; i++)
+        if (!overlay_upload(cmd, ov[i], s_ov[i])) ov[i] = nullptr;
     const bool shot = shot_due() && shot_target(ww, wh);
     if (shot) {
         draw(cmd, s_shot, ww, wh, s_pipe_shot, tex, u0, v0, u1, v1, native_h, enabled, s_pipe_ov_shot, ov);
@@ -348,7 +360,18 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
             shown = true;
         }
     }
+    const long long t_sub = plat_ticks();
     sdl_submit(shot);
+    static int present_log = getenv("TB_PRESENT_LOG") ? atoi(getenv("TB_PRESENT_LOG")) : 0; // debug: the first n presents
+    if (present_log > 0 && s_claimed) {
+        present_log--;
+        static long long prev = 0;
+        const long long now = plat_ticks();
+        auto ms = [](long long t) { return (double)t * 1000.0 / (double)plat_tick_hz(); };
+        plog("present: +%.2f ms since the last, acquire %.2f ms, submit %.2f ms\n", prev ? ms(now - prev) : 0.0,
+             ms(g_present_wait), ms(now - t_sub));
+        prev = now;
+    }
     if (shown) fps_frame_presented();
     if (shot) {
         if (const u8* p = (const u8*)SDL_MapGPUTransferBuffer(s_gpu, s_shot_dl, false)) {

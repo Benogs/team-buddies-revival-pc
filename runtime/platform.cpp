@@ -100,6 +100,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_KEYDOWN:
         if (!(l & (1 << 30)) && w >= VK_F1 && w <= VK_F12) hotkey((int)(w - VK_F1) + 1, GetKeyState(VK_SHIFT) < 0);
         return 0;
+    case WM_CHAR: online_menu_char((u32)w, (l & (1 << 30)) != 0); return 0; // the host address (online_menu.cpp)
     }
     return DefWindowProc(h, m, w, l);
 }
@@ -116,12 +117,10 @@ static ID3D11Buffer* s_cb;
 static ID3D11Texture2D* s_sw_tex;
 static ID3D11ShaderResourceView* s_sw_srv;
 static int s_sw_w, s_sw_h;
-static ID3D11PixelShader* s_ps_overlay;   // the FPS counter's chip
+static ID3D11PixelShader* s_ps_overlay;   // the chips over the picture
 static ID3D11BlendState* s_blend_premul;
-static ID3D11Texture2D* s_ov_tex;
-static ID3D11ShaderResourceView* s_ov_srv;
-static int s_ov_w, s_ov_h;
-static unsigned s_ov_version;
+struct OverlayTex { ID3D11Texture2D* tex; ID3D11ShaderResourceView* srv; int w, h; unsigned version; };
+static OverlayTex s_ov[2];                // the FPS counter, the notices
 
 ID3D11Device* d3d_device() { return s_dev; }
 ID3D11DeviceContext* d3d_context() { return s_ctx; }
@@ -290,14 +289,13 @@ static void capture_backbuffer() {
     bb->Release();
 }
 
-// the FPS counter over the window's top-left corner (show_fps)
-static void draw_fps_counter(int wh) {
-    const FpsOverlay* o = fps_overlay(wh);
+// a chip over the window: the FPS counter in the top-left corner (show_fps), the notices at the top
+static void draw_overlay(const FpsOverlay* o, OverlayTex& t) {
     if (!o || !s_ps_overlay || !s_blend_premul) return;
-    if (!s_ov_tex || s_ov_w != o->w || s_ov_h != o->h) {
-        if (s_ov_srv) s_ov_srv->Release();
-        if (s_ov_tex) s_ov_tex->Release();
-        s_ov_srv = nullptr;
+    if (!t.tex || t.w != o->w || t.h != o->h) {
+        if (t.srv) t.srv->Release();
+        if (t.tex) t.tex->Release();
+        t.srv = nullptr;
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = o->w;
         td.Height = o->h;
@@ -308,16 +306,16 @@ static void draw_fps_counter(int wh) {
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SUBRESOURCE_DATA init = {o->rgba, (UINT)o->w * 4, 0};
-        if (FAILED(s_dev->CreateTexture2D(&td, &init, &s_ov_tex))) { s_ov_tex = nullptr; return; }
-        s_dev->CreateShaderResourceView(s_ov_tex, nullptr, &s_ov_srv);
-        s_ov_w = o->w;
-        s_ov_h = o->h;
-        s_ov_version = o->version;
+        if (FAILED(s_dev->CreateTexture2D(&td, &init, &t.tex))) { t.tex = nullptr; return; }
+        s_dev->CreateShaderResourceView(t.tex, nullptr, &t.srv);
+        t.w = o->w;
+        t.h = o->h;
+        t.version = o->version;
     }
-    if (!s_ov_srv) return;
-    if (s_ov_version != o->version) {
-        s_ctx->UpdateSubresource(s_ov_tex, 0, nullptr, o->rgba, o->w * 4, 0);
-        s_ov_version = o->version;
+    if (!t.srv) return;
+    if (t.version != o->version) {
+        s_ctx->UpdateSubresource(t.tex, 0, nullptr, o->rgba, o->w * 4, 0);
+        t.version = o->version;
     }
     D3D11_VIEWPORT vp = {(float)o->x, (float)o->y, (float)o->w, (float)o->h, 0, 1};
     s_ctx->RSSetViewports(1, &vp);
@@ -328,7 +326,7 @@ static void draw_fps_counter(int wh) {
     s_ctx->VSSetShader(s_vs, nullptr, 0);
     s_ctx->VSSetConstantBuffers(0, 1, &s_cb);
     s_ctx->PSSetShader(s_ps_overlay, nullptr, 0);
-    s_ctx->PSSetShaderResources(0, 1, &s_ov_srv);
+    s_ctx->PSSetShaderResources(0, 1, &t.srv);
     s_ctx->PSSetSamplers(0, 1, &s_point);
     s_ctx->OMSetBlendState(s_blend_premul, nullptr, 0xFFFFFFFF);
     s_ctx->OMSetDepthStencilState(nullptr, 0);
@@ -382,7 +380,8 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
         ID3D11ShaderResourceView* none = nullptr;
         s_ctx->PSSetShaderResources(0, 1, &none);
     }
-    draw_fps_counter(wh);
+    draw_overlay(fps_overlay(wh), s_ov[0]);
+    draw_overlay(notice_overlay(ww, wh), s_ov[1]);
     if (shot_due()) capture_backbuffer();
     LARGE_INTEGER p0, p1;
     QueryPerformanceCounter(&p0);
@@ -421,6 +420,12 @@ void platform_present_image(const u32* rgba, int w, int h, int stride, bool enab
         s_ctx->Unmap(s_sw_tex, 0);
     }
     d3d_present_texture(s_sw_srv, 0, 0, 1, 1, w, h, h, enabled);
+}
+
+void platform_hold_frame() {
+    s_ctx->Flush(); // the frame's drawing goes to the GPU as a present would send it
+    platform_frame_pace();
+    platform_pump();
 }
 
 // refresh rate of the monitor the window is on (checked at most once a second)
@@ -649,6 +654,8 @@ static DWORD WINAPI watchdog(void*) {
 u32 g_watch_lo, g_watch_len;
 
 void watch_hit(u32 a, u32 v, int size) {
+    static const long long from = getenv("TB_WATCH_FROM") ? atoll(getenv("TB_WATCH_FROM")) : 0; // from that vblank on
+    if ((long long)g_dbg_frames < from) return;
     static int hits = 0;
     if (++hits > 20) return;
     static bool sym = false;

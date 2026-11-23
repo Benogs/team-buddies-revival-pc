@@ -108,11 +108,47 @@ void write_png(const std::string& path, const u8* rgba, int w, int h, int pitch)
 
 static bool s_shot_request;
 static int s_shot_counter;
+// counted from boot (the soft reset that starts or ends an online session counts from 0 again, so test scripts
+// and the intro skip line up with a fresh boot)
+static int s_shot_frame = 0, s_input_frame = 0;
+static int s_intro_phase = -1, s_intro_quiet = 0, s_intro_tick = 0; // -1 = not set up yet
+void platform_common_reset() {
+    s_shot_frame = s_input_frame = 0;
+    s_intro_phase = -1;
+    s_intro_quiet = s_intro_tick = 0;
+}
+
+// test harness: TB_SHOT_VBLANK="7000:16" saves the first 16 presents from vblank 7000 on (in-between frames
+// included); "7000:16,8000:16" several such bursts, in order
+struct ShotBurst { long long from, left; };
+static std::vector<ShotBurst>& shot_bursts() {
+    static std::vector<ShotBurst> b;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char* e = getenv("TB_SHOT_VBLANK"))
+            for (const char* p = e; *p;) {
+                long long from, n;
+                int used = 0;
+                if (sscanf(p, "%lld:%lld%n", &from, &n, &used) == 2 && used > 0) { b.push_back({from, n}); p += used; }
+                else p++;
+            }
+    }
+    return b;
+}
+
+// a burst is due within two vblanks or running (TB_UNLOCKED_STEPS only draws its extra frames then)
+static bool shot_burst_near() {
+    extern u64 g_dbg_frames;
+    for (const ShotBurst& b : shot_bursts())
+        if (b.left > 0) return (long long)g_dbg_frames + 2 >= b.from;
+    return false;
+}
 
 bool shot_due() {
     // F12, or every N frames when TB_SHOT_EVERY is set (debugging aid)
     static int every = getenv("TB_SHOT_EVERY") ? atoi(getenv("TB_SHOT_EVERY")) : 0;
-    static int frame = 0;
+    int& frame = s_shot_frame;
     static std::vector<int> at; // TB_SHOT_AT="1650,2000,4250": screenshots at those frames
     static bool at_parsed = false;
     if (!at_parsed) {
@@ -128,11 +164,12 @@ bool shot_due() {
     }
     ++frame;
     bool shot_at = std::find(at.begin(), at.end(), frame) != at.end();
-    // TB_SHOT_VBLANK="7000:16": the first 16 presents from vblank 7000 on (in-between frames included)
-    static long long sv_from = -1, sv_left = 0;
-    if (sv_from < 0) { const char* e = getenv("TB_SHOT_VBLANK"); sv_from = 0; if (e) sscanf(e, "%lld:%lld", &sv_from, &sv_left); }
     extern u64 g_dbg_frames;
-    if (sv_left > 0 && (long long)g_dbg_frames >= sv_from) { shot_at = true; sv_left--; }
+    for (ShotBurst& b : shot_bursts())
+        if (b.left > 0) {
+            if ((long long)g_dbg_frames >= b.from) { shot_at = true; b.left--; }
+            break; // in order: one burst at a time
+        }
     if (!(s_shot_request || shot_at || (every > 0 && frame % every == 0))) return false;
     s_shot_request = false;
     return true;
@@ -189,6 +226,9 @@ static bool s_fast;
 
 bool platform_fast() { return s_fast; }
 
+// netplay, a machine ahead of the others: the frames to come are due this much later
+void platform_pace_shift(int us) { if (s_freq) s_next += s_freq * us / 1000000; }
+
 void platform_frame_pace() {
     if (!s_freq) { s_freq = plat_tick_hz(); s_next = plat_ticks(); }
     if (s_fast) { s_next = plat_ticks(); return; }
@@ -213,8 +253,11 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
     if (!s_freq) { s_freq = plat_tick_hz(); s_next = plat_ticks(); }
     if (s_fast) {
         // fast-forward and the test harness: no waiting; TB_UNLOCKED_STEPS=n shows n evenly spaced moments
+        // (with TB_SHOT_VBLANK only around its bursts, so the way there runs faster)
         static int steps = getenv("TB_UNLOCKED_STEPS") ? std::clamp(atoi(getenv("TB_UNLOCKED_STEPS")), 1, 16) : 1;
-        for (int i = 1; i <= steps; i++) if (!draw((double)i / steps)) break;
+        static const bool bursts = getenv("TB_SHOT_VBLANK") != nullptr;
+        const int n = bursts && !shot_burst_near() ? 1 : steps;
+        for (int i = 1; i <= n; i++) if (!draw((double)i / n)) break;
         s_next = plat_ticks();
         platform_pump();
         return;
@@ -226,7 +269,7 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
     long long now = plat_ticks();
     if (now > s_next + s_freq / 10) { s_next = now; start = now - period; } // fell behind
     const int hz = platform_refresh_hz();
-    const bool vs = g_settings.vsync;
+    const bool vs = settings_vsync(g_settings);
     const int cap = fps > 0 ? fps : hz;
     const double per = (double)hz / cap; // refreshes per frame
     const int whole = std::clamp((int)std::lround(per), 1, g_sync_interval_max);
@@ -300,7 +343,7 @@ void poll_input() {
     for (int p = 0; p < 4; p++) { g_pads[p].buttons = 0; g_pads[p].connected = false; g_pads[p].lx = g_pads[p].ly = g_pads[p].rx = g_pads[p].ry = 0x80; }
     g_pads[0].connected = true; // keyboard is always player 1
     const bool focus = plat_focused();
-    if (focus) {
+    if (focus && !online_menu_typing()) { // typing a host address: the letters are not buttons
         static const struct { PlatKey k; u16 b; } km[] = {
             {PK_UP, PAD_UP}, {PK_DOWN, PAD_DOWN}, {PK_LEFT, PAD_LEFT}, {PK_RIGHT, PAD_RIGHT},
             {PK_Z, PAD_CROSS}, {PK_X, PAD_CIRCLE}, {PK_A, PAD_SQUARE}, {PK_S, PAD_TRIANGLE},
@@ -331,20 +374,21 @@ void poll_input() {
     static long long turbo_until = getenv("TB_TURBO") ? std::max(1LL, atoll(getenv("TB_TURBO"))) : 0;
     extern u64 g_dbg_frames;
     const bool turbo = turbo_until == 1 || (long long)g_dbg_frames < turbo_until;
-    s_fast = !netplay_active() && (turbo || (focus && plat_key(PK_TAB))); // online: both run at real speed
+    // online: everyone runs at real speed, but for a session's unseen first frames
+    s_fast = netplay_warping() || (!netplay_active() && (turbo || (focus && plat_key(PK_TAB))));
 
-    // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2 (pad 2)
-    static std::vector<std::pair<int, u16>> script[2];
+    // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2..4 (pads 2-4)
+    static std::vector<std::pair<int, u16>> script[4];
     static bool parsed = false;
-    static int frame = 0;
+    int& frame = s_input_frame;
     if (!parsed) {
         parsed = true;
         static const struct { const char* n; u16 b; } bn[] = {
             {"up", PAD_UP}, {"down", PAD_DOWN}, {"left", PAD_LEFT}, {"right", PAD_RIGHT}, {"cross", PAD_CROSS},
             {"circle", PAD_CIRCLE}, {"square", PAD_SQUARE}, {"triangle", PAD_TRIANGLE}, {"start", PAD_START},
             {"select", PAD_SELECT}, {"l1", PAD_L1}, {"r1", PAD_R1}, {"l2", PAD_L2}, {"r2", PAD_R2}};
-        const char* vars[2] = {"TB_INPUT", "TB_INPUT2"};
-        for (int pad = 0; pad < 2; pad++) {
+        const char* vars[4] = {"TB_INPUT", "TB_INPUT2", "TB_INPUT3", "TB_INPUT4"};
+        for (int pad = 0; pad < 4; pad++) {
             const char* s = getenv(vars[pad]);
             if (!s) continue;
             std::string all = s;
@@ -363,9 +407,15 @@ void poll_input() {
             }
         }
     }
-    frame++;
+    // a waiting room opened from the command line (--host, --join ...) holds the test scripts below at frame 0: they
+    // are the session's, which starts with the game at power-on again
+    // so do a session's unseen first frames (no picture, so no screenshot count either): frame 0 is BATTLE SELECT
+    if (!netplay_lobby_held() && !netplay_warping()) frame++;
     static int quit_at = getenv("TB_FRAMES") ? atoi(getenv("TB_FRAMES")) : 0;
     if (quit_at > 0 && frame >= quit_at) s_quit = true;
+    // TB_RESET_AT=n: one soft reset at frame n (test harness: the game must then run exactly as from a fresh boot)
+    static int reset_at = getenv("TB_RESET_AT") ? atoi(getenv("TB_RESET_AT")) : 0;
+    if (reset_at > 0 && frame == reset_at) { reset_at = 0; plog("test: soft reset\n"); machine_request_reset(); }
     // TB_KEYS="6400=F1;6500=Shift+F10": function keys pressed at those frames (test harness)
     struct Key { int frame, f; bool shift; };
     static std::vector<Key> keys;
@@ -384,7 +434,8 @@ void poll_input() {
             }
     }
     for (auto& k : keys) if (k.frame == frame) hotkey(k.f, k.shift);
-    for (int pad = 0; pad < 2; pad++) {
+    online_menu_test_input(frame); // TB_TEXT
+    for (int pad = 0; pad < 4; pad++) {
         if (script[pad].empty()) continue;
         u16 sb = 0;
         for (auto& e : script[pad]) if (frame >= e.first) sb = e.second;
@@ -396,7 +447,8 @@ void poll_input() {
     // skip_intro: tap Start while the boot logos and intro movies (24-bit MDEC frames) play. Ends once a
     // non-movie screen has stayed up for 7 s after a movie (the title), or 60 s after boot. Online the taps
     // are this player's own input, so both games see them.
-    static int intro_phase = g_settings.skip_intro ? 0 : 2, intro_quiet = 0, intro_tick = 0; // 0 before, 1 in movies, 2 done
+    int &intro_phase = s_intro_phase, &intro_quiet = s_intro_quiet, &intro_tick = s_intro_tick; // 0 before, 1 in movies, 2 done
+    if (intro_phase < 0) intro_phase = g_settings.skip_intro ? 0 : 2;
     if (intro_phase < 2) {
         DisplayInfo d = gpu_display();
         if (d.depth24 && d.enabled) {

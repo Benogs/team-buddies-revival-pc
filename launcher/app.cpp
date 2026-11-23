@@ -1,49 +1,24 @@
-// main.cpp - TeamBuddiesLauncher.exe: settings for teambuddies.ini, disc choice, patch notes, and Play.
-// The launcher only edits the ini (atomically, through runtime/settings.cpp) and starts TeamBuddies.exe;
-// it hides while the game runs and comes back, re-reading the ini, when the game exits.
+// app.cpp - the launcher: settings for teambuddies.ini, disc choice, patch notes, updates and Play. Shared by
+// Windows and Linux; the window, files and processes come from the platform layer (plat.h).
+// The launcher only edits the ini (atomically, through runtime/settings.cpp) and starts the game; it hides while
+// the game runs and comes back, re-reading the ini, when the game exits.
+#include "plat.h"
 #include "ui.h"
 #include "settings.h"
 #include "update.h"
-#include <commdlg.h>
-#include <objbase.h>
-#include <dwmapi.h>
-#include <shellapi.h>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <cwctype>
-#include <fstream>
 
-#pragma comment(lib, "dwmapi.lib")
-#pragma comment(lib, "comdlg32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "shell32.lib")
-#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
-
-static const wchar_t* kClass = L"TeamBuddiesLauncher";
 static const float kWinW = 1040, kWinH = 680;  // DIPs
-static const float kNavW = 248, kFooterH = 80, kTitleH = 36;
-enum { WM_GAME_EXITED = WM_APP + 1, WM_UPDATE_CHECKED, WM_UPDATE_INSTALLED };
+static const float kNavW = 248, kFooterH = 80;
+enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS };
 
 // ---------------------------------------------------------------- text helpers
-static std::wstring widen(const std::string& s, UINT cp = CP_ACP) {
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    std::wstring w(n, 0);
-    MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), &w[0], n);
-    return w;
-}
-// the game opens files with the ANSI code page; a path it cannot represent is refused
-static bool narrow_acp(const std::wstring& w, std::string& out) {
-    BOOL lossy = FALSE;
-    int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), (int)w.size(), nullptr, 0, nullptr, &lossy);
-    if (lossy || n <= 0) return false;
-    out.assign(n, 0);
-    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), (int)w.size(), &out[0], n, nullptr, &lossy);
-    return !lossy;
-}
 static std::wstring file_name(const std::wstring& p) {
     size_t s = p.find_last_of(L"\\/");
     return s == std::wstring::npos ? p : p.substr(s + 1);
@@ -53,14 +28,14 @@ static std::wstring dir_of(const std::wstring& p) {
     return s == std::wstring::npos ? L"" : p.substr(0, s + 1);
 }
 static bool exists(const std::wstring& p) {
-    DWORD a = GetFileAttributesW(p.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+    plat::FileInfo f = plat::file_info(p);
+    return f.exists && !f.dir;
 }
-static std::wstring ago(FILETIME ft) {
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    ULONGLONG a = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime, b = ((ULONGLONG)now.dwHighDateTime << 32) | now.dwLowDateTime;
-    long long s = b > a ? (long long)((b - a) / 10000000ULL) : 0;
+static bool absolute(const std::wstring& p) {
+    return (!p.empty() && (p[0] == L'/' || p[0] == L'\\')) || p.find(L':') != std::wstring::npos;
+}
+static std::wstring ago(long long t) {
+    long long s = std::max(0LL, plat::now_seconds() - t);
     wchar_t buf[64];
     if (s < 90) return L"just now";
     if (s < 120) return L"a minute ago";
@@ -70,42 +45,45 @@ static std::wstring ago(FILETIME ft) {
     else if (s < 2 * 86400) return L"yesterday";
     else if (s < 30 * 86400) swprintf(buf, 64, L"%lld days ago", s / 86400);
     else {
-        SYSTEMTIME st;
-        FileTimeToSystemTime(&ft, &st);
+        time_t tt = (time_t)t;
+        struct tm lt = {};
+#ifdef _WIN32
+        localtime_s(&lt, &tt);
+#else
+        localtime_r(&tt, &lt);
+#endif
         static const wchar_t* mon[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
-        swprintf(buf, 64, L"on %d %s %d", st.wDay, mon[(st.wMonth + 11) % 12], st.wYear);
+        swprintf(buf, 64, L"on %d %ls %d", lt.tm_mday, mon[lt.tm_mon % 12], lt.tm_year + 1900);
     }
     return buf;
 }
 
 // ---------------------------------------------------------------- app state
-static HWND s_hwnd;
 static std::wstring s_dir;         // folder of the launcher (and the game)
 static std::string s_ini;          // teambuddies.ini (TB_INI overrides, like the game)
-static std::wstring s_saves;       // savedata\SLUS-00869 (TB_CARD_DIR overrides the savedata root, like the game)
+static std::wstring s_saves;       // savedata/SLUS-00869 (TB_CARD_DIR overrides the savedata root, like the game)
 static std::wstring s_legacy;      // folder of old cardN.mcd images
 static int s_page = 0;             // 0 play, 1 settings, 2 patch notes
 static int s_tab = 0;              // settings: graphics, display, game, controls
-static HANDLE s_game;              // running game process
+static bool s_game;                // the game is running
 static std::wstring s_snack;       // M3 snackbar message
-static ULONGLONG s_snack_until;
+static unsigned long long s_snack_until;
 static float s_notes_scroll;
 static std::wstring s_version;     // this build: the newest released version in the embedded CHANGELOG.md
 enum UpdateState { UPD_IDLE, UPD_CHECKING, UPD_LATEST, UPD_AVAILABLE, UPD_FAILED, UPD_INSTALLING, UPD_INSTALL_FAILED, UPD_RESTARTING };
 static int s_update = UPD_IDLE;
 static std::wstring s_update_tag;  // the newer release's version (UPD_AVAILABLE and after)
-static HANDLE s_mutex;             // one launcher at a time
-static int s_show = SW_SHOWNORMAL; // how the launcher was asked to show (its restart after an update does the same)
+static bool s_play_after_choose;   // Play was pressed with no disc: start once one is chosen
 
 struct DiscInfo { int state = 0; std::wstring title, detail; } static s_disc; // 0 none, 1 recognised, 2 other game, 3 missing
-struct SaveInfo { int count = 0; FILETIME newest = {}; bool legacy = false; } static s_save;
+struct SaveInfo { int count = 0; long long newest = 0; bool legacy = false; } static s_save;
 static std::vector<std::wstring> s_pads;
 
 static void snack(const std::wstring& s) {
     s_snack = s;
-    s_snack_until = GetTickCount64() + 6000;
-    SetTimer(s_hwnd, 2, 6100, nullptr);
-    InvalidateRect(s_hwnd, nullptr, FALSE);
+    s_snack_until = plat::ticks_ms() + 6000;
+    plat::set_timer(TIMER_SNACK, 6100);
+    plat::redraw();
 }
 
 static void save() {
@@ -116,16 +94,15 @@ static void save() {
 // Cached by path and timestamp: it runs whenever the window is activated.
 static void check_disc() {
     static std::string last_path;
-    static FILETIME last_time;
-    WIN32_FILE_ATTRIBUTE_DATA fa = {};
-    bool have = !g_settings.disc.empty() && GetFileAttributesExW(widen(g_settings.disc).c_str(), GetFileExInfoStandard, &fa);
-    if (have && s_disc.state != 0 && last_path == g_settings.disc && CompareFileTime(&last_time, &fa.ftLastWriteTime) == 0) return;
+    static long long last_time;
+    const std::wstring path = plat::from_ini_path(g_settings.disc);
+    const plat::FileInfo fa = g_settings.disc.empty() ? plat::FileInfo() : plat::file_info(path);
+    if (fa.exists && s_disc.state != 0 && last_path == g_settings.disc && last_time == fa.mtime) return;
     last_path = g_settings.disc;
-    last_time = fa.ftLastWriteTime;
+    last_time = fa.mtime;
     s_disc = DiscInfo();
     if (g_settings.disc.empty()) return;
-    std::wstring path = widen(g_settings.disc);
-    if (!exists(path)) {
+    if (!fa.exists || fa.dir) {
         s_disc.state = 3;
         s_disc.title = L"Disc image not found";
         s_disc.detail = path;
@@ -135,17 +112,20 @@ static void check_disc() {
     std::wstring low = path;
     std::transform(low.begin(), low.end(), low.begin(), ::towlower);
     if (low.size() > 4 && low.substr(low.size() - 4) == L".cue") {
-        std::ifstream f(path);
-        std::string line;
         bin.clear();
-        while (std::getline(f, line)) {
-            size_t p = line.find("FILE");
-            if (p == std::string::npos) continue;
-            size_t q0 = line.find('"', p), q1 = q0 == std::string::npos ? q0 : line.find('"', q0 + 1);
-            if (q1 == std::string::npos) continue;
-            std::wstring name = widen(line.substr(q0 + 1, q1 - q0 - 1));
-            bin = name.find(L':') != std::wstring::npos ? name : dir_of(path) + name;
-            break;
+        if (FILE* f = plat::open_file(path, "rb")) {
+            char line[1024];
+            while (fgets(line, sizeof line, f)) {
+                std::string ln = line;
+                size_t p = ln.find("FILE");
+                if (p == std::string::npos) continue;
+                size_t q0 = ln.find('"', p), q1 = q0 == std::string::npos ? q0 : ln.find('"', q0 + 1);
+                if (q1 == std::string::npos) continue;
+                std::wstring name = plat::from_ini_path(ln.substr(q0 + 1, q1 - q0 - 1));
+                bin = absolute(name) ? name : dir_of(path) + name;
+                break;
+            }
+            fclose(f);
         }
         if (bin.empty() || !exists(bin)) {
             s_disc.state = 3;
@@ -155,7 +135,7 @@ static void check_disc() {
         }
     }
     bool found = false;
-    if (FILE* f = _wfopen(bin.c_str(), L"rb")) {
+    if (FILE* f = plat::open_file(bin, "rb")) {
         static char buf[1 << 16];
         const char key[] = "SLUS_008.69";
         size_t total = 0, n;
@@ -173,59 +153,53 @@ static void check_disc() {
     s_disc.detail = found ? file_name(path) + L" · SLUS-00869" : file_name(path) + L" · the port needs SLUS-00869";
 }
 
-// the same search the game does: a .cue next to the exe or up to two folders above
+// the same search the game does: a .cue next to the launcher or up to two folders above
 static void find_disc() {
     if (!g_settings.disc.empty()) return;
     std::wstring d = s_dir;
     for (int up = 0; up < 3 && !d.empty(); up++) {
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((d + L"*.cue").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            FindClose(h);
+        std::vector<std::wstring> cues = plat::list_files(d, L".cue");
+        if (!cues.empty()) {
+            std::sort(cues.begin(), cues.end());
             std::string a;
-            if (narrow_acp(d + fd.cFileName, a)) { g_settings.disc = a; save(); }
+            if (plat::to_ini_path(d + cues[0], a)) { g_settings.disc = a; save(); }
             return;
         }
-        if (d.size() < 4) break;
+        if (d.size() < 2) break;
         size_t s = d.find_last_of(L"\\/", d.size() - 2);
         if (s == std::wstring::npos) break;
         d = d.substr(0, s + 1);
     }
 }
 
-// saves are one file each in savedata\SLUS-00869 (card 1) and its card2 folder; an old memcards\card1.mcd
+// saves are one file each in savedata/SLUS-00869 (card 1) and its card2 folder; an old memcards/card1.mcd
 // still counts until the game's next start splits it up
 static void check_saves() {
     SaveInfo v;
-    for (const wchar_t* sub : {L"", L"\\card2"}) {
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((s_saves + sub + L"\\*.bin").c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    for (const std::wstring& sub : {std::wstring(), std::wstring(L"card2") + plat::kSep}) {
+        const std::wstring d = s_saves + sub;
+        for (const std::wstring& n : plat::list_files(d, L".bin")) {
             v.count++;
-            if (CompareFileTime(&fd.ftLastWriteTime, &v.newest) > 0) v.newest = fd.ftLastWriteTime;
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+            v.newest = std::max(v.newest, plat::file_info(d + n).mtime);
+        }
     }
-    std::wstring mcd = s_legacy + L"\\card1.mcd";
-    WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (GetFileAttributesExW(mcd.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow == 131072) {
-        if (FILE* f = _wfopen(mcd.c_str(), L"rb")) {
+    const std::wstring mcd = s_legacy + L"card1.mcd";
+    const plat::FileInfo fa = plat::file_info(mcd);
+    if (fa.exists && !fa.dir && fa.size == 131072) {
+        if (FILE* f = plat::open_file(mcd, "rb")) {
             unsigned char dir[128 * 16];
             if (fread(dir, 1, sizeof dir, f) == sizeof dir)
                 for (int b = 1; b < 16; b++) if (dir[b * 128] == 0x51) { v.count++; v.legacy = true; } // first block of a save
             fclose(f);
         }
-        if (v.legacy && CompareFileTime(&fa.ftLastWriteTime, &v.newest) > 0) v.newest = fa.ftLastWriteTime;
+        if (v.legacy) v.newest = std::max(v.newest, fa.mtime);
     }
     s_save = v;
 }
 
 static void open_saves() {
-    std::wstring d = s_saves;
-    for (size_t i = 3; i <= d.size(); i++) if (i == d.size() || d[i] == L'\\') CreateDirectoryW(d.substr(0, i).c_str(), nullptr);
-    ShellExecuteW(s_hwnd, L"explore", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    plat::make_dirs(s_saves);
+    plat::open_folder(s_saves);
 }
 
 static void check_pads() {
@@ -236,12 +210,12 @@ static void check_pads() {
         if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
             for (int i = 0; i < n; i++) {
                 const char* name = SDL_GetGamepadNameForID(ids[i]);
-                v.push_back(name ? widen(name, CP_UTF8) : L"Controller");
+                v.push_back(name ? plat::from_utf8(name) : L"Controller");
             }
             SDL_free(ids);
         }
     }
-    if (v != s_pads) { s_pads = v; InvalidateRect(s_hwnd, nullptr, FALSE); }
+    if (v != s_pads) { s_pads = v; plat::redraw(); }
 }
 
 static void refresh_all() {
@@ -251,69 +225,48 @@ static void refresh_all() {
     check_pads();
 }
 
-static void choose_disc() {
-    wchar_t buf[MAX_PATH] = L"";
-    OPENFILENAMEW ofn = {sizeof ofn};
-    ofn.hwndOwner = s_hwnd;
-    ofn.lpstrFilter = L"PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
-    ofn.lpstrFile = buf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Choose your Team Buddies disc image";
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&ofn)) return;
+static void play();
+static void choose_disc() { plat::choose_disc(); }
+
+void app_disc_chosen(const std::wstring& path) {
     std::string a;
-    if (!narrow_acp(buf, a)) { snack(L"That folder name has characters the game can't open. Move the disc image to a plain-named folder."); return; }
+    if (!plat::to_ini_path(path, a)) { snack(L"That folder name has characters the game can't open. Move the disc image to a plain-named folder."); return; }
     g_settings.disc = a;
     save();
     check_disc();
     if (s_disc.state == 2) snack(L"This disc image doesn't contain Team Buddies (USA). The port only runs SLUS-00869.");
+    plat::redraw();
+    if (s_play_after_choose && (s_disc.state == 1 || s_disc.state == 2)) { s_play_after_choose = false; play(); }
 }
 
 // ---------------------------------------------------------------- game process
-static DWORD WINAPI wait_game(void* h) {
-    WaitForSingleObject((HANDLE)h, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess((HANDLE)h, &code);
-    PostMessageW(s_hwnd, WM_GAME_EXITED, code, 0);
-    return 0;
-}
-
 static void play() {
     if (s_game) return;
-    std::wstring exe = s_dir + L"TeamBuddies.exe";
-    if (!exists(exe)) { snack(L"TeamBuddies.exe is missing from this folder."); return; }
-    if (s_disc.state == 3 || s_disc.state == 0) { choose_disc(); if (s_disc.state != 1 && s_disc.state != 2) return; }
+    const std::wstring exe = s_dir + plat::kGameExe;
+    if (!exists(exe)) { snack(std::wstring(plat::kGameExe) + L" is missing from this folder."); return; }
+    if (s_disc.state == 3 || s_disc.state == 0) { s_play_after_choose = true; choose_disc(); return; }
     save();
     // let the game own the controllers while it runs
     if (SDL_WasInit(SDL_INIT_GAMEPAD)) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
-    std::wstring cmd = L"\"" + exe + L"\"";
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, s_dir.c_str(), &si, &pi)) {
-        wchar_t msg[160];
-        swprintf(msg, 160, L"Couldn't start the game (Windows error %lu).", GetLastError());
-        snack(msg);
+    std::wstring err;
+    if (!plat::start_game(exe, s_dir, err)) {
+        snack(L"Couldn't start the game (" + err + L").");
         SDL_InitSubSystem(SDL_INIT_GAMEPAD);
         return;
     }
-    CloseHandle(pi.hThread);
-    s_game = pi.hProcess;
+    s_game = true;
     ui::close_popup();
-    ShowWindow(s_hwnd, SW_HIDE);
-    if (HANDLE t = CreateThread(nullptr, 0, wait_game, s_game, 0, nullptr)) CloseHandle(t);
 }
 
-static void game_exited(DWORD code) {
-    CloseHandle(s_game);
-    s_game = nullptr;
+static void game_exited(int code) {
+    s_game = false;
     settings_load(s_ini); // the game saves hotkey changes (F2-F11) on exit
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     refresh_all();
-    ShowWindow(s_hwnd, SW_SHOW);
-    SetForegroundWindow(s_hwnd);
+    plat::game_ended();
     if (code != 0) {
         wchar_t msg[200];
-        swprintf(msg, 200, L"The game stopped with an error (code %lu). Details are in teambuddies.log.", code);
+        swprintf(msg, 200, L"The game stopped with an error (code %u). Details are in teambuddies.log.", (unsigned)code);
         snack(msg);
     }
 }
@@ -333,11 +286,7 @@ static std::wstring strip_md(std::wstring s) {
 }
 
 static void load_notes() {
-    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(100), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
-    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
-    if (!g) return;
-    std::string md((const char*)LockResource(g), SizeofResource(nullptr, r));
-    std::wstring all = widen(md, CP_UTF8);
+    std::wstring all = plat::from_utf8(plat::changelog());
     size_t p = 0;
     bool joined = false; // the line before was text of the same paragraph (no blank line since)
     while (p <= all.size()) {
@@ -368,7 +317,7 @@ static void load_notes() {
     }
 }
 
-// ---------------------------------------------------------------- updates (update.cpp)
+// ---------------------------------------------------------------- updates (update.cpp / linux/update_linux.cpp)
 // The check runs when the launcher opens (check_updates in the ini) and from the side bar; an install from the
 // update card. Each runs on a worker thread that posts its result; the install's progress is polled for the bar.
 static std::wstring s_update_raw_tag;          // the newer release's tag as GitHub has it ("v0.3.0")
@@ -379,34 +328,32 @@ static bool s_update_quiet;  // the check at start: offline is no news, only a c
 static bool s_update_auto;   // test harness (TB_UPDATE_AUTO): install what the check finds, then close
 static int s_cleanup_tries;  // after an update: the old launcher may still be closing, its files go a moment later
 
-static DWORD WINAPI check_worker(void*) {
+static int run_check() {
     std::wstring tag, err;
     int result = UPD_FAILED;
     if (update_latest(tag, err)) result = !tag.empty() && update_newer(tag, s_version) ? UPD_AVAILABLE : UPD_LATEST;
     s_worker_tag = tag;
     s_worker_err = err;
-    update_log(L"check: latest '%s' (this is %s) %s", tag.c_str(), s_version.c_str(), err.c_str());
-    PostMessageW(s_hwnd, WM_UPDATE_CHECKED, (WPARAM)result, 0);
-    return 0;
+    update_log(L"check: latest '%ls' (this is %ls) %ls", tag.c_str(), s_version.c_str(), err.c_str());
+    return result;
 }
 
-static DWORD WINAPI install_worker(void*) {
+static void check_worker() { plat::post(MSG_UPDATE_CHECKED, run_check()); }
+
+static void install_worker() {
     std::wstring err;
     const bool ok = update_install(s_dir, s_update_raw_tag, s_progress, err);
     s_worker_err = err;
-    if (!ok) update_log(L"install failed: %s", err.c_str());
-    PostMessageW(s_hwnd, WM_UPDATE_INSTALLED, ok, 0);
-    return 0;
+    if (!ok) update_log(L"install failed: %ls", err.c_str());
+    plat::post(MSG_UPDATE_INSTALLED, ok);
 }
 
 static void check_updates(bool quiet = false) {
     if (s_update == UPD_CHECKING || s_update == UPD_INSTALLING || s_update == UPD_RESTARTING) return;
     s_update = UPD_CHECKING;
     s_update_quiet = quiet;
-    HANDLE t = CreateThread(nullptr, 0, check_worker, nullptr, 0, nullptr);
-    if (t) CloseHandle(t);
-    else s_update = quiet ? UPD_IDLE : UPD_FAILED;
-    InvalidateRect(s_hwnd, nullptr, FALSE);
+    if (!plat::run_thread(check_worker)) s_update = quiet ? UPD_IDLE : UPD_FAILED;
+    plat::redraw();
 }
 
 static void install_update() {
@@ -415,15 +362,12 @@ static void install_update() {
     s_update_error.clear();
     s_progress.phase = UPH_DOWNLOAD;
     s_progress.done = s_progress.total = 0;
-    HANDLE t = CreateThread(nullptr, 0, install_worker, nullptr, 0, nullptr);
-    if (t) {
-        CloseHandle(t);
-        SetTimer(s_hwnd, 3, 100, nullptr); // redraws the progress bar
-    } else {
+    if (plat::run_thread(install_worker)) plat::set_timer(TIMER_PROGRESS, 100); // redraws the progress bar
+    else {
         s_update = UPD_INSTALL_FAILED;
         s_update_error = L"couldn't start the download";
     }
-    InvalidateRect(s_hwnd, nullptr, FALSE);
+    plat::redraw();
 }
 
 static void update_checked(int result) {
@@ -434,33 +378,22 @@ static void update_checked(int result) {
     }
     if (s_update_auto) {
         if (result == UPD_AVAILABLE) install_update();
-        else PostMessageW(s_hwnd, WM_CLOSE, 0, 0);
+        else plat::close();
     }
-    InvalidateRect(s_hwnd, nullptr, FALSE);
+    plat::redraw();
 }
 
-static void open_release() { ShellExecuteW(s_hwnd, L"open", update_release_page().c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+static void open_release() { plat::open_url(update_release_page()); }
 
 // the new files are in place: start the new launcher (it deletes the old files) and close this one
 static void restart_updated() {
-    if (s_mutex) { CloseHandle(s_mutex); s_mutex = nullptr; } // or the new one would find this one still running
-    std::wstring exe = s_dir + L"TeamBuddiesLauncher.exe", cmd = L"\"" + exe + L"\" --updated";
-    STARTUPINFOW si = {sizeof si};
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = (WORD)s_show;
-    PROCESS_INFORMATION pi = {};
-    if (CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, s_dir.c_str(), &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        DestroyWindow(s_hwnd);
-        return;
-    }
+    if (plat::restart_updated(s_dir)) { plat::quit(); return; }
     s_update = UPD_LATEST;
     snack(L"Updated. Open the launcher again to use the new version.");
 }
 
 static void update_installed(bool ok) {
-    KillTimer(s_hwnd, 3);
+    plat::kill_timer(TIMER_PROGRESS);
     if (ok) {
         s_update = UPD_RESTARTING;
         restart_updated();
@@ -469,8 +402,8 @@ static void update_installed(bool ok) {
     s_update = UPD_INSTALL_FAILED;
     s_update_error = s_worker_err;
     if (!s_update_error.empty()) s_update_error[0] = (wchar_t)towupper(s_update_error[0]);
-    if (s_update_auto) PostMessageW(s_hwnd, WM_CLOSE, 0, 0);
-    InvalidateRect(s_hwnd, nullptr, FALSE);
+    if (s_update_auto) plat::close();
+    plat::redraw();
 }
 
 static void cleanup_tick() {
@@ -478,8 +411,8 @@ static void cleanup_tick() {
     const bool clean = update_cleanup(s_dir);
     if (clean || --s_cleanup_tries == 0) {
         s_cleanup_tries = 0;
-        update_log(L"cleanup %s", clean ? L"done" : L"left files behind");
-        if (s_update_auto) PostMessageW(s_hwnd, WM_CLOSE, 0, 0);
+        update_log(L"cleanup %ls", clean ? L"done" : L"left files behind");
+        if (s_update_auto) plat::close();
     }
 }
 
@@ -501,7 +434,7 @@ static float content_w() { return ui::W - kNavW - 80; }
 static void update_panel() {
     using namespace ui;
     const float bottom = H - kFooterH;
-    std::wstring date = widen(__DATE__); // "Nov  1 2026": one space, not the padding of a one-digit day
+    std::wstring date = plat::from_utf8(__DATE__); // "Nov  1 2026": one space, not the padding of a one-digit day
     for (size_t i; (i = date.find(L"  ")) != std::wstring::npos;) date.erase(i, 1);
     std::wstring ver = (s_version.empty() ? L"" : L"v" + s_version + L" · ") + L"built " + date;
     text(ver, {28, bottom - 34, kNavW - 40, 20}, F_BODY_SMALL, col::alpha(col::on_surface_variant, 0.7f));
@@ -577,8 +510,8 @@ static void nav() {
 
 static void title_bar() {
     using namespace ui;
-    if (icon_button(ID_MIN, {W - 96, 0, 48, 40}, ic::minimize, col::surface_highest)) ShowWindow(s_hwnd, SW_MINIMIZE);
-    if (icon_button(ID_CLOSE, {W - 48, 0, 48, 40}, ic::close, 0xFFC42B1C)) PostMessageW(s_hwnd, WM_CLOSE, 0, 0);
+    if (icon_button(ID_MIN, {W - 96, 0, 48, 40}, ic::minimize, col::surface_highest)) plat::minimize();
+    if (icon_button(ID_CLOSE, {W - 48, 0, 48, 40}, ic::close, 0xFFC42B1C)) plat::close();
 }
 
 static void footer() {
@@ -600,7 +533,7 @@ static void footer() {
 
 static void snackbar() {
     using namespace ui;
-    if (s_snack.empty() || GetTickCount64() > s_snack_until) return;
+    if (s_snack.empty() || plat::ticks_ms() > s_snack_until) return;
     float w = std::min(text_width(s_snack, F_BODY) + 32, W - kNavW - 48);
     Rc r = {kNavW + (W - kNavW - w) / 2, H - kFooterH - 64, w, 48};
     fill({r.x, r.y + 2, r.w, r.h}, 0x40000000, 6);
@@ -616,16 +549,7 @@ static void page_header(const wchar_t* title, const wchar_t* sub) {
 
 // one settings row: title + supporting text on the left, the control's rect returned on the right
 // refresh rate of the monitor the launcher is on (the game follows the one its own window is on)
-static int monitor_hz() {
-    MONITORINFOEXW mi = {};
-    mi.cbSize = sizeof mi;
-    DEVMODEW dm = {};
-    dm.dmSize = sizeof dm;
-    if (GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi) &&
-        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
-        return (int)dm.dmDisplayFrequency;
-    return 60;
-}
+static int monitor_hz() { return plat::monitor_hz(); }
 
 static int s_rows = 6; // rows on the settings tab being drawn
 static Rc row(int i, const std::wstring& title, const std::wstring& sub, float control_w, bool enabled = true) {
@@ -668,7 +592,7 @@ static void page_play() {
     using namespace ui;
     float cx = content_x(), cw = content_w();
     text(L"Team Buddies", {cx, 30, cw, 56}, F_DISPLAY, col::on_surface);
-    text(L"PlayStation, 2000 · Psygnosis · running natively on Windows", {cx, 86, cw, 22}, F_BODY, col::on_surface_variant);
+    text(std::wstring(L"PlayStation, 2000 · Psygnosis · running natively on ") + std::wstring(plat::kSystem), {cx, 86, cw, 22}, F_BODY, col::on_surface_variant);
     float gw = (cw - 32) / 3;
     // disc
     std::wstring dv = s_disc.state == 1 ? L"Ready" : s_disc.state == 0 ? L"Not chosen yet" : s_disc.state == 2 ? L"Different game" : L"Missing";
@@ -680,7 +604,7 @@ static void page_play() {
     card({cx + gw + 16, 132, gw, 152}, ic::game, L"CONTROLLERS", pv, s_pads.empty() ? L"Plug one in any time" : pd, col::primary);
     // saves: the card opens the savedata folder
     std::wstring mv = s_save.count == 0 ? L"No saves yet" : std::to_wstring(s_save.count) + (s_save.count == 1 ? L" save" : L" saves");
-    std::wstring md = s_save.count == 0 ? L"savedata\\SLUS-00869" : L"Last saved " + ago(s_save.newest);
+    std::wstring md = s_save.count == 0 ? std::wstring(L"savedata") + plat::kSep + L"SLUS-00869" : L"Last saved " + ago(s_save.newest);
     Rc sc = {cx + 2 * (gw + 16), 132, gw, 152};
     card(sc, ic::save, L"SAVES", mv, md, col::primary);
     state_layer(sc, ID_SAVES, col::on_surface, 16);
@@ -700,7 +624,11 @@ static void page_play() {
     keycaps(cx + 2 * colw, 408, {L"Backspace"}, L"Select", colw);
 
     text(L"In game", {cx, 456, cw, 22}, F_LABEL, col::primary);
+#ifdef __APPLE__ // macOS keeps F11 for itself, so the game toggles full screen on Option+Return
+    keycaps(cx, 488, {L"Option", L"Return"}, L"Full screen", colw);
+#else
     keycaps(cx, 488, {L"F11"}, L"Full screen", colw);
+#endif
     keycaps(cx + colw, 488, {L"F12"}, L"Screenshot", colw);
     keycaps(cx + 2 * colw, 488, {L"Tab"}, L"Hold to fast-forward", colw);
     keycaps(cx, 522, {L"F2", L"F3"}, L"Resolution", colw);
@@ -731,19 +659,7 @@ static const ScreenModes& screen_modes() {
     static bool done;
     if (done) return m;
     done = true;
-    MONITORINFOEXW mi = {};
-    mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi)) return m;
-    DEVMODEW dm = {};
-    dm.dmSize = sizeof dm;
-    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) { m.desk_w = (int)dm.dmPelsWidth; m.desk_h = (int)dm.dmPelsHeight; }
-    for (DWORD i = 0; EnumDisplaySettingsW(mi.szDevice, i, &dm); i++) {
-        std::pair<int, int> z = {(int)dm.dmPelsWidth, (int)dm.dmPelsHeight};
-        if (dm.dmBitsPerPel != 32 || (dm.dmDisplayFlags & DM_INTERLACED) || z.first < 640 || z.second < 480 ||
-            z == std::make_pair(m.desk_w, m.desk_h) || std::find(m.sizes.begin(), m.sizes.end(), z) != m.sizes.end())
-            continue;
-        m.sizes.push_back(z);
-    }
+    plat::screen_modes(m.desk_w, m.desk_h, m.sizes);
     std::sort(m.sizes.begin(), m.sizes.end(), [](const auto& a, const auto& b) { return a > b; }); // widest first
     return m;
 }
@@ -828,7 +744,7 @@ static void page_settings() {
         int fv = (int)(std::find(rv.begin(), rv.end(), s.frame_rate) - rv.begin());
         std::wstring fsub = !hw ? L"Above Original needs the hardware renderer"
                           : s.frame_rate == 0 ? L"The game's own rate: 30 fps in battle"
-                          : s.vsync && s.frame_rate > mhz ? L"V-Sync holds it to your monitor's " + std::to_wstring(mhz) + L" Hz"
+                          : settings_vsync(s) && s.frame_rate > mhz ? L"V-Sync holds it to your monitor's " + std::to_wstring(mhz) + L" Hz"
                           : L"Draws in-between frames; the game keeps its speed (F10)";
         if (dropdown(ID_FRAMERATE, row(3, L"Frame rate", fsub, 240, hw), fr, fv, hw)) { s.frame_rate = rv[fv]; save(); }
         std::vector<std::wstring> tf = {L"Off", L"Smooth", L"xBR"};
@@ -894,12 +810,17 @@ static void page_settings() {
         int bv = s.bilinear ? 1 : 0;
         if (segmented(ID_SCALING, row(3, L"Scaling", L"How the picture is enlarged to fit the window (F5)", segmented_width(scl)), scl, bv)) { s.bilinear = bv == 1; save(); }
         if (toggle(ID_WIDESCREEN, row(4, L"Widescreen", L"Widens the 3D view (F4); the HUD stretches and edges can pop in", 52), s.widescreen)) save();
+#ifdef __APPLE__ // always on (settings_vsync): shown switched on and locked, the ini value stays as it is
+        bool vs_on = true;
+        toggle(ID_VSYNC, row(5, L"V-Sync", L"Always on: macOS shows every window at the monitor's rate", 52, false), vs_on, false);
+#else
         if (toggle(ID_VSYNC, row(5, L"V-Sync", L"Waits for the monitor, so the picture never tears", 52), s.vsync)) save();
+#endif
         if (toggle(ID_SHOWFPS, row(6, L"FPS counter", L"Frames shown per second and the game's own, top left (Shift+F10)", 52), s.show_fps)) save();
         break;
     }
     case 2: {
-        Rc dr = row(0, L"Disc image", g_settings.disc.empty() ? L"Not chosen yet" : widen(g_settings.disc), 128);
+        Rc dr = row(0, L"Disc image", g_settings.disc.empty() ? L"Not chosen yet" : plat::from_ini_path(g_settings.disc), 128);
         if (button_tonal(ID_DISC_ROW, {dr.x, dr.y + 4, dr.w, 40}, L"Choose", ic::folder)) choose_disc();
         if (toggle(ID_SKIPINTRO, row(1, L"Skip intro movies", L"Starts at the main menu: logos, movies and the title are skipped", 52), s.skip_intro)) save();
         std::vector<std::wstring> cpu = {L"Original", L"Fast", L"Fastest"};
@@ -984,7 +905,7 @@ static void draw() {
 
 // ---------------------------------------------------------------- test harness snapshots
 // TB_LAUNCHER_SHOTS=<dir>: render every page/tab (and an open menu) to PNGs, then exit
-static void shots(const std::wstring& dir) {
+void app_shots(const std::wstring& dir) { // dir ends in the separator
     ui::W = kWinW;
     ui::H = kWinH;
     struct S { int page, tab; const wchar_t* name; } list[] = {
@@ -992,8 +913,11 @@ static void shots(const std::wstring& dir) {
     for (auto& s : list) {
         s_page = s.page;
         s_tab = s.tab;
-        ui::snapshot(dir + L"\\launcher_" + s.name + L".png", draw, 2);
+        ui::snapshot(dir + L"launcher_" + s.name + L".png", draw, 2);
     }
+    s_notes_scroll = 400; // the patch notes further down (snapshots step a whole second, so the scroll is there)
+    ui::snapshot(dir + L"launcher_patch_notes_scrolled.png", draw, 2);
+    s_notes_scroll = 0;
     // the update check's answers (no network here: the states are set directly)
     s_page = 0;
     s_update_tag = L"9.9.9";
@@ -1007,15 +931,13 @@ static void shots(const std::wstring& dir) {
         s_progress.phase = u.phase;
         s_progress.done = 4404019;
         s_progress.total = 9856000;
-        ui::snapshot(dir + L"\\launcher_" + u.name + L".png", draw, 12); // the progress bar eases in
+        ui::snapshot(dir + L"launcher_" + u.name + L".png", draw, 12); // the progress bar eases in
     }
     s_update = UPD_IDLE;
     // TB_UPDATE_LIVE: also ask GitHub for real (the same request the launcher makes when it opens)
-    if (_wgetenv(L"TB_UPDATE_LIVE")) {
-        check_worker(nullptr); // posts to the window; take the answer here instead
-        MSG m;
-        if (PeekMessageW(&m, s_hwnd, WM_UPDATE_CHECKED, WM_UPDATE_CHECKED, PM_REMOVE)) update_checked((int)m.wParam);
-        ui::snapshot(dir + L"\\launcher_update_live.png", draw, 2);
+    if (getenv("TB_UPDATE_LIVE")) {
+        update_checked(run_check()); // on this thread: the answer goes straight in
+        ui::snapshot(dir + L"launcher_update_live.png", draw, 2);
     }
     // Display set to Fullscreen: the screen's resolutions
     s_page = 1;
@@ -1023,12 +945,12 @@ static void shots(const std::wstring& dir) {
     const int display = g_settings.display;
     g_settings.display = DISPLAY_FULLSCREEN;
     ui::close_popup();
-    ui::snapshot(dir + L"\\launcher_settings_display_fullscreen.png", draw, 2);
+    ui::snapshot(dir + L"launcher_settings_display_fullscreen.png", draw, 2);
     // Resolution set to the screen's (Display still Fullscreen)
     const int scale = g_settings.scale;
     g_settings.scale = SCALE_SCREEN;
     s_tab = 0;
-    ui::snapshot(dir + L"\\launcher_settings_graphics_screen.png", draw, 2);
+    ui::snapshot(dir + L"launcher_settings_graphics_screen.png", draw, 2);
     // the menus open: press and release on the field, then draw the menu
     static int step, menu_id;
     struct M { int tab, id; const wchar_t* name; bool screen; } menus[] = {
@@ -1040,7 +962,7 @@ static void shots(const std::wstring& dir) {
         s_tab = m.tab;
         step = 0;
         menu_id = m.id;
-        ui::snapshot(dir + L"\\launcher_" + m.name + L".png", [] {
+        ui::snapshot(dir + L"launcher_" + m.name + L".png", [] {
             Rc r = ui::last_rect(menu_id);
             ui::in.mx = r.x + r.w / 2;
             ui::in.my = r.y + r.h / 2;
@@ -1055,170 +977,64 @@ static void shots(const std::wstring& dir) {
     g_settings.display = display;
 }
 
-// ---------------------------------------------------------------- window
-static void track_leave() {
-    TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, s_hwnd, 0};
-    TrackMouseEvent(&t);
+// ---------------------------------------------------------------- the platform layer's calls
+static std::wstring folder(std::wstring d) {
+    while (d.size() > 1 && (d.back() == L'/' || d.back() == L'\\')) d.pop_back();
+    return d + plat::kSep;
 }
 
-static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    float scale = 96.0f / (float)std::max<UINT>(96, GetDpiForWindow(h));
-    switch (m) {
-    case WM_NCCALCSIZE:
-        if (w) return 0; // the whole window is client area; DWM keeps the shadow and rounded corners
-        break;
-    case WM_NCHITTEST: {
-        POINT p = {(short)LOWORD(l), (short)HIWORD(l)};
-        ScreenToClient(h, &p);
-        float x = p.x * scale, y = p.y * scale;
-        if (y < kTitleH && x < ui::W - 100) return HTCAPTION;
-        return HTCLIENT;
-    }
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        BeginPaint(h, &ps);
-        draw();
-        EndPaint(h, &ps);
-        return 0;
-    }
-    case WM_ERASEBKGND: return 1;
-    case WM_SIZE: ui::on_resize(); InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_DPICHANGED: {
-        ui::set_dpi((float)HIWORD(w));
-        RECT* r = (RECT*)l;
-        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
-        return 0;
-    }
-    case WM_MOUSEMOVE:
-        ui::in.mx = (short)LOWORD(l) * scale;
-        ui::in.my = (short)HIWORD(l) * scale;
-        track_leave();
-        InvalidateRect(h, nullptr, FALSE);
-        return 0;
-    case WM_MOUSELEAVE: ui::in.mx = ui::in.my = -1; InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_LBUTTONDOWN:
-        SetCapture(h);
-        ui::in.mx = (short)LOWORD(l) * scale;
-        ui::in.my = (short)HIWORD(l) * scale;
-        ui::in.down = ui::in.pressed = true;
-        InvalidateRect(h, nullptr, FALSE);
-        return 0;
-    case WM_LBUTTONUP:
-        ReleaseCapture();
-        ui::in.mx = (short)LOWORD(l) * scale;
-        ui::in.my = (short)HIWORD(l) * scale;
-        ui::in.down = false;
-        ui::in.released = true;
-        InvalidateRect(h, nullptr, FALSE);
-        return 0;
-    case WM_MOUSEWHEEL: ui::in.wheel += GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA; InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_KEYDOWN:
-        if (w == VK_ESCAPE) ui::in.escape = true;
-        if (w == VK_RETURN && !ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play();
-        InvalidateRect(h, nullptr, FALSE);
-        return 0;
-    case WM_TIMER:
-        if (w == 1) { check_pads(); check_saves(); cleanup_tick(); }
-        InvalidateRect(h, nullptr, FALSE);
-        return 0;
-    case WM_ACTIVATE:
-        if (LOWORD(w) != WA_INACTIVE) { check_disc(); InvalidateRect(h, nullptr, FALSE); }
-        break;
-    case WM_GAME_EXITED: game_exited((DWORD)w); return 0;
-    case WM_UPDATE_CHECKED: update_checked((int)w); return 0;
-    case WM_UPDATE_INSTALLED: update_installed(w != 0); return 0;
-    case WM_CLOSE:
-        if (s_update == UPD_INSTALLING && s_progress.phase == UPH_REPLACE) return 0; // a second: files are being swapped
-        DestroyWindow(h);
-        return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
-    }
-    return DefWindowProcW(h, m, w, l);
-}
-
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const wchar_t* shot_dir = _wgetenv(L"TB_LAUNCHER_SHOTS");
-    // one launcher at a time: a second start brings the first one forward
-    // (the updater's test harness runs its own, next to a launcher the player may have open)
-    s_mutex = CreateMutexW(nullptr, TRUE, _wgetenv(L"TB_UPDATE_SERVER") ? L"Local\\TeamBuddiesLauncherTest" : L"Local\\TeamBuddiesLauncher");
-    if (!shot_dir && GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (HWND other = FindWindowW(kClass, nullptr)) { ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); }
-        return 0;
-    }
-    wchar_t exe[MAX_PATH];
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    s_dir = dir_of(exe);
-    std::string dir_a;
-    narrow_acp(s_dir, dir_a);
-    s_ini = getenv("TB_INI") ? getenv("TB_INI") : dir_a + "teambuddies.ini";
-    const wchar_t* cd = _wgetenv(L"TB_CARD_DIR");
-    s_saves = (cd ? std::wstring(cd) : s_dir + L"savedata") + L"\\SLUS-00869";
-    s_legacy = cd ? cd : s_dir + L"memcards";
+void app_init(const AppStart& st) {
+    s_dir = st.dir;
+    s_ini = st.ini;
+    s_saves = (st.card_dir.empty() ? s_dir + L"savedata" + plat::kSep : folder(st.card_dir)) + L"SLUS-00869" + plat::kSep;
+    s_legacy = st.card_dir.empty() ? s_dir + L"memcards" + plat::kSep : folder(st.card_dir);
+    s_cleanup_tries = st.updated ? 8 : 0;
     settings_load(s_ini);
     load_notes();
     // test harness: pretend to be another version; install what the check finds, then close
-    if (const wchar_t* v = _wgetenv(L"TB_UPDATE_VERSION")) s_version = v;
-    s_update_auto = _wgetenv(L"TB_UPDATE_AUTO") != nullptr;
-    s_show = show;
+    if (const char* v = getenv("TB_UPDATE_VERSION")) s_version = plat::from_utf8(v);
+    s_update_auto = getenv("TB_UPDATE_AUTO") != nullptr;
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-
-    WNDCLASSW wc = {};
-    wc.lpfnWndProc = wndproc;
-    wc.hInstance = inst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
-    wc.lpszClassName = kClass;
-    RegisterClassW(&wc);
-    // centred on the primary monitor at its DPI
-    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO mi = {sizeof mi};
-    GetMonitorInfoW(mon, &mi);
-    UINT dpi = 96, dpiy = 96;
-    typedef HRESULT(WINAPI * GetDpiForMonitor_t)(HMONITOR, int, UINT*, UINT*);
-    if (HMODULE sh = LoadLibraryW(L"shcore.dll"))
-        if (auto f = (GetDpiForMonitor_t)GetProcAddress(sh, "GetDpiForMonitor")) f(mon, 0, &dpi, &dpiy);
-    int ww = (int)(kWinW * dpi / 96), wh = (int)(kWinH * dpi / 96);
-    int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
-    s_hwnd = CreateWindowExW(0, kClass, L"Team Buddies", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, ww, wh, nullptr, nullptr, inst, nullptr);
-    if (!s_hwnd) return 1;
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(s_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
-    int corners = 2; // DWMWCP_ROUND (Windows 11)
-    DwmSetWindowAttribute(s_hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corners, sizeof corners);
-    COLORREF border = RGB(0x45, 0x46, 0x4F);
-    DwmSetWindowAttribute(s_hwnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
-    SetWindowPos(s_hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
-    if (!ui::init(s_hwnd)) {
-        MessageBoxW(nullptr, L"Direct2D is not available on this PC.", L"Team Buddies", MB_ICONERROR);
-        return 1;
-    }
     refresh_all();
-    if (shot_dir) {
-        shots(shot_dir);
-        ui::shutdown();
-        return 0;
-    }
-    ShowWindow(s_hwnd, show);
-    SetTimer(s_hwnd, 1, 1500, nullptr); // controllers and memory cards (and the files an update left)
-    if (wcsstr(GetCommandLineW(), L"--updated")) { // started by the launcher that installed this one
-        update_log(L"started after the update: %s", s_version.c_str());
+}
+
+void app_start() {
+    plat::set_timer(TIMER_POLL, 1500); // controllers and memory cards (and the files an update left)
+    if (s_cleanup_tries) { // started by the launcher that installed this one
+        update_log(L"started after the update: %ls", s_version.c_str());
         snack(L"Updated to version " + s_version + L".");
-        s_cleanup_tries = 8;
         cleanup_tick();
     } else {
         update_cleanup(s_dir); // what an interrupted install left
         if (g_settings.check_updates || s_update_auto) check_updates(true);
     }
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-    ui::shutdown();
-    SDL_Quit();
-    if (s_mutex) CloseHandle(s_mutex);
-    return 0;
 }
+
+void app_draw() { draw(); }
+
+void app_timer(int id) {
+    if (id == TIMER_POLL) { check_pads(); check_saves(); cleanup_tick(); }
+    if (id == TIMER_SNACK) plat::kill_timer(TIMER_SNACK); // the snackbar's time is up: draw it away
+    plat::redraw();
+}
+
+void app_message(int msg, int arg) {
+    if (msg == MSG_GAME_EXITED) game_exited(arg);
+    else if (msg == MSG_UPDATE_CHECKED) update_checked(arg);
+    else if (msg == MSG_UPDATE_INSTALLED) update_installed(arg != 0);
+}
+
+void app_activated() {
+    check_disc();
+    plat::redraw();
+}
+
+void app_key_enter() {
+    if (!ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play();
+}
+
+// not while files are being swapped (a second or so)
+bool app_can_close() { return !(s_update == UPD_INSTALLING && s_progress.phase == UPH_REPLACE); }
+
+void app_shutdown() { SDL_Quit(); }

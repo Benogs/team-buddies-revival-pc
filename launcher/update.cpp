@@ -9,6 +9,7 @@
 // file back. The .old files and the update folder go at the next start. Settings, saves and screenshots are
 // never touched. Every network step has timeouts and a size limit, and goes to GitHub over HTTPS only.
 #include "update.h"
+#include "update_impl.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -18,7 +19,6 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
-#include <cwctype>
 #include <vector>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -28,7 +28,7 @@
 #include "release_key.inc"
 
 namespace {
-const wchar_t* kRepo = L"LostInCodeBit/team-buddies-revival-pc"; // GitHub: where releases are published
+using namespace upd;
 
 std::wstring widen_utf8(const std::string& s) {
     if (s.empty()) return L"";
@@ -36,54 +36,6 @@ std::wstring widen_utf8(const std::string& s) {
     std::wstring w(n, 0);
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
     return w;
-}
-std::string ascii(const std::wstring& w) { return std::string(w.begin(), w.end()); } // only for checked names
-
-// "v0.12.3" -> {0, 12, 3}; whatever follows the numbers ("-rc1") is ignored
-std::vector<int> version_parts(const std::wstring& v) {
-    std::vector<int> p;
-    size_t i = !v.empty() && (v[0] == L'v' || v[0] == L'V') ? 1 : 0;
-    while (i < v.size() && iswdigit(v[i]) && p.size() < 8) {
-        int n = 0;
-        while (i < v.size() && iswdigit(v[i])) n = std::min(n * 10 + (v[i++] - L'0'), 1000000);
-        p.push_back(n);
-        if (i < v.size() && v[i] == L'.') i++;
-        else break;
-    }
-    return p;
-}
-// a tag we are willing to show and put in a URL: v1.2.3 style, short, plain characters
-bool valid_tag(const std::wstring& t) {
-    if (t.empty() || t.size() > 40 || version_parts(t).empty()) return false;
-    for (wchar_t c : t)
-        if (!(iswalnum(c) || c == L'.' || c == L'-' || c == L'+' || c == L'_')) return false;
-    return true;
-}
-std::wstring without_v(const std::wstring& t) { return !t.empty() && (t[0] == L'v' || t[0] == L'V') ? t.substr(1) : t; }
-
-// the string value of a key of the outermost JSON object ("" if missing); \" and \\ are unescaped, nothing else
-std::string json_field(const std::string& j, const char* key) {
-    int depth = 0;
-    bool value = false; // after "key": at depth 1
-    std::string s, last_key;
-    for (size_t i = 0; i < j.size(); i++) {
-        const char c = j[i];
-        if (c == '"') {
-            s.clear();
-            for (i++; i < j.size() && j[i] != '"'; i++) {
-                if (j[i] == '\\' && i + 1 < j.size()) i++;
-                s += j[i];
-            }
-            if (depth != 1) continue;
-            if (!value) last_key = s;
-            else if (last_key == key) return s;
-            else value = false;
-        } else if (c == ':' && depth == 1) value = true;
-        else if (c == ',' && depth == 1) value = false;
-        else if (c == '{' || c == '[') depth++;
-        else if (c == '}' || c == ']') depth--;
-    }
-    return "";
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -153,13 +105,6 @@ bool http_get(const Host& h, const std::wstring& path, bool api, long long cap, 
 }
 
 // ---------------------------------------------------------------- signature and hashes
-std::string hex(const unsigned char* p, size_t n) {
-    static const char d[] = "0123456789abcdef";
-    std::string s;
-    for (size_t i = 0; i < n; i++) { s += d[p[i] >> 4]; s += d[p[i] & 15]; }
-    return s;
-}
-
 // sig_b64: base64 of the 64-byte ECDSA P-256 signature (r, s) of data's SHA-256
 bool signature_ok(const std::string& data, const std::string& sig_b64) {
     std::vector<unsigned char> key(k_release_key, k_release_key + sizeof k_release_key);
@@ -192,25 +137,6 @@ bool signature_ok(const std::string& data, const std::string& sig_b64) {
     if (ecdsa) BCryptCloseAlgorithmProvider(ecdsa, 0);
     if (sha) BCryptCloseAlgorithmProvider(sha, 0);
     return ok;
-}
-
-// the SHA-256 (lowercase hex) SHA256SUMS.txt lists for name ("hash  name" lines), "" if none
-std::string listed_hash(const std::string& sums, const std::string& name) {
-    size_t p = 0;
-    while (p < sums.size()) {
-        size_t e = sums.find('\n', p);
-        std::string ln = sums.substr(p, e == std::string::npos ? std::string::npos : e - p);
-        p = e == std::string::npos ? sums.size() : e + 1;
-        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
-        if (ln.size() != 66 + name.size() || ln.compare(64, 2, "  ") != 0 || ln.compare(66, std::string::npos, name) != 0) continue;
-        std::string h = ln.substr(0, 64);
-        for (char& c : h) {
-            c = (char)tolower((unsigned char)c);
-            if (!isxdigit((unsigned char)c)) return "";
-        }
-        return h;
-    }
-    return "";
 }
 
 // ---------------------------------------------------------------- files
@@ -262,22 +188,6 @@ bool list_files(const std::wstring& root, const std::wstring& rel, std::vector<s
     } while (ok && FindNextFileW(f, &fd));
     FindClose(f);
     return ok;
-}
-
-// the newest released version in a CHANGELOG.md ("## 0.3.0 - 2026-11-30"), "" if none
-std::wstring changelog_version(const std::wstring& path) {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return L"";
-    char line[512];
-    std::wstring v;
-    while (v.empty() && fgets(line, sizeof line, f))
-        if (!strncmp(line, "## ", 3) && isdigit((unsigned char)line[3])) {
-            size_t n = 3;
-            while (line[n] && !isspace((unsigned char)line[n])) n++;
-            v = widen_utf8(std::string(line + 3, n - 3));
-        }
-    fclose(f);
-    return v;
 }
 
 // unpacks zip into dest with Windows' own tar.exe (Windows 10 1803 and later; it refuses absolute paths and "..")
@@ -336,16 +246,6 @@ bool swap_in(const std::wstring& dir, const std::wstring& staging, const std::ve
 } // namespace
 
 // ---------------------------------------------------------------- the interface
-bool update_newer(const std::wstring& a, const std::wstring& b) {
-    std::vector<int> x = version_parts(a), y = version_parts(b);
-    size_t n = std::max(x.size(), y.size());
-    x.resize(n);
-    y.resize(n);
-    return x > y;
-}
-
-std::wstring update_release_page() { return std::wstring(L"https://github.com/") + kRepo + L"/releases/latest"; }
-
 bool update_latest(std::wstring& tag, std::wstring& err) {
     tag.clear();
     std::string body;
@@ -426,12 +326,19 @@ bool update_install(const std::wstring& dir, const std::wstring& tag, UpdateProg
             err = std::wstring(L"the package has no ") + need;
             return false;
         }
-    const std::wstring packaged = changelog_version(staging + L"CHANGELOG.md");
+    std::string notes;
+    if (FILE* cf = _wfopen((staging + L"CHANGELOG.md").c_str(), L"rb")) {
+        char b[4096];
+        size_t n;
+        while (notes.size() < (1u << 20) && (n = fread(b, 1, sizeof b, cf)) > 0) notes.append(b, n);
+        fclose(cf);
+    }
+    const std::wstring packaged = widen_utf8(changelog_version(notes));
     if (packaged != ver) { err = L"the package is version " + (packaged.empty() ? L"?" : packaged) + L", not " + ver; return false; }
 
     progress.phase = UPH_REPLACE;
     if (!swap_in(dir, staging, files, err)) return false;
-    update_log(L"installed %s (%d files)", ver.c_str(), (int)files.size());
+    update_log(L"installed %ls (%d files)", ver.c_str(), (int)files.size());
     return true;
 }
 

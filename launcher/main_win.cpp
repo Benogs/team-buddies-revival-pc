@@ -1,0 +1,357 @@
+// main_win.cpp - TeamBuddiesLauncher.exe's window and system calls on Windows (plat.h): a Win32 window with its
+// own title bar, drawn by ui_d2d.cpp; the launcher itself is app.cpp.
+#include "plat.h"
+#include "ui.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commdlg.h>
+#include <objbase.h>
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <algorithm>
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+
+static const wchar_t* kClass = L"TeamBuddiesLauncher";
+static const float kWinW = 1040, kWinH = 680, kTitleH = 36; // DIPs
+static const UINT WM_APP_MSG = WM_APP + 1;                 // wParam: AppMsg, lParam: its argument
+
+static HWND s_hwnd;
+static HANDLE s_mutex;
+static HANDLE s_game;
+static int s_show = SW_SHOWNORMAL; // how the launcher was asked to show (its restart after an update does the same)
+
+// ---------------------------------------------------------------- plat.h
+namespace plat {
+const wchar_t kSep = L'\\';
+const wchar_t* const kGameExe = L"TeamBuddies.exe";
+const wchar_t* const kSystem = L"Windows";
+
+static std::wstring widen(const std::string& s, UINT cp) {
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, 0);
+    MultiByteToWideChar(cp, 0, s.c_str(), (int)s.size(), &w[0], n);
+    return w;
+}
+std::wstring from_utf8(const std::string& s) { return widen(s, CP_UTF8); }
+std::string to_utf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+std::wstring from_ini_path(const std::string& s) { return widen(s, CP_ACP); }
+// the game opens files with the ANSI code page; a path it cannot represent is refused
+bool to_ini_path(const std::wstring& w, std::string& out) {
+    BOOL lossy = FALSE;
+    int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), (int)w.size(), nullptr, 0, nullptr, &lossy);
+    if (lossy || n <= 0) return false;
+    out.assign(n, 0);
+    WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, w.c_str(), (int)w.size(), &out[0], n, nullptr, &lossy);
+    return !lossy;
+}
+
+static long long unix_time(FILETIME ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
+}
+FileInfo file_info(const std::wstring& path) {
+    FileInfo f;
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return f;
+    f.exists = true;
+    f.dir = (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    f.size = ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+    f.mtime = unix_time(fa.ftLastWriteTime);
+    return f;
+}
+std::vector<std::wstring> list_files(const std::wstring& dir, const std::wstring& suffix) {
+    std::vector<std::wstring> v;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((dir + L"*" + suffix).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    do {
+        // the pattern also matches longer extensions through their 8.3 alias ("*.cue" finds "x.cuex")
+        const std::wstring n = fd.cFileName;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && n.size() > suffix.size() &&
+            _wcsicmp(n.c_str() + n.size() - suffix.size(), suffix.c_str()) == 0)
+            v.push_back(n);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return v;
+}
+FILE* open_file(const std::wstring& path, const char* mode) {
+    std::wstring m(mode, mode + strlen(mode));
+    return _wfopen(path.c_str(), m.c_str());
+}
+void make_dirs(const std::wstring& dir) {
+    for (size_t i = 3; i <= dir.size(); i++)
+        if (i == dir.size() || dir[i] == L'\\' || dir[i] == L'/') CreateDirectoryW(dir.substr(0, i).c_str(), nullptr);
+}
+long long now_seconds() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return unix_time(ft);
+}
+std::string changelog() {
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(100), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+    HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+    if (!g) return "";
+    return std::string((const char*)LockResource(g), SizeofResource(nullptr, r));
+}
+
+unsigned long long ticks_ms() { return GetTickCount64(); }
+void redraw() { if (s_hwnd) InvalidateRect(s_hwnd, nullptr, FALSE); }
+void set_timer(int id, int ms) { if (s_hwnd) SetTimer(s_hwnd, (UINT_PTR)id, (UINT)ms, nullptr); }
+void kill_timer(int id) { if (s_hwnd) KillTimer(s_hwnd, (UINT_PTR)id); }
+void minimize() { ShowWindow(s_hwnd, SW_MINIMIZE); }
+void close() { PostMessageW(s_hwnd, WM_CLOSE, 0, 0); }
+void post(int msg, int arg) { PostMessageW(s_hwnd, WM_APP_MSG, (WPARAM)msg, (LPARAM)arg); }
+static DWORD WINAPI thread_main(void* fn) {
+    ((void (*)())fn)();
+    return 0;
+}
+bool run_thread(void (*fn)()) {
+    HANDLE t = CreateThread(nullptr, 0, thread_main, (void*)fn, 0, nullptr);
+    if (!t) return false;
+    CloseHandle(t);
+    return true;
+}
+int monitor_hz() {
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof mi;
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof dm;
+    if (GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi) &&
+        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        return (int)dm.dmDisplayFrequency;
+    return 60;
+}
+void screen_modes(int& desk_w, int& desk_h, std::vector<std::pair<int, int>>& sizes) {
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+    DEVMODEW dm = {};
+    dm.dmSize = sizeof dm;
+    if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) { desk_w = (int)dm.dmPelsWidth; desk_h = (int)dm.dmPelsHeight; }
+    for (DWORD i = 0; EnumDisplaySettingsW(mi.szDevice, i, &dm); i++) {
+        std::pair<int, int> z = {(int)dm.dmPelsWidth, (int)dm.dmPelsHeight};
+        if (dm.dmBitsPerPel != 32 || (dm.dmDisplayFlags & DM_INTERLACED) || z.first < 640 || z.second < 480 ||
+            z == std::make_pair(desk_w, desk_h) || std::find(sizes.begin(), sizes.end(), z) != sizes.end())
+            continue;
+        sizes.push_back(z);
+    }
+    std::sort(sizes.begin(), sizes.end(), [](const auto& a, const auto& b) { return a > b; }); // widest first
+}
+
+void open_folder(const std::wstring& dir) { ShellExecuteW(s_hwnd, L"explore", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+void open_url(const std::wstring& url) { ShellExecuteW(s_hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
+void choose_disc() {
+    wchar_t buf[MAX_PATH] = L"";
+    OPENFILENAMEW ofn = {sizeof ofn};
+    ofn.hwndOwner = s_hwnd;
+    ofn.lpstrFilter = L"PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"Choose your Team Buddies disc image";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&ofn)) app_disc_chosen(buf); // the dialog is modal: the answer is there when it returns
+}
+static DWORD WINAPI wait_game(void* h) {
+    WaitForSingleObject((HANDLE)h, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess((HANDLE)h, &code);
+    post(MSG_GAME_EXITED, (int)code);
+    return 0;
+}
+bool start_game(const std::wstring& exe, const std::wstring& dir, std::wstring& err) {
+    std::wstring cmd = L"\"" + exe + L"\"";
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+        err = L"Windows error " + std::to_wstring(GetLastError());
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    s_game = pi.hProcess;
+    ShowWindow(s_hwnd, SW_HIDE);
+    if (HANDLE t = CreateThread(nullptr, 0, wait_game, s_game, 0, nullptr)) CloseHandle(t);
+    return true;
+}
+void game_ended() {
+    if (s_game) { CloseHandle(s_game); s_game = nullptr; }
+    ShowWindow(s_hwnd, SW_SHOW);
+    SetForegroundWindow(s_hwnd);
+}
+bool restart_updated(const std::wstring& dir) {
+    if (s_mutex) { CloseHandle(s_mutex); s_mutex = nullptr; } // or the new one would find this one still running
+    std::wstring exe = dir + L"TeamBuddiesLauncher.exe", cmd = L"\"" + exe + L"\" --updated";
+    STARTUPINFOW si = {sizeof si};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = (WORD)s_show;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+void quit() { DestroyWindow(s_hwnd); }
+} // namespace plat
+
+// ---------------------------------------------------------------- window
+static void track_leave() {
+    TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, s_hwnd, 0};
+    TrackMouseEvent(&t);
+}
+
+static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    float scale = 96.0f / (float)std::max<UINT>(96, GetDpiForWindow(h));
+    switch (m) {
+    case WM_NCCALCSIZE:
+        if (w) return 0; // the whole window is client area; DWM keeps the shadow and rounded corners
+        break;
+    case WM_NCHITTEST: {
+        POINT p = {(short)LOWORD(l), (short)HIWORD(l)};
+        ScreenToClient(h, &p);
+        float x = p.x * scale, y = p.y * scale;
+        if (y < kTitleH && x < ui::W - 100) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        app_draw();
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_ERASEBKGND: return 1;
+    case WM_SIZE: ui::on_resize(); InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_DPICHANGED: {
+        ui::set_dpi((float)HIWORD(w));
+        RECT* r = (RECT*)l;
+        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        ui::in.mx = (short)LOWORD(l) * scale;
+        ui::in.my = (short)HIWORD(l) * scale;
+        track_leave();
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_MOUSELEAVE: ui::in.mx = ui::in.my = -1; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(h);
+        ui::in.mx = (short)LOWORD(l) * scale;
+        ui::in.my = (short)HIWORD(l) * scale;
+        ui::in.down = ui::in.pressed = true;
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_LBUTTONUP:
+        ReleaseCapture();
+        ui::in.mx = (short)LOWORD(l) * scale;
+        ui::in.my = (short)HIWORD(l) * scale;
+        ui::in.down = false;
+        ui::in.released = true;
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_MOUSEWHEEL: ui::in.wheel += GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA; InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_KEYDOWN:
+        if (w == VK_ESCAPE) ui::in.escape = true;
+        if (w == VK_RETURN) app_key_enter();
+        InvalidateRect(h, nullptr, FALSE);
+        return 0;
+    case WM_TIMER: app_timer((int)w); return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(w) != WA_INACTIVE) app_activated();
+        break;
+    case WM_APP_MSG: app_message((int)w, (int)l); return 0;
+    case WM_CLOSE:
+        if (app_can_close()) DestroyWindow(h);
+        return 0;
+    case WM_DESTROY: PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const wchar_t* shot_dir = _wgetenv(L"TB_LAUNCHER_SHOTS");
+    // one launcher at a time: a second start brings the first one forward
+    // (the updater's test harness runs its own, next to a launcher the player may have open)
+    s_mutex = CreateMutexW(nullptr, TRUE, _wgetenv(L"TB_UPDATE_SERVER") ? L"Local\\TeamBuddiesLauncherTest" : L"Local\\TeamBuddiesLauncher");
+    if (!shot_dir && GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND other = FindWindowW(kClass, nullptr)) { ShowWindow(other, SW_RESTORE); SetForegroundWindow(other); }
+        return 0;
+    }
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    AppStart st;
+    st.dir = exe;
+    st.dir.erase(st.dir.find_last_of(L"\\/") + 1);
+    std::string dir_a;
+    plat::to_ini_path(st.dir, dir_a);
+    st.ini = getenv("TB_INI") ? getenv("TB_INI") : dir_a + "teambuddies.ini";
+    if (const wchar_t* cd = _wgetenv(L"TB_CARD_DIR")) st.card_dir = cd;
+    st.updated = wcsstr(GetCommandLineW(), L"--updated") != nullptr;
+    s_show = show;
+    app_init(st);
+
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = wndproc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = kClass;
+    RegisterClassW(&wc);
+    // centred on the primary monitor at its DPI
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = {sizeof mi};
+    GetMonitorInfoW(mon, &mi);
+    UINT dpi = 96, dpiy = 96;
+    typedef HRESULT(WINAPI * GetDpiForMonitor_t)(HMONITOR, int, UINT*, UINT*);
+    if (HMODULE sh = LoadLibraryW(L"shcore.dll"))
+        if (auto f = (GetDpiForMonitor_t)GetProcAddress(sh, "GetDpiForMonitor")) f(mon, 0, &dpi, &dpiy);
+    int ww = (int)(kWinW * dpi / 96), wh = (int)(kWinH * dpi / 96);
+    int x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2, y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2;
+    s_hwnd = CreateWindowExW(0, kClass, L"Team Buddies", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, ww, wh, nullptr, nullptr, inst, nullptr);
+    if (!s_hwnd) return 1;
+    BOOL dark = TRUE;
+    DwmSetWindowAttribute(s_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    int corners = 2; // DWMWCP_ROUND (Windows 11)
+    DwmSetWindowAttribute(s_hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corners, sizeof corners);
+    COLORREF border = RGB(0x45, 0x46, 0x4F);
+    DwmSetWindowAttribute(s_hwnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
+    SetWindowPos(s_hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+    if (!ui::init(s_hwnd)) {
+        MessageBoxW(nullptr, L"Direct2D is not available on this PC.", L"Team Buddies", MB_ICONERROR);
+        return 1;
+    }
+    if (shot_dir) {
+        std::wstring d = shot_dir;
+        if (!d.empty() && d.back() != L'\\' && d.back() != L'/') d += L'\\';
+        app_shots(d);
+        ui::shutdown();
+        return 0;
+    }
+    ShowWindow(s_hwnd, show);
+    app_start();
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    ui::shutdown();
+    app_shutdown();
+    if (s_mutex) CloseHandle(s_mutex);
+    return 0;
+}

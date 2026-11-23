@@ -298,6 +298,7 @@ static bool card_delete(const std::string& path) {
 
 // ---------------------------------------------------------------- pads
 PadState g_pads[4];
+PadOverride g_pad_override;
 
 static void write_pad(u8* d, const PadState& p) {
     u16 b = (u16)~p.buttons;
@@ -407,6 +408,20 @@ void bios_init() {
     memset(s_chains, 0, sizeof s_chains);
     memset(s_fd, 0, sizeof s_fd);
     s_custom_exit = 0;
+    // the rest of the kernel state as at power-on too: bios_init is also the soft reset that starts an online session
+    for (bool& b : s_clear_rcnt) b = true;
+    s_clear_pad = true;
+    memset(s_pad_buf, 0, sizeof s_pad_buf);
+    memset(s_pad_len, 0, sizeof s_pad_len);
+    s_pad_started = false;
+    s_old_pad_buf = 0;
+    s_card_started = false;
+    s_card_events.clear();
+    s_heap_base = s_heap_end = 0;
+    s_find_slot = s_find_index = 0;
+    s_find_pattern.clear();
+    for (PadState& p : g_pads) p = PadState{};
+    g_pad_override = PadOverride{};
     // fake kernel function tables (same places as the real kernel): libraries that look up or
     // patch kernel functions get addresses that rt_call maps back to the HLE kernel
     for (u32 i = 0; i < 0xC0; i++) wr32(0x80000200 + i * 4, 0x80001000 + i * 4);

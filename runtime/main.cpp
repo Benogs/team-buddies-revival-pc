@@ -4,6 +4,7 @@
 #include <commdlg.h>
 #else
 #include <sys/resource.h>
+#include "platform_compat.h"
 #endif
 #include "psx.h"
 #include <fstream>
@@ -61,7 +62,7 @@ static std::string ask_cue() { return getenv("TB_HIDDEN") ? "" : platform_ask_di
 
 static std::string exe_dir() {
     char buf[4096];
-    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    long n = tb_exe_path(buf, sizeof buf - 1);
     if (n <= 0) return "./";
     std::string d(buf, (size_t)n);
     return d.substr(0, d.find_last_of('/') + 1);
@@ -78,9 +79,46 @@ static void raise_stack_limit() {
 }
 #endif
 
+// saves: savedata/SLUS-00869/*.bin; an old memcards/cardN.mcd is split up once (TB_CARD_DIR: test harness, both)
+void cards_open_own() {
+    if (const char* cd = getenv("TB_CARD_DIR")) card_init(cd, cd);
+    else card_init(g_base_dir + "savedata", g_base_dir + "memcards");
+}
+
 static void ev_spu(int id) {
     sched_repeat(id, 768 * 32, ev_spu);
     spu_tick(32);
+}
+
+// the console switched on: the disc's executable loaded and the clock running
+static void power_on(const std::vector<u8>& exe) {
+    bios_boot(exe);
+    sched_start();
+    sched_set(EV_SPU, 768 * 32, ev_spu);
+}
+
+// soft reset (an online session starting or ending): everything as at power-on, in the order of a fresh boot,
+// with the disc, the window and the renderer kept
+static void machine_reset(const std::vector<u8>& exe) {
+    card_flush(); // saves made so far are written before the cards may change
+    mem_reset();
+    cpu_reset();
+    sched_init();
+    timers_init();
+    dma_init();
+    gte_init();
+    gpu_power_on();
+    spu_init();
+    mdec_init();
+    cd_init();
+    bios_init();
+    sio_reset();
+    interp_reset();
+    online_view_reset();
+    platform_common_reset();
+    netplay_machine_reset(); // the session's settings, cards and input delay (or this machine's own again)
+    power_on(exe);
+    plog("soft reset: game restarted\n");
 }
 
 int main(int argc, char** argv) {
@@ -112,9 +150,7 @@ int main(int argc, char** argv) {
     mdec_init();
     cd_init();
     bios_init();
-    // saves: savedata/SLUS-00869/*.bin; an old memcards/cardN.mcd is split up once (TB_CARD_DIR: test harness, both)
-    if (const char* cd = getenv("TB_CARD_DIR")) card_init(cd, cd);
-    else card_init(g_base_dir + "savedata", g_base_dir + "memcards");
+    cards_open_own();
 
     if (!cd_open(g_settings.disc)) fatal("Cannot open the disc image:\n%s", g_settings.disc.c_str());
     std::vector<u8> cnf = cd_read_file("SYSTEM.CNF");
@@ -144,15 +180,20 @@ int main(int argc, char** argv) {
     icon_atlas_build(); // keyboard / Xbox button glyphs
     g_renderer = renderer_create_hardware(gpu_vram());
     if (!g_renderer) g_renderer = renderer_create_software(gpu_vram());
-    if (!netplay_start(argc, argv, exe)) { platform_shutdown(); return 0; } // --host / --join
+    netplay_start(argc, argv, exe); // --host / --join ...: the waiting room opens while the game boots
     discord_start();
 
-    bios_boot(exe);
-    sched_start();
+    power_on(exe);
     { void platform_start_watchdog(); platform_start_watchdog(); }
-    sched_set(EV_SPU, 768 * 32, ev_spu);
     plog("starting game\n");
-    cpu_run(g_cpu.pc);
+    for (;;) {
+        try {
+            cpu_run(g_cpu.pc);
+            break;
+        } catch (SoftReset&) {
+            machine_reset(exe);
+        }
+    }
     card_flush();
     netplay_shutdown();
     settings_save(ini);

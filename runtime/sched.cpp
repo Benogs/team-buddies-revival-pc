@@ -21,9 +21,15 @@ static void recompute_next() {
     if (irq_take_now(&g_cpu)) g_next_event = 0;
 }
 
+extern u32 g_istat, g_imask;
+extern u64 g_dbg_frames;
+
+// also the soft reset: no event pending, no interrupt raised or enabled, vblank count from 0 again
 void sched_init() {
     memset(s_ev, 0, sizeof s_ev);
     g_next_event = 0;
+    g_istat = g_imask = 0;
+    g_dbg_frames = 0;
 }
 
 void sched_set(int id, u64 cyc, EventFn fn) {
@@ -111,6 +117,7 @@ static void ev_vblank(int id) {
         int platform_private_mb();
         plog("    speed %.1f fps, present %.1f ms/frame, mem %d MB\n", 60000.0 / ms, g_dbg_present_us / 60000.0, platform_private_mb());
         g_dbg_present_us = 0;
+        netplay_log_stats();
     }
     // test harness: TB_RAM_DUMP=vblank writes main RAM (ram.bin, 2 MB) and the CPU copy of VRAM (vram.bin, 1 MB,
     // raw 16-bit words) to the shot folder at that vblank
@@ -311,17 +318,25 @@ static void dma_run(int n) {
         // GPU linked list
         u32 guard = 0;
         static std::vector<u32> buf;
+        static const bool dma_trace = getenv("TB_DMA_TRACE") != nullptr;
+        const bool tr = dma_trace && gpu_tracing();
+        if (tr) plog("dma list @%08X\n", addr);
+        const bool views = view_list_begin(); // online: the list may hold another player's view
         while (guard++ < 0x100000) {
             u32 hdr = r32(addr);
             u32 cnt = hdr >> 24;
             buf.resize(cnt);
             for (u32 k = 0; k < cnt; k++) buf[k] = r32(addr + 4 + k * 4);
+            g_gpu_skip_draw = views && cnt && view_packet(addr, buf.data(), cnt);
+            if (tr && cnt) plog(" p %06X %u %08X %08X%s\n", addr, cnt, buf[0], cnt > 1 ? buf[1] : 0, g_gpu_skip_draw ? " (left out)" : "");
             g_gpu_packet = addr; // frame interpolation matches primitives by the order the game built them
             if (cnt) gpu_dma_write(buf.data(), (int)cnt);
             g_gpu_packet = 0;
             if (hdr & 0x800000) break;
             addr = hdr & 0x1FFFFC;
         }
+        g_gpu_skip_draw = false;
+        if (views) view_list_end();
         c.madr = 0x00FFFFFF;
         dma_finish(n);
         return;
@@ -396,6 +411,7 @@ void dma_init() {
     memset(s_dma, 0, sizeof s_dma);
     s_dpcr = 0x07654321;
     s_dicr = 0;
+    s_mdec_out_pending = false;
 }
 
 void dma_mdec_ready() {

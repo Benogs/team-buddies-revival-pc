@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Team Buddies native port on Linux (GCC or Clang, SDL3 3.4).
 #   ./build.sh            recompile the game from the disc image and build everything
-#   ./build.sh runtime    rebuild only the runtime (reuses the recompiled game code)
+#   ./build.sh runtime    rebuild only the runtime (reuses the recompiled game code), and the launcher
+#   ./build.sh launcher   build only the launcher
 # The disc image is looked up next to this folder ("../Team Buddies.cue") unless DISC is set. SDL3 comes from
 # SDL3_DIR (an install prefix; its libSDL3.so.0 is copied next to the game) or else from pkg-config.
 set -eu
@@ -38,7 +39,8 @@ compile() {
          $CXX $CFLAGS $EXTRA ${SDL_INC:+"-I$SDL_INC"} -I"$ROOT/runtime" -I"$ROOT/generated" -c "$f" -o "$o" || exit 255' _ {}
 }
 
-if [ "${1:-}" != runtime ]; then
+MODE=${1:-all}
+if [ "$MODE" = all ]; then
     echo "=== building recompiler"
     $CXX $CFLAGS -w "$ROOT/recomp/recomp.cpp" -o "$OUT/recomp"
     echo "=== recompiling game code from \"$DISC\""
@@ -52,6 +54,7 @@ if [ "${1:-}" != runtime ]; then
     compile "$OUT/gen" "-w" "$ROOT/generated/"*.cpp
 fi
 
+if [ "$MODE" != launcher ]; then
 echo "=== compiling runtime"
 rm -f "$OUT/obj/"*.o
 # the Windows-only parts (Win32 window and Direct3D 11, GDI+ prompts, the Win32 online dialogs) are replaced by runtime/sdl
@@ -69,5 +72,26 @@ echo "=== linking"
 # the C++ runtime linked in, so the binary runs on distributions with an older one
 $CXX -o "$OUT/TeamBuddies" "$OUT/obj/"*.o "$OUT/gen/"*.o ${SDL3_DIR:+"-L$SDL3_DIR/lib"} ${SDL3_DIR:+-lSDL3} $SDL_LIBS \
     -rdynamic -Wl,-rpath,'$ORIGIN' -static-libstdc++ -static-libgcc -lpthread -ldl
-if [ -n "${SDL3_DIR:-}" ]; then cp -L "$SDL3_DIR/lib/libSDL3.so.0" "$OUT/"; fi
 echo "=== done: $OUT/TeamBuddies"
+fi
+
+echo "=== building launcher"
+# the shared launcher code (launcher/*.cpp but the Windows parts) with the SDL3 window and the software renderer
+# of launcher/linux; the fonts and CHANGELOG.md are built into the binary
+mkdir -p "$OUT/launcher"
+rm -f "$OUT/launcher/"*.o
+PIDS=""
+for f in "$ROOT/launcher/app.cpp" "$ROOT/launcher/ui.cpp" "$ROOT/launcher/update_common.cpp" "$ROOT/launcher/linux/"*.cpp \
+    "$ROOT/runtime/settings.cpp" "$ROOT/runtime/sdl/app_icon.cpp"; do
+    $CXX $CFLAGS $SDL_CFLAGS ${SDL3_DIR:+"-I$SDL3_DIR/include"} -I"$ROOT/launcher" -I"$ROOT/runtime" -I"$ROOT/third_party/stb" \
+        "-DTB_FONT_DIR=\"$ROOT/launcher/linux/fonts\"" "-DTB_CHANGELOG=\"$ROOT/CHANGELOG.md\"" \
+        -c "$f" -o "$OUT/launcher/$(basename "${f%.cpp}").o" &
+    PIDS="$PIDS $!"
+done
+FAILED=0
+for p in $PIDS; do wait "$p" || FAILED=1; done
+[ "$FAILED" = 0 ] || exit 1
+$CXX -o "$OUT/TeamBuddiesLauncher" "$OUT/launcher/"*.o ${SDL3_DIR:+"-L$SDL3_DIR/lib"} ${SDL3_DIR:+-lSDL3} $SDL_LIBS \
+    -Wl,-rpath,'$ORIGIN' -static-libstdc++ -static-libgcc -lpthread -ldl
+if [ -n "${SDL3_DIR:-}" ]; then cp -L "$SDL3_DIR/lib/libSDL3.so.0" "$OUT/"; fi
+echo "=== done: $OUT/TeamBuddiesLauncher"

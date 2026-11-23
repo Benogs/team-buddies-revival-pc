@@ -32,7 +32,8 @@ struct Prim {
     float bw, bh;         // bounding box size
     int match;            // the same primitive in the previous frame, -1 = none
     bool inherit;         // unmatched, but moves with its neighbours in the same object: corner k by (ivx, ivy)[k]
-    u8 how;               // how it was matched: 0 not, 1 anchor, 2 build order, 3 nearest, 4 moves with a neighbour
+    u8 how;               // how it was matched: 0 not, 1 anchor, 2 build order, 3 nearest, 4 moves with a neighbour,
+                          // 5 moves with its whole (torn) object, 6 the same face with new texture coordinates
     float ivx[4], ivy[4];
     float dx[4], dy[4];   // per vertex: where it was in the previous frame, relative (in-between frames move it back
                           // by that times 1 - t)
@@ -158,6 +159,87 @@ void displacements(const Frame& A, Frame& B) {
             else if (b.inherit) { b.dx[k] = -b.ivx[k]; b.dy[k] = -b.ivy[k]; }
             else b.dx[k] = b.dy[k] = 0;
         }
+    }
+}
+
+// A small object whose faces disagree on where a corner they share came from moves in one piece: every corner by
+// the median move of its faces. (A buddy turning round fast pairs its faces with the wrong ones of the previous
+// pose, and in between they flew apart into black spikes; now its pose changes at the game's own rate while the
+// buddy still moves smoothly.) Faces are one object when they share a corner and are close in build order; big
+// joined areas, the terrain, are left as they are. ob: B's primitives in build order.
+static void rigid_parts(std::vector<Prim>& B, const std::vector<int>& ob) {
+    struct Corner { u64 pos; int rank; float dx, dy; };
+    static std::vector<Corner> cs;
+    static std::vector<int> parent;
+    static std::vector<u8> torn;
+    static std::vector<s32> x0, y0, x1, y1;
+    static std::vector<std::pair<int, int>> members; // (object, rank)
+    static std::vector<float> mx, my;
+    const int nb = (int)ob.size();
+    cs.clear();
+    parent.resize(nb);
+    torn.assign(nb, 0);
+    for (int r = 0; r < nb; r++) {
+        parent[r] = r;
+        const Prim& b = B[ob[r]];
+        if (b.kind != K_POLY && b.kind != K_LINE) continue;
+        for (int k = 0; k < b.n; k++) cs.push_back({(u64)(u32)b.v[k].x << 32 | (u32)b.v[k].y, r, b.dx[k], b.dy[k]});
+    }
+    auto root = [&](int r) { while (parent[r] != r) r = parent[r] = parent[parent[r]]; return r; };
+    std::sort(cs.begin(), cs.end(), [](const Corner& a, const Corner& b) { return a.pos != b.pos ? a.pos < b.pos : a.rank < b.rank; });
+    // the faces at one corner, split where build order jumps by more than 16 (another object touching it there)
+    for (size_t i = 0; i < cs.size();) {
+        size_t j = i + 1;
+        while (j < cs.size() && cs[j].pos == cs[i].pos && cs[j].rank - cs[j - 1].rank <= 16) j++;
+        float lo_x = cs[i].dx, hi_x = cs[i].dx, lo_y = cs[i].dy, hi_y = cs[i].dy;
+        for (size_t p = i + 1; p < j; p++) {
+            lo_x = std::min(lo_x, cs[p].dx); hi_x = std::max(hi_x, cs[p].dx);
+            lo_y = std::min(lo_y, cs[p].dy); hi_y = std::max(hi_y, cs[p].dy);
+            int a = root(cs[p - 1].rank), b = root(cs[p].rank);
+            if (a != b) parent[std::max(a, b)] = std::min(a, b);
+        }
+        if (hi_x - lo_x >= 1.5f || hi_y - lo_y >= 1.5f)
+            for (size_t p = i; p < j; p++) torn[cs[p].rank] = 1;
+        i = j;
+    }
+    x0.assign(nb, INT32_MAX); y0.assign(nb, INT32_MAX); x1.assign(nb, INT32_MIN); y1.assign(nb, INT32_MIN);
+    for (int r = 0; r < nb; r++) {
+        const int o = root(r);
+        if (torn[r]) torn[o] = 2; // 2: the object has a torn corner
+        const Prim& b = B[ob[r]];
+        const int n = b.kind == K_POLY || b.kind == K_LINE ? b.n : 1;
+        for (int k = 0; k < n; k++) {
+            x0[o] = std::min(x0[o], b.v[k].x); x1[o] = std::max(x1[o], b.v[k].x);
+            y0[o] = std::min(y0[o], b.v[k].y); y1[o] = std::max(y1[o], b.v[k].y);
+        }
+    }
+    members.clear();
+    for (int r = 0; r < nb; r++) {
+        const int o = root(r);
+        if (torn[o] == 2 && x1[o] - x0[o] <= 128 && y1[o] - y0[o] <= 128) members.push_back({o, r});
+    }
+    std::sort(members.begin(), members.end());
+    for (size_t i = 0; i < members.size();) {
+        size_t j = i;
+        mx.clear(); my.clear();
+        for (; j < members.size() && members[j].first == members[i].first; j++) {
+            const Prim& b = B[ob[members[j].second]];
+            const int n = b.kind == K_POLY || b.kind == K_LINE ? b.n : 1;
+            float sx = 0, sy = 0;
+            for (int k = 0; k < n; k++) { sx += b.dx[k]; sy += b.dy[k]; }
+            mx.push_back(sx / n); my.push_back(sy / n);
+        }
+        if (j - i >= 2) {
+            std::nth_element(mx.begin(), mx.begin() + mx.size() / 2, mx.end());
+            std::nth_element(my.begin(), my.begin() + my.size() / 2, my.end());
+            const float dx = mx[mx.size() / 2], dy = my[my.size() / 2];
+            for (size_t p = i; p < j; p++) {
+                Prim& b = B[ob[members[p].second]];
+                for (int k = 0; k < 4; k++) { b.dx[k] = dx; b.dy[k] = dy; }
+                b.how = 5;
+            }
+        }
+        i = j;
     }
 }
 
@@ -399,6 +481,38 @@ void match() {
         if (best >= 0) { b.match = best; b.how = 3; taken[best] = 1; matched++; }
     }
 
+    // 3b. the same face at the same place with new texture coordinates: animated water turns its texture
+    //     round every frame, so no key matches. Left to pass 4, such tiles moved by their neighbours' guess,
+    //     not quite as the tile next to them did, and bright cracks opened between them in the in-between
+    //     frames. Same texture page (the palette may cycle too), every corner close to where the local motion
+    //     puts it.
+    auto retex_key = [](const Prim& p, const Frame& f) {
+        u64 h = fnv(0xCBF29CE484222325ull, (u64)p.n | (u64)(p.flags & 15) << 8 | (u64)p.st.texpage << 16);
+        return fnv(h, (u64)(u16)(p.st.clip_x1 - f.ox) | (u64)(u16)(p.st.clip_y1 - f.oy) << 16 |
+                          (u64)(u16)(p.st.clip_x2 - f.ox) << 32 | (u64)(u16)(p.st.clip_y2 - f.oy) << 48);
+    };
+    auto retexturable = [](const Prim& p) { return p.kind == K_POLY && p.n >= 3 && (p.flags & PF_TEXTURED); };
+    static std::unordered_map<u64, std::vector<int>> free_a;
+    for (auto& g : free_a) g.second.clear();
+    if (free_a.size() > 8192) free_a.clear();
+    for (int i : oa)
+        if (!taken[i] && retexturable(A[i])) free_a[retex_key(A[i], s_prev)].push_back(i);
+    for (int j : ob) {
+        Prim& b = B[j];
+        if (b.match >= 0 || !retexturable(b)) continue;
+        auto g = free_a.find(retex_key(b, s_cur));
+        if (g == free_a.end()) continue;
+        float r = std::clamp(0.25f * std::min(b.bw, b.bh), 2.0f, 8.0f);
+        float best_c = r * r;
+        int best = -1;
+        for (int i : g->second) {
+            if (taken[i] || !plausible(A[i], b)) continue;
+            float c = cost(A[i], b);
+            if (c < best_c) { best_c = c; best = i; }
+        }
+        if (best >= 0) { b.match = best; b.how = 6; taken[best] = 1; matched++; }
+    }
+
     // 4. the rest (a face hidden in the previous frame, a part that changed shape) moves like the matched
     //    primitives next to it in build order and on screen: most likely the same object. Corners it shares
     //    with them (the same position) move as theirs do, so it stays joined to its own part; its other
@@ -414,29 +528,33 @@ void match() {
         const int nv = b.kind == K_POLY || b.kind == K_LINE ? b.n : 1;
         float sx = 0, sy = 0, sw = 0, cx[4] = {}, cy[4] = {};
         int cn[4] = {};
-        for (int k = 1; k <= 8; k++)
+        // Shared corners count from any matched neighbour within 16 in build order, however far its centre is:
+        // a big floor tile that just came on screen has its neighbours' centres 40-60 px away, and left still
+        // it tore away from them. The weighted average keeps to near neighbours (8, under 32 px).
+        for (int k = 1; k <= 16; k++)
             for (int side = -1; side <= 1; side += 2) {
                 int r = rb + side * k;
                 if (r < 0 || r >= (int)ob.size()) continue;
                 const Prim& n = B[ob[r]];
                 if (n.match < 0) continue;
+                if (nv >= 2 && (n.kind == K_POLY || n.kind == K_LINE)) {
+                    const Prim& na = A[n.match];
+                    for (int q = 0; q < nv; q++)
+                        for (int t = 0; t < n.n; t++)
+                            if (b.v[q].x == n.v[t].x && b.v[q].y == n.v[t].y) {
+                                cx[q] += n.v[t].x - na.v[t].x - osx;
+                                cy[q] += n.v[t].y - na.v[t].y - osy;
+                                cn[q]++;
+                            }
+                }
                 float dx = n.cx - b.cx, dy = n.cy - b.cy, d = dx * dx + dy * dy;
-                if (d >= 32 * 32) continue;
+                if (k > 8 || d >= 32 * 32) continue;
                 float w = 1.0f / (4.0f + d);
                 sx += w * (n.cx - A[n.match].cx);
                 sy += w * (n.cy - A[n.match].cy);
                 sw += w;
-                if (nv < 2 || (n.kind != K_POLY && n.kind != K_LINE)) continue;
-                const Prim& na = A[n.match];
-                for (int q = 0; q < nv; q++)
-                    for (int t = 0; t < n.n; t++)
-                        if (b.v[q].x == n.v[t].x && b.v[q].y == n.v[t].y) {
-                            cx[q] += n.v[t].x - na.v[t].x - osx;
-                            cy[q] += n.v[t].y - na.v[t].y - osy;
-                            cn[q]++;
-                        }
             }
-        if (sw <= 0) continue;
+        if (sw <= 0 && !cn[0] && !cn[1] && !cn[2] && !cn[3]) continue;
         float mx_shared = 0, my_shared = 0;
         int shared = 0;
         for (int q = 0; q < nv; q++)
@@ -451,6 +569,7 @@ void match() {
     }
     s_matched = ob.empty() ? 0 : (float)matched / ob.size();
     displacements(s_prev, s_cur);
+    rigid_parts(B, ob); // 5.
 
     // test harness: TB_INTERP_DUMP="vblank,x0,y0,x1,y1" logs the matches inside that display rectangle once
     static const char* dump = getenv("TB_INTERP_DUMP");
@@ -458,7 +577,7 @@ void match() {
     int dv = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     if (dump && !dumped && sscanf(dump, "%d,%d,%d,%d,%d", &dv, &x0, &y0, &x1, &y1) == 5 && g_dbg_frames >= (u64)dv) {
         dumped = true;
-        static const char* how[] = {"none", "anchor", "order", "near", "inherit"};
+        static const char* how[] = {"none", "anchor", "order", "near", "inherit", "rigid", "retex"};
         plog("interp dump: vblank %llu, origin %d,%d (prev %d,%d)\n", g_dbg_frames, s_cur.ox, s_cur.oy, s_prev.ox, s_prev.oy);
         for (int rb = 0; rb < (int)ob.size(); rb++) {
             const Prim& b = B[ob[rb]];
@@ -468,7 +587,10 @@ void match() {
                              b.inherit ? "" : "");
             for (int k = 0; k < (b.kind == K_RECT ? 1 : b.n); k++)
                 o += snprintf(line + o, sizeof line - o, " (%d,%d uv%d,%d)", b.v[k].x - s_cur.ox, b.v[k].y - s_cur.oy, b.v[k].u, b.v[k].v);
-            if (b.match >= 0) {
+            if (b.how == 5) {
+                o += snprintf(line + o, sizeof line - o, " moves");
+                for (int k = 0; k < (b.kind == K_RECT ? 1 : b.n); k++) o += snprintf(line + o, sizeof line - o, " %.1f,%.1f", -b.dx[k], -b.dy[k]);
+            } else if (b.match >= 0) {
                 const Prim& a = A[b.match];
                 o += snprintf(line + o, sizeof line - o, " <- #%d", rank_a[b.match]);
                 for (int k = 0; k < (a.kind == K_RECT ? 1 : a.n); k++) o += snprintf(line + o, sizeof line - o, " (%d,%d)", a.v[k].x - s_prev.ox, a.v[k].y - s_prev.oy);
@@ -609,7 +731,7 @@ int target_fps() {
     if (fr == 0) return 0;
     int hz = platform_refresh_hz();
     int fps = fr == FRAME_RATE_MONITOR ? hz : fr;
-    if (g_settings.vsync) fps = std::min(fps, hz);
+    if (settings_vsync(g_settings)) fps = std::min(fps, hz);
     return std::max(fps, 60);
 }
 
@@ -690,4 +812,14 @@ bool interp_present(const DisplayInfo& d) {
     g_renderer->interp_present(d, true);
     s_stat_shown++;
     return true;
+}
+
+// soft reset (an online session starting or ending): no frame of the old run is blended into the new one
+void interp_reset() {
+    s_rec = s_done = s_cur = s_prev = s_prev2 = Frame{};
+    s_flip_pending = s_have_cur = s_have_prev = s_have_prev2 = false;
+    s_vcount = 0;
+    s_period = 1;
+    s_matched = 0;
+    s_disp = DisplayInfo{};
 }

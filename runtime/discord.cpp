@@ -28,6 +28,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include "platform_compat.h"
 #endif
 
 // the Discord application whose name shows as "Playing ..." (discord.com/developers/applications)
@@ -120,6 +122,7 @@ struct Ipc {
             memcpy(a.sun_path, p.c_str(), p.size() + 1);
             int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
             if (s < 0) return false;
+            fcntl(s, F_SETFD, FD_CLOEXEC);
             if (connect(s, (sockaddr*)&a, sizeof a) == 0) {
                 fd = s;
                 return true;

@@ -1,0 +1,74 @@
+// plat.h - what the launcher's shared code (app.cpp) needs from the system, and the calls the system makes into
+// it. Windows: main_win.cpp (Win32 window, Direct2D through ui_d2d.cpp). Linux: linux/main_linux.cpp (SDL3 window,
+// software drawing through linux/ui_soft.cpp). Paths are wide strings ending in the separator for folders.
+#pragma once
+#include <cstdio>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace plat {
+extern const wchar_t kSep;              // L'\\' or L'/'
+extern const wchar_t* const kGameExe;   // the game, next to the launcher
+extern const wchar_t* const kSystem;    // "Windows" / "Linux", for the Play page
+
+// text: UTF-8, and paths as the game's ini stores them (Windows: the ANSI code page the game opens files with)
+std::wstring from_utf8(const std::string& s);
+std::string to_utf8(const std::wstring& s);
+std::wstring from_ini_path(const std::string& s);
+bool to_ini_path(const std::wstring& w, std::string& out); // false: the game could not open this path
+
+// files
+struct FileInfo {
+    bool exists = false, dir = false;
+    long long size = 0;
+    long long mtime = 0; // seconds since 1970 (UTC)
+};
+FileInfo file_info(const std::wstring& path);
+std::vector<std::wstring> list_files(const std::wstring& dir, const std::wstring& suffix); // names, suffix any case
+FILE* open_file(const std::wstring& path, const char* mode);
+void make_dirs(const std::wstring& dir);
+long long now_seconds();
+std::string changelog(); // the CHANGELOG.md built into the launcher
+
+// the window
+unsigned long long ticks_ms();
+void redraw();
+void set_timer(int id, int ms); // repeats: app_timer(id) until kill_timer
+void kill_timer(int id);
+void minimize();
+void close();                   // asks: app_can_close() decides
+void post(int msg, int arg);    // from any thread: app_message(msg, arg) on the window's thread
+bool run_thread(void (*fn)());  // detached worker
+int monitor_hz();               // of the monitor the launcher is on
+void screen_modes(int& desk_w, int& desk_h, std::vector<std::pair<int, int>>& sizes); // the main screen's
+
+// the rest of the system
+void open_folder(const std::wstring& dir);
+void open_url(const std::wstring& url);
+void choose_disc();             // a file dialog: app_disc_chosen(path) once one is picked
+bool start_game(const std::wstring& exe, const std::wstring& dir, std::wstring& err); // hides the launcher; app_game_exited(code)
+void game_ended();              // shows the launcher again
+bool restart_updated(const std::wstring& dir); // starts the newly installed launcher with --updated; false if it couldn't
+void quit();                    // closes for good (after restart_updated)
+} // namespace plat
+
+// app.cpp, called by the platform layer
+enum AppMsg { MSG_GAME_EXITED = 1, MSG_UPDATE_CHECKED, MSG_UPDATE_INSTALLED };
+struct AppStart {
+    std::wstring dir;   // the launcher's folder (ends in the separator)
+    std::string ini;    // teambuddies.ini
+    std::wstring card_dir; // TB_CARD_DIR, or empty
+    bool updated = false;  // started by the launcher that installed this one
+};
+void app_init(const AppStart& s);
+void app_start();          // the window is up: first update check, cleanup after an update
+void app_draw();
+void app_timer(int id);
+void app_message(int msg, int arg);
+void app_activated();      // the window came to the front
+void app_key_enter();
+bool app_can_close();
+void app_disc_chosen(const std::wstring& path);
+void app_shots(const std::wstring& dir); // test harness: every page to PNGs
+void app_shutdown();

@@ -5,14 +5,25 @@
 u8* g_ram;
 u8 g_scratch[1024];
 
-static u32 memctrl[9] = {0x1F000000, 0x1F802000, 0x0013243F, 0x00003022, 0x0013243F, 0x200931E1, 0x00020843, 0x00070777, 0x00031125};
-static u32 ram_size = 0x00000B88;
-static u32 cache_ctrl = 0;
+static const u32 k_memctrl[9] = {0x1F000000, 0x1F802000, 0x0013243F, 0x00003022, 0x0013243F, 0x200931E1, 0x00020843, 0x00070777, 0x00031125};
+static u32 memctrl[9];
+static u32 ram_size;
+static u32 cache_ctrl;
 static u8 s_exp2[0x80];
 
 void mem_init() {
     g_ram = (u8*)calloc(1, 2 * 1024 * 1024);
+    mem_reset();
+}
+
+// power-on state (also the soft reset that starts an online session)
+void mem_reset() {
+    memset(g_ram, 0, 2 * 1024 * 1024);
     memset(g_scratch, 0, sizeof g_scratch);
+    memcpy(memctrl, k_memctrl, sizeof memctrl);
+    ram_size = 0x00000B88;
+    cache_ctrl = 0;
+    memset(s_exp2, 0, sizeof s_exp2);
 }
 
 // ---------------------------------------------------------------- dispatch

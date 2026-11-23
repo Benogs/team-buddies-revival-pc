@@ -4,15 +4,20 @@
 #include "../platform_common.h"
 #include "../files.h"
 #include "sdl_platform.h"
+#include "app_icon.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <thread>
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <csignal>
 #include <execinfo.h>
 #include <pthread.h>
+#include <fcntl.h>
+#endif
+#ifdef __APPLE__
+#include <mach/mach.h>
 #endif
 
 void gamepad_event(const SDL_Event& e); // gamepad.cpp
@@ -108,7 +113,15 @@ static void handle_event(const SDL_Event& e) {
     case SDL_EVENT_WINDOW_FOCUS_GAINED: s_focus = true; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: s_focus = false; break;
     case SDL_EVENT_KEYMAP_CHANGED: map_keys(); break;
+    case SDL_EVENT_TEXT_INPUT: // the host address (online_menu.cpp); the letters themselves
+        for (const char* p = e.text.text; p && *p; p++) if ((u8)*p < 128) online_menu_char((u8)*p, false);
+        break;
     case SDL_EVENT_KEY_DOWN:
+        if (online_menu_typing()) { // and the keys that edit it
+            if (e.key.key == SDLK_BACKSPACE) online_menu_char(8, e.key.repeat);
+            else if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) { if (!(e.key.mod & SDL_KMOD_ALT)) online_menu_char(13, e.key.repeat); }
+            else if (e.key.key == SDLK_ESCAPE) online_menu_char(27, e.key.repeat);
+        }
         if (e.key.repeat) break;
         if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) { platform_toggle_fullscreen(); break; }
         if (e.key.key >= SDLK_F1 && e.key.key <= SDLK_F12) hotkey((int)(e.key.key - SDLK_F1) + 1, (e.key.mod & SDL_KMOD_SHIFT) != 0);
@@ -120,6 +133,12 @@ static void handle_event(const SDL_Event& e) {
 bool platform_pump_messages() {
     SDL_Event e;
     while (SDL_PollEvent(&e)) handle_event(e);
+    static bool text_input = false; // SDL sends typed text only while asked to
+    if (s_window && online_menu_typing() != text_input) {
+        text_input = !text_input;
+        if (text_input) SDL_StartTextInput(s_window);
+        else SDL_StopTextInput(s_window);
+    }
     return !platform_quit_requested();
 }
 
@@ -138,6 +157,12 @@ void platform_present_image(const u32* rgba, int w, int h, int stride, bool enab
         if (shot_due()) shot_save((const u8*)rgba, w, h, stride * 4);
         g_present_wait = 0;
     }
+    platform_frame_pace();
+    platform_pump();
+}
+
+void platform_hold_frame() {
+    sdl_submit(false); // the frame's drawing goes to the GPU as a present would send it
     platform_frame_pace();
     platform_pump();
 }
@@ -196,12 +221,17 @@ int platform_private_mb() {
     while (fgets(line, sizeof line, f)) if (sscanf(line, "RssAnon: %ld kB", &kb) == 1) break;
     fclose(f);
     return (int)(kb >> 10);
+#elif defined(__APPLE__)
+    task_vm_info_data_t vi;
+    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &cnt) != KERN_SUCCESS) return 0;
+    return (int)(vi.phys_footprint >> 20);
 #else
     return 0;
 #endif
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 static int log_fd() {
     std::string p = getenv("TB_LOG") ? getenv("TB_LOG") : g_base_dir + "teambuddies.log";
     static int fd = -1;
@@ -231,12 +261,14 @@ static void on_crash(int sig) {
 #endif
 
 void platform_log_stack_here() {
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     write_stack(log_fd());
 #endif
 }
 
 void watch_hit(u32 a, u32 v, int size) {
+    static const long long from = getenv("TB_WATCH_FROM") ? atoll(getenv("TB_WATCH_FROM")) : 0; // from that vblank on
+    if ((long long)g_dbg_frames < from) return;
     static int hits = 0;
     if (++hits > 20) return;
     plog("watch: write%d %08X = %08X (frame %llu, ra=%08X sp=%08X)\n", size * 8, a, v, (unsigned long long)g_dbg_frames, g_cpu.r[31], g_cpu.r[29]);
@@ -257,7 +289,7 @@ static void watchdog() {
         if (++stuck < 3 || dumped) continue;
         dumped = true;
         plog("watchdog: no frame for 3 s, main thread stack:\n");
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
         pthread_kill(s_main_thread, SIGUSR1);
 #endif
     }
@@ -271,8 +303,9 @@ void platform_start_watchdog() {
         g_watch_len = len;
         plog("watching writes to %06X..%06X\n", g_watch_lo, g_watch_len + g_watch_lo);
     }
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     s_main_thread = pthread_self();
+    signal(SIGPIPE, SIG_IGN); // sends use MSG_NOSIGNAL on Linux; macOS has no such flag
     signal(SIGUSR1, on_stack_request);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) signal(sig, on_crash);
 #endif
@@ -322,6 +355,7 @@ bool platform_init() {
     if (!hidden) {
         s_window = SDL_CreateWindow("Team Buddies", g_settings.window_w, g_settings.window_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
         if (!s_window) { plog("sdl: no window (%s)\n", SDL_GetError()); return false; }
+        if (!tb_set_app_icon(s_window)) plog("sdl: no window icon (%s)\n", SDL_GetError());
     } else {
         plog("hidden test run: no window, no sound\n");
     }

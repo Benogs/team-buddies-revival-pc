@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include "../platform_compat.h"
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif

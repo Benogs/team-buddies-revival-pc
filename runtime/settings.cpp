@@ -84,12 +84,17 @@ void settings_load(const std::string& path) {
     }
     if (kv.count("online_address")) s.online_address = kv["online_address"];
     I("online_port", s.online_port);
+    if (kv.count("match_server")) s.match_server = kv["match_server"];
     I("log_level", s.log_level);
     s.window_w = std::clamp(s.window_w, 320, 16384);
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
     if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
     if (s.online_port < 1 || s.online_port > 65535) s.online_port = 7845;
+    // a host name or IP, optionally with :port (it ends up on a command line)
+    if (s.match_server.size() > 255 ||
+        s.match_server.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:") != std::string::npos)
+        s.match_server.clear();
 }
 
 bool settings_save(const std::string& path) {
@@ -106,12 +111,13 @@ bool settings_save(const std::string& path) {
         f << "; internal resolution multiplier for the hardware renderer (1-8), or screen: the smallest that fills the\n";
         f << "; picture on your screen (or in the window, as it resizes); F2/F3 in game\n";
         f << "resolution_scale = " << (s.scale == SCALE_SCREEN ? std::string("screen") : std::to_string(s.scale)) << "\n";
-        f << "; display: window, borderless or fullscreen (exclusive); F11 switches window <-> full screen\n";
+        f << "; display: window, borderless or fullscreen (exclusive); F11 (Option+Return on macOS) switches window <-> full screen\n";
         f << "display = " << (s.display == DISPLAY_BORDERLESS ? "borderless" : s.display == DISPLAY_FULLSCREEN ? "fullscreen" : "window") << "\n";
         f << "window_width = " << s.window_w << "\nwindow_height = " << s.window_h << "\n";
         f << "; fullscreen_resolution: desktop (the screen's own) or WIDTHxHEIGHT, e.g. 1920x1080: the screen's mode while\n";
         f << "; display = fullscreen (borderless always uses the desktop's)\n";
         f << "fullscreen_resolution = " << (s.fullscreen_w > 0 ? std::to_string(s.fullscreen_w) + "x" + std::to_string(s.fullscreen_h) : std::string("desktop")) << "\n";
+        f << "; vsync: waits for the monitor, so the picture never tears (always on under macOS)\n";
         f << "vsync = " << b(s.vsync) << "\n";
         f << "; FPS counter in the top-left corner: frames shown per second and the game's own (Shift+F10)\n";
         f << "show_fps = " << b(s.show_fps) << "\n";
@@ -143,7 +149,7 @@ bool settings_save(const std::string& path) {
         f << "vibration = " << b(s.vibration) << "\n";
         f << "; skip the logos and intro movies at start\n";
         f << "skip_intro = " << b(s.skip_intro) << "\n";
-        f << "; the launcher looks for a newer release on GitHub when it opens (Windows)\n";
+        f << "; the launcher looks for a newer release on GitHub when it opens\n";
         f << "check_updates = " << b(s.check_updates) << "\n";
         f << "; Discord Rich Presence: what you're playing shows on your Discord profile (needs the Discord app)\n";
         f << "discord_presence = " << b(s.discord) << "\n";
@@ -152,6 +158,8 @@ bool settings_save(const std::string& path) {
         f << "; online play (F9): last address joined and the UDP port\n";
         f << "online_address = " << s.online_address << "\n";
         f << "online_port = " << s.online_port << "\n";
+        f << "; matchmaking server for Quick Match and room codes (host name or IP, optionally :port)\n";
+        f << "match_server = " << s.match_server << "\n";
         f << "log_level = " << s.log_level << "\n";
         f.flush();
         if (!f) { f.close(); file_delete(tmp); return false; }

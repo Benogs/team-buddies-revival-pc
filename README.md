@@ -9,8 +9,8 @@ native code. No emulator and no BIOS file. Bring your own disc.
 
 ## Features
 
-- A launcher (Windows) with the settings, the disc check, saves and the patch notes.
-- Hardware renderer, Direct3D 11 on Windows and Vulkan on Linux: 1x–8x resolution (or matched to your screen), widescreen,
+- A launcher (Windows, Linux and macOS) with the settings, the disc check, saves, the patch notes and self-updates.
+- Hardware renderer, Direct3D 11 on Windows and Vulkan on Linux and macOS: 1x–8x resolution (or matched to your screen), widescreen,
   FXAA/MSAA/SSAA, xBR texture filtering, HD text
   and HUD numbers, 60 fps or more (up to 500, or the monitor's rate) with in-between frames while the game
   keeps its speed.
@@ -29,12 +29,14 @@ native code. No emulator and no BIOS file. Bring your own disc.
 Needs Windows 10/11 64-bit and a Direct3D 11 graphics card. The programs aren't code-signed, so Windows may
 show "Windows protected your PC": choose **More info → Run anyway**.
 
+**macOS (Apple Silicon, experimental):** no download yet; build it yourself with `./build_mac.sh` (see
+[BUILDING](docs/BUILDING.md)).
+
 **Linux (experimental, not yet tested on Linux hardware):** unpack
 `TeamBuddies-<version>-linux-x86_64.tar.gz` into a folder you can write to and run
-`./TeamBuddies`; it asks for the `.cue` (or takes it as an argument). Needs x86-64 with glibc 2.35 or newer
+`./TeamBuddiesLauncher` (or `./TeamBuddies`, which asks for the `.cue` or takes it as an argument). Needs x86-64 with glibc 2.35 or newer
 (Ubuntu 22.04, Debian 12, Fedora 36 or later), X11 or Wayland, and Vulkan drivers for the hardware renderer
-(without them the game uses its software renderer). There is no launcher: settings are in `teambuddies.ini`
-and on the hotkeys.
+(without them the game uses its software renderer). Updates from the launcher need the system's libcurl.
 
 ## Legal notice
 

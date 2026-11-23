@@ -19,15 +19,31 @@ a test build of the Linux code paths (SDL3 platform layer, Vulkan renderer) on W
 
 **Linux:** GCC or Clang (C++17) and SDL 3.4 (`pkg-config sdl3`, or `SDL3_DIR` = its install prefix, whose
 `libSDL3.so.0` is then copied next to the game). The window, sound, controllers and the Vulkan renderer (SDL
-GPU) come from SDL3; there is no launcher.
+GPU) come from SDL3. The launcher (`TeamBuddiesLauncher`) draws with SDL3 too; it opens the system's libcurl
+and libcrypto only when it updates.
 
 ```
 ./build.sh            # recompile from "../Team Buddies.cue" and build everything
-./build.sh runtime    # rebuild only the runtime
+./build.sh runtime    # rebuild only the runtime (and the launcher)
+./build.sh launcher   # rebuild only the launcher
 ```
 
 `DISC`, `OUT` (default `build-linux/`), `CXX` and `JOBS` can be set. The game links its C++ runtime in and
 finds `libSDL3.so.0` next to itself, so the build folder runs as it is.
+
+**macOS (Apple Silicon):** Xcode command line tools and `brew install sdl3 molten-vk` (or `SDL3_DIR` = SDL3's
+install prefix). The Vulkan renderer runs on Metal through MoltenVK. The launcher is the Linux one (SDL3);
+for updates it uses the system's libcurl, CommonCrypto and Security.framework.
+
+```
+./build_mac.sh            # recompile from "../Team Buddies.cue" and build everything
+./build_mac.sh runtime    # rebuild only the runtime (and the launcher)
+./build_mac.sh launcher   # rebuild only the launcher
+```
+
+`DISC`, `OUT` (default `build-macos/`), `CXX` and `JOBS` can be set. `libSDL3.0.dylib` and `libMoltenVK.dylib`
+are copied next to the game and everything is signed ad hoc (not notarized). It builds with `-ffp-contract=off`
+so arm64 rounds floats like x86 and online play stays in step with Windows and Linux.
 
 **Shaders:** `runtime/shaders/*.hlsl` are the one source of both renderers. After editing them run
 `python tools/build_shaders.py`: it writes the HLSL includes that Direct3D 11 compiles at start and the
@@ -43,7 +59,7 @@ are committed, so building needs no shader compiler.
 | `runtime/sdl/` | The SDL3 platform (Linux): window, audio, input, Vulkan presenter and renderer, online dialogs, UPnP |
 | `runtime/shaders/` | The renderers' HLSL (`gpu.hlsl`, `present.hlsl`) and what `tools/build_shaders.py` makes of it |
 | `launcher/` | `TeamBuddiesLauncher.exe`: settings, disc choice, patch notes and Play (Direct2D) |
-| `server/` | `tbmatch`, a matchmaking and relay server for online play (build line at the top of `tbmatch.cpp`) |
+| `server/` | `tbmatch`, the matchmaking and relay server for online play (Linux: `g++ -std=c++17 -O2 -static -o tbmatch tbmatch.cpp`) |
 | `tools/` | Small helpers (disc file lister/extractor, icon, HD text catalogue, release package) |
 | `generated/` | Output of the recompiler: the game's code, never committed or published on its own |
 | `build/` | Build output |
@@ -77,6 +93,10 @@ debug files and anything from the disc never end up in it. Upload both to a GitH
 On Linux, `tools/package_linux.sh 0.2.0 <source url>` does the same from `build-linux/` (or `OUT`):
 `dist/TeamBuddies-0.2.0-linux-x86_64.tar.gz` (game, `libSDL3.so.0`, `README.txt`, docs, licences), and its
 line in `dist/SHA256SUMS.txt` next to the Windows zip's.
+
+On macOS, `tools/package_mac.sh 0.2.0 <source url>` packs `build-macos/` the same way into
+`dist/TeamBuddies-0.2.0-macos-arm64.tar.gz` (game, both libraries, `README.txt`, docs, licences). It drops the
+old `SHA256SUMS.txt.sig`: sign `SHA256SUMS.txt` again on Windows before uploading.
 
 ### Signed updates
 

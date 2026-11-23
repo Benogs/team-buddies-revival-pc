@@ -51,6 +51,22 @@ void irq_raise(int n);
 void irq_update();       // re-evaluates whether an interrupt must be taken
 bool irq_take_now(const CPU* c);
 
+// ------------------------------------------------------------------ soft reset
+// Restarts the game inside the running process, as if the console were switched off and on again (an online
+// session starting or ending: every machine must start from the same state). Requested from the frame loop;
+// it takes effect after this vblank, when the next event check throws SoftReset out of the game to main().
+struct SoftReset {};
+void machine_request_reset();
+bool machine_reset_requested();
+// the parts the reset puts back to power-on (each X_init above also calls them on a fresh boot)
+void mem_reset();
+void cpu_reset();
+void gpu_power_on();
+void sio_reset();
+void interp_reset();
+void online_view_reset();
+void platform_common_reset();
+
 // ------------------------------------------------------------------ memory / io
 void mem_init();
 u32 hw_read(u32 phys, int size);
@@ -211,6 +227,10 @@ struct PadState {
     u8 motor_small, motor_big; // rumble requested by the game
 };
 extern PadState g_pads[4];
+// While the online screens steer the game's menus (online_menu.cpp), the game's pad reads get these buttons with
+// the sticks centred in place of g_pads; frames counts down once an online frame.
+struct PadOverride { int frames; u16 buttons[4]; };
+extern PadOverride g_pad_override;
 u32 sio_read(u32 off);
 void sio_write(u32 off, u32 v);
 void card_init(const std::string& root, const std::string& legacy_dir); // savedata root; folder of old cardN.mcd
@@ -227,12 +247,14 @@ bool platform_pump();                // false when the user closed the window
 int platform_refresh_hz();            // the monitor the window is on
 void platform_present_unlocked(int fps, bool (*draw)(double frac)); // frames between vblanks, then pacing (interp.cpp)
 void platform_frame_pace();
+void platform_pace_shift(int us);
 void platform_audio_push(const s16* stereo, int frames);
 int platform_audio_queued();         // frames waiting to be played
 void* platform_hwnd();
 void platform_get_window_size(int& w, int& h);
 void platform_toggle_fullscreen();
 void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled); // a CPU-made picture (software renderer, 24-bit movies)
+void platform_hold_frame();           // a frame that is not shown: the window keeps its picture
 void fps_game_frame();                // the game flipped to a new frame (FPS counter)
 extern Renderer* g_renderer;
 extern std::string g_base_dir;
@@ -277,14 +299,62 @@ const std::vector<u8>& card_image(int slot);
 void card_replace(int slot, const u8* data128k);
 
 // ------------------------------------------------------------------ online play (netplay.cpp)
-bool netplay_start(int argc, char** argv, const std::vector<u8>& exe); // false = cancelled, quit
+bool netplay_start(int argc, char** argv, const std::vector<u8>& exe); // --host / --join ...: opens the waiting room (true)
 bool netplay_active();
+bool netplay_warping();       // a session's first frames: run unseen, unpaced and silent up to BATTLE SELECT
+void netplay_log_stats();     // log_level 2, with the speed line: the waits for the other players' inputs
+void netplay_machine_reset(); // during the soft reset: a session starting gets its settings, cards and inputs
+// the waiting room (the game keeps running; everyone in: the game restarts into the session)
+enum LobbyStage { LOBBY_OFF, LOBBY_SEARCHING, LOBBY_CONNECTING, LOBBY_CARDS, LOBBY_WAITING, LOBBY_STARTING, LOBBY_LEAVING, LOBBY_FAILED };
+enum LobbySlot { LOBBY_SLOT_EMPTY, LOBBY_SLOT_JOINING, LOBBY_SLOT_IN, LOBBY_SLOT_READY };
+struct LobbyInfo {
+    LobbyStage stage = LOBBY_OFF;
+    bool host = false, quick = false; // this machine hosts; Quick Match
+    std::string code, address, error; // room code; the host's address; why it failed
+    int count = 0, me = 0, percent = 0; // players in; this machine's slot (-1 not yet); the host's cards received
+    int ping[4] = {-1, -1, -1, -1};     // ms, -1 unknown
+    int slot[4] = {};                   // LobbySlot
+    bool can_start = false;             // the host may press START
+};
+LobbyInfo netplay_lobby();     // a copy, any time
+void netplay_lobby_start();    // the host: START
+void netplay_lobby_leave();    // BACK: leave the waiting room (or dismiss its error)
+void netplay_leave();          // leave the session: the game restarts offline
+bool netplay_needs_leave();    // a session (or what it left: its settings, the host's cards) is on
+bool netplay_lobby_held();     // a waiting room from the command line is open: the test scripts wait for the session
 // Discord Rich Presence (discord.cpp)
 void discord_start();     // once, after the settings are read
 void discord_tick();      // every vblank, on the game thread
 void netplay_sync();      // at every frame boundary, after local input was read into g_pads[0]
 void netplay_shutdown();  // tell the peer, restore local settings
 int netplay_local_slot(); // player index of this machine (0 when offline)
+bool netplay_player_gone(int slot); // that player left the online session or lost the connection: its pad stays neutral
+// online: one full-screen view per machine (online_view.cpp)
+extern bool g_view_filter;       // this match runs with all views full screen: the other players' are left out
+extern bool g_gpu_skip_draw;     // GP0 commands keep setting state, but draw nothing
+void view_match_step();          // rt_call: the match loop is about to run its next step
+void view_build_begin(u32 view); // rt_call: around the two functions that build a view's primitives
+void view_build_end();
+bool view_list_begin();          // dma_run, a GPU list: true = ask view_packet() for each packet
+bool view_packet(u32 addr, u32* words, u32 n); // true = another player's view, do not draw; may move shared ones
+void view_list_end();
 void platform_set_title(const char* text);
 bool platform_pump_messages(); // window messages only; false once the user closed the window
 void netplay_dialog();     // F9
+// Quick Match, host, or join (address = a room code, or name or IP, optionally :port): opens the waiting room
+// (netplay.cpp); nullptr = opened, else why not (also in netplay_lobby().error)
+enum OnlineMode { ONLINE_QUICK, ONLINE_HOST, ONLINE_JOIN };
+const char* online_start(OnlineMode mode, const std::string& address);
+// the arguments for that session (as on the command line); false: why not
+bool online_args(OnlineMode mode, const std::string& address, std::vector<std::string>& args, std::string& why);
+// the ONLINE box of the main menu and its screen (online_menu.cpp)
+void online_menu_frame(CPU* c);             // rt_call: DrawOTag of the flip (ra 0x8001C204), the frame's list linked
+bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
+void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape)
+void online_menu_test_input(int frame);     // TB_TEXT (test harness)
+// in a session: BATTLE SELECT (player 1 picks, NEXT), then TEAM SELECT as the waiting room (colours, ready, start)
+void online_flow_pre(CPU* c);               // rt_call: before the menus' frame (f_MNU_800C35B4)
+void online_flow_post(CPU* c);              // and after it
+void online_flow_reset();                   // the machine was reset
+bool online_flow_idle();                    // not in the menus it runs (the boot, the title, a battle)
+bool online_flow_at_battle();               // BATTLE SELECT was reached

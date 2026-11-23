@@ -12,10 +12,17 @@ int g_exception_depth;
 static std::unordered_map<u32, std::vector<int>> s_index;
 static std::vector<char> s_img_shared;
 
-void cpu_init() {
+void cpu_reset() {
     memset(&g_cpu, 0, sizeof g_cpu);
     g_cpu.cop0[12] = 0x40000000; // COP2 usable, interrupts off until the game enables them
     g_cpu.cop0[15] = 0x00000002;
+    g_cycles = 0;
+    g_next_event = 0;
+    g_exception_depth = 0;
+}
+
+void cpu_init() {
+    cpu_reset();
     for (int i = 0; i < g_rec_func_count; i++) s_index[g_rec_funcs[i].addr].push_back(i);
     s_img_shared.assign(g_rec_image_count, 0);
     for (int i = 0; i < g_rec_image_count; i++)
@@ -112,8 +119,23 @@ void rt_call(CPU* c, u32 a) {
         log_once(key, "call into kernel memory %08X ignored (ra=%08X a0=%08X v0=%08X v1=%08X tbl=%08X %08X %08X %08X %08X)\n", a, c->r[31], c->r[4], c->r[2], c->r[3], mem_read32(0x800198D8), mem_read32(0x800198DC), mem_read32(0x800198E0), mem_read32(0x800198E4), mem_read32(0x800198E8));
         return;
     }
+    if (c->r[31] == 0x8001C204u) online_menu_frame(c); // online_menu.cpp: DrawOTag, the frame's list is linked
     RecFn fn = rec_lookup(a);
-    if (fn) { fn(c); return; }
+    if (fn) {
+        // online_view.cpp: the match loop (f_SYS_80039C64) calls its next step; a view builds its scene / its HUD
+        if (c->r[31] == 0x80039CC4u) view_match_step();
+        const bool view = g_view_filter && (a == 0x800A3360u || a == 0x800A3480u);
+        if (view) view_build_begin(c->r[4]);
+        const bool menus = a == 0x800C35B4u; // online_menu.cpp: the menus' frame (f_MNU_800C35B4, from SYS)
+        if (menus) online_flow_pre(c);
+        // No demo: the menus' loop (f_SYS_80039BAC) counts the frames without a button press in s0 and, at 1800
+        // (30 s), leaves the menus to play a recorded battle. The count starts again on every frame here.
+        if (menus && c->r[31] == 0x80039C24u) c->r[16] = 0;
+        fn(c);
+        if (menus) online_flow_post(c);
+        if (view) view_build_end();
+        return;
+    }
     interp_call(c, a);
 }
 
@@ -179,8 +201,16 @@ void cop0_rfe(CPU* c) {
 }
 
 // ---------------------------------------------------------------- events
+static bool s_reset_requested = false;
+void machine_request_reset() { s_reset_requested = true; g_next_event = 0; }
+bool machine_reset_requested() { return s_reset_requested; }
+
 void rt_events(CPU* c) {
     sched_run();
+    if (s_reset_requested) { // this vblank is complete (presented): leave the game for main() to restart it
+        s_reset_requested = false;
+        throw SoftReset{};
+    }
     if (irq_take_now(c)) bios_irq_exception(c);
 }
 

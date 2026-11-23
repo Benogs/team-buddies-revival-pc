@@ -1,0 +1,1069 @@
+// online_menu.cpp - the ONLINE box on the main menu, and the ONLINE screen behind it (host, join, the waiting room,
+// leave a session).
+//
+// The main menu (HOME, f_MNU_800C38B4 in the MNU overlay) has four boxes: SINGLE, MULTI, OPTIONS and CONTROL. The
+// port adds a fifth without changing the game's code:
+//   - HOME draws its boxes where a table in the overlay says (u16 x, y each). The port moves them to make room:
+//     SINGLE MULTI ONLINE on top, OPTIONS CONTROL below.
+//   - The selected box is a u16 of the game (0..3). The port uses 4 for ONLINE: HOME draws no gold frame for it and
+//     ignores X on it, so after HOME ran the port moves in and out of it (right from MULTI, left or down from ONLINE)
+//     and opens its screen on X. HOME plays the move sound for every direction itself.
+//   - Everything is drawn into the frame's primitive list like HOME's own. Right before the list goes to the GPU
+//     (DrawOTag of the flip: rt_call with ra 0x8001C204) the port adds primitives to the ordering table, calls the
+//     game's own functions where the game has them (gold frame, text, button icons, sounds) and links the table again.
+//     The box: two monitors showing two of the game's team portraits, dots running from one to the other along an
+//     arc, ONLINE in the game's 16-pixel letters. Unselected it is grey and still, like HOME's other boxes.
+//   - The screen is drawn the same way, alone in the list (the table is emptied first): black, the screen's icon at
+//     the top left, the items and the button hints of the game's other menus. HOME keeps running under it, inert.
+// Online: both machines run the menu in lockstep on the shared pad state. Everything written to emulated memory here
+// follows from emulated memory only, so the machines stay identical; in a session the screen only offers LEAVE
+// SESSION. Typing an address uses the keyboard of this machine, and is only possible offline; so is the waiting room
+// (the players, their ping, the host's START): when everyone is in, every machine restarts the game into the session.
+// Not on HOME, nothing is touched. Emulated time does not move while the port calls the game's functions.
+#include "psx.h"
+#include "platform_common.h"
+#include "settings.h"
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------------------------------------------------------------- the game
+const u32 HOME_FN = 0x800C38B4, HOME_SIG0 = 0x27BDFFB0, HOME_SIG1 = 0xAFBF004C; // MNU is loaded
+const u32 MNU_STATE = 0x800CF3C0;  // the menu's screen, 0 = HOME
+const u32 HOME_SEL = 0x800CD334;   // u16 selected box
+const u32 HOME_POS = 0x800C1E18;   // u16 x, y per box (only HOME reads it)
+const u32 PAD_EDGE = 0x8004A904;   // buttons that went down this frame (high half)
+const u32 SPRITES = 0x800CDBC0;    // 20 bytes per sprite: u16 clut, tpage, -, u, v, w, h
+const u32 FONT8 = 0x800CF3A8, FONT16 = 0x800CF3AC, FONT12 = 0x800CF3B0; // -> {glyph table, u16 tpage, u16 clut}
+const u32 STRINGS = 0x80046B14;    // -> the game's text, by byte offset
+const u32 DRAW_BUF = 0x80042F50;   // -> frame buffer record: +0 next free primitive, +4 count, +56 draw env packet
+const u32 PRIM_BASE = 0x80042F54, PRIM_SIZE = 0x80046B50; // the two primitive buffers: first one, size of each
+const u32 OT = 0x8004B420, OT_LEN = 2048; // ordering table: head (oldest), tail (newest) per depth; depth 0 last
+const u32 FN_SPRITE = 0x800CAB78;  // (sprite, depth, x, y; rgb, 0, 0, centred)
+const u32 FN_TEXT = 0x800CB4B8;    // (font, x, y, text; flags 2 centred, 8 cursor, 16 selected; rgb)
+const u32 FN_FRAME = 0x800C3C98;   // (u16 pos[2]*): the gold frame of the selected box
+const u32 FN_SOUND = 0x800CB1E0;   // (n)
+const u32 MNU_TICKS = 0x800CF3B8;  // u32 the menus count up every frame (the gold frame's pulse)
+const u32 RA_DRAWOTAG = 0x8001C204;
+// the flip's callers on the stack at DrawOTag: f_SYS_8003BDBC, f_SYS_8003BEFC, then the menu's main loop
+const u32 RA_FLIP1 = 0x8003BE60, RA_FLIP2 = 0x8003BF94, RA_LOOP_A = 0x800C3884, RA_LOOP_B = 0x800C3894;
+
+const u32 B_UP = 0x00100000, B_RIGHT = 0x00200000, B_DOWN = 0x00400000, B_LEFT = 0x00800000;
+const u32 B_TRIANGLE = 0x10000000, B_CROSS = 0x40000000;
+enum { SND_MOVE = 0, SND_BACK = 1, SND_SELECT = 2 };
+const int SPR_CROSS = 246, SPR_TRIANGLE = 249;
+const int SPR_TEAM_BLUE = 266, SPR_TEAM_ORANGE = 270; // team portraits (TEAM SELECT), 56 x 36, 8-bit
+const u32 STR_SELECT = 612, STR_BACK = 616;
+constexpr u32 rgb(int r, int g, int b) { return (u32)b << 16 | (u32)g << 8 | (u32)r; }
+const u32 WHITE = 0x808080;        // unshaded
+const u32 F_CENTRED = 2, F_CURSOR = 8, F_SELECTED = 16;
+
+// the boxes: SINGLE MULTI ONLINE on top, OPTIONS CONTROL below (the game's own: 112/368 x 24/128)
+const u16 LAYOUT[8] = {16, 56, 224, 56, 120, 148, 328, 148};
+const int ONLINE_X = 432, ONLINE_Y = 56;
+const int SEL_MULTI = 1, SEL_CONTROL = 3, SEL_ONLINE = 4;
+
+// ---------------------------------------------------------------- emulated memory
+u32 r32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }
+u16 r16(u32 a) { u16 v; memcpy(&v, g_ram + (a & 0x1FFFFE), 2); return v; }
+u8 r8(u32 a) { return g_ram[a & 0x1FFFFF]; }
+void w32(u32 a, u32 v) { memcpy(g_ram + (a & 0x1FFFFC), &v, 4); }
+void w16(u32 a, u16 v) { memcpy(g_ram + (a & 0x1FFFFE), &v, 2); }
+bool ram_ptr(u32 a) { return (a >> 24) == 0x80 || (a >> 24) == 0x00; }
+u32 xy(int x, int y) { return (u32)(u16)y << 16 | (u16)x; }
+
+// ---------------------------------------------------------------- primitives
+// The port's own primitives, in drawing order. In the ordering table the newest at a depth is drawn first: flush()
+// adds them last to first, after the game's functions added theirs, so they are drawn below those. The box goes to
+// depth 0 like HOME's boxes; the screen to the deepest, under the game's text wherever that puts it.
+struct Prims {
+    u32 rec = 0, end = 0;
+    bool ok = false;
+    std::vector<std::pair<u32, u32>> list; // packet, words after the tag
+
+    bool begin() {
+        rec = r32(DRAW_BUF);
+        if (!ram_ptr(rec)) return false;
+        const u32 base = r32(PRIM_BASE) & 0x1FFFFF, size = r32(PRIM_SIZE), next = r32(rec) & 0x1FFFFF;
+        if (size == 0 || size > 0x40000 || next < base) return false;
+        end = next < base + size ? base + size : next < base + 2 * size ? base + 2 * size : 0;
+        return ok = end != 0 && end <= 0x200000;
+    }
+    u32 alloc(u32 words) { // from the game's primitive buffer, like its own (0 = full)
+        const u32 bytes = 4 * (words + 1), next = r32(rec);
+        if (!ok || (next & 0x1FFFFF) + bytes > end) { ok = false; return 0; }
+        w32(rec, next + bytes);
+        w32(rec + 4, r32(rec + 4) + 1);
+        list.push_back({next, words});
+        return next;
+    }
+    void tile(int x, int y, int w, int h, u32 rgb) {
+        const u32 a = alloc(3);
+        if (!a) return;
+        w32(a + 4, 0x60000000 | rgb);
+        w32(a + 8, xy(x, y));
+        w32(a + 12, xy(w, h));
+    }
+    void sprite(u16 tpage, u16 clut, int u, int v, int w, int h, int x, int y, u32 shade = WHITE) { // as f_MNU_800CAB78
+        const u32 a = alloc(5);
+        if (!a) return;
+        w32(a + 4, 0xE1000200 | tpage);
+        w32(a + 8, 0x64000000 | shade);
+        w32(a + 12, xy(x, y));
+        w32(a + 16, (u32)clut << 16 | (v & 255) << 8 | (u & 255));
+        w32(a + 20, xy(w, h));
+    }
+    // texture rectangle (u, v, tw, th) on (x, y, w, h), shaded by rgb (0x808080 = as it is); add: added to what is
+    // under it (the texels marked semi-transparent, as the fonts' are)
+    void quad(u16 tpage, u16 clut, int u, int v, int tw, int th, int x, int y, int w, int h, u32 rgb, bool add = false) {
+        const u32 a = alloc(9);
+        if (!a) return;
+        const int u1 = std::min(u + tw, 255), v1 = std::min(v + th, 255);
+        if (add) tpage = (u16)((tpage & ~0x60) | 0x20);
+        w32(a + 4, (add ? 0x2E000000u : 0x2C000000u) | rgb);
+        w32(a + 8, xy(x, y));
+        w32(a + 12, (u32)clut << 16 | (v & 255) << 8 | (u & 255));
+        w32(a + 16, xy(x + w, y));
+        w32(a + 20, (u32)tpage << 16 | (v & 255) << 8 | (u1 & 255));
+        w32(a + 24, xy(x, y + h));
+        w32(a + 28, (v1 & 255) << 8 | (u & 255));
+        w32(a + 32, xy(x + w, y + h));
+        w32(a + 36, (v1 & 255) << 8 | (u1 & 255));
+    }
+    // untextured, its corners' colours blended across (top left, top right, bottom left, bottom right)
+    void shaded(int x, int y, int w, int h, u32 tl, u32 tr, u32 bl, u32 br) {
+        const u32 a = alloc(8);
+        if (!a) return;
+        w32(a + 4, 0x38000000 | tl);
+        w32(a + 8, xy(x, y));
+        w32(a + 12, tr);
+        w32(a + 16, xy(x + w, y));
+        w32(a + 20, bl);
+        w32(a + 24, xy(x, y + h));
+        w32(a + 28, br);
+        w32(a + 32, xy(x + w, y + h));
+    }
+    // four corners (two triangles: 0 1 2, 1 2 3) added to what is under them
+    void glint(int x0, int y0, int x1, int y1, int x2, int y2, int x3, int y3, u32 add) {
+        const u32 a = alloc(6);
+        if (!a) return;
+        w32(a + 4, 0xE1000220); // blending: add
+        w32(a + 8, 0x2A000000 | add);
+        w32(a + 12, xy(x0, y0));
+        w32(a + 16, xy(x1, y1));
+        w32(a + 20, xy(x2, y2));
+        w32(a + 24, xy(x3, y3));
+    }
+    // n (even) 16-bit pixels into one row of VRAM, as the game's LoadImage sends them
+    bool upload(int x, int y, const u16* px, int n) {
+        const u32 a = alloc(4 + n / 2);
+        if (!a) return false;
+        w32(a + 4, 0x01000000); // texture cache off
+        w32(a + 8, 0xA0000000);
+        w32(a + 12, xy(x, y));
+        w32(a + 16, xy(n, 1));
+        for (int i = 0; i < n; i += 2) w32(a + 20 + 2 * i, (u32)px[i + 1] << 16 | px[i]);
+        return true;
+    }
+    void flush(u32 depth) { // under what the game put at the same depth, over the deeper ones
+        const u32 head = OT + 8 * depth, tail_at = head + 4;
+        for (auto it = list.rbegin(); it != list.rend(); ++it) {
+            const u32 tail = r32(tail_at);
+            if (!tail) { w32(head, it->first); w32(it->first, it->second << 24); }
+            else w32(it->first, it->second << 24 | (tail & 0xFFFFFF));
+            w32(tail_at, it->first);
+        }
+        list.clear();
+    }
+    void flush_over(u32 depth) { // over all the game put at this depth
+        const u32 head = OT + 8 * depth;
+        if (!r32(head + 4)) { flush(depth); return; }
+        for (auto& it : list) {
+            const u32 last = r32(head);
+            w32(last, (r32(last) & 0xFF000000) | (it.first & 0xFFFFFF));
+            w32(it.first, it.second << 24);
+            w32(head, it.first);
+        }
+        list.clear();
+    }
+};
+
+void ot_clear() { for (u32 d = 0; d < OT_LEN; d++) w32(OT + 8 * d + 4, 0); } // as f_SYS_80042DB4
+
+// Link the ordering table behind the draw env packet again, as f_SYS_80042DE4 did before the flip.
+bool relink(u32 env) {
+    u32 p = env & 0x1FFFFF, term = 0;
+    for (int i = 0; i < 65536 && !term; i++) {
+        const u32 n = r32(p) & 0xFFFFFF;
+        if (n & 0x800000) term = n;
+        else p = n;
+    }
+    if (!term) return false; // not a list that ends
+    u32 cur = env;
+    for (int d = OT_LEN - 1; d >= 0; d--) {
+        const u32 tail = r32(OT + 8 * d + 4);
+        if (!tail) continue;
+        w32(cur, (r32(cur) & 0xFF000000) | (tail & 0xFFFFFF));
+        cur = r32(OT + 8 * d);
+    }
+    w32(cur, (r32(cur) & 0xFF000000) | term);
+    return true;
+}
+
+// ---------------------------------------------------------------- the game's functions
+// Called with the CPU state of the DrawOTag call put aside: a scratch stack below it (text, positions), no events
+// while they run, and afterwards registers and emulated time as they were.
+struct Game {
+    CPU* c;
+    CPU saved;
+    u64 cycles, next;
+    u32 sp, scratch, scratch_end;
+    bool ok = true;
+
+    explicit Game(CPU* cpu) : c(cpu), saved(*cpu), cycles(g_cycles), next(g_next_event) {
+        g_next_event = ~0ull;
+        sp = (saved.r[29] - 2048) & ~7u;
+        scratch = sp + 64;
+        scratch_end = sp + 2048 - 64;
+    }
+    ~Game() {
+        const u64 ev = g_next_event; // whatever the calls scheduled
+        *c = saved;
+        g_cycles = cycles;
+        g_next_event = std::min(next, ev);
+    }
+    u32 put(const char* s) {
+        const u32 n = (u32)strlen(s) + 1, a = scratch;
+        if (scratch + n > scratch_end) { ok = false; return 0; }
+        for (u32 i = 0; i < n; i++) g_ram[(a + i) & 0x1FFFFF] = (u8)s[i];
+        scratch = (scratch + n + 3) & ~3u;
+        return a;
+    }
+    void call(u32 fn, u32 a0, u32 a1, u32 a2, u32 a3, u32 s16 = 0, u32 s20 = 0, u32 s24 = 0, u32 s28 = 0) {
+        RecFn f = ok ? rec_lookup(fn) : nullptr;
+        if (!f) { ok = false; return; }
+        c->r[29] = sp;
+        c->r[4] = a0; c->r[5] = a1; c->r[6] = a2; c->r[7] = a3;
+        w32(sp + 16, s16); w32(sp + 20, s20); w32(sp + 24, s24); w32(sp + 28, s28);
+        c->r[31] = RA_DRAWOTAG;
+        c->escape = 0;
+        f(c);
+        if (c->escape) { log_once("onlmenu_escape", "online menu: %08X left through its caller\n", fn); c->escape = 0; ok = false; }
+    }
+    void text(u32 font, int x, int y, u32 str, u32 flags, u32 rgb = WHITE) {
+        if (str) call(FN_TEXT, r32(font), (u32)x, (u32)y, str, flags, rgb);
+    }
+    void text(u32 font, int x, int y, const char* s, u32 flags, u32 rgb = WHITE) { text(font, x, y, put(s), flags, rgb); }
+    u32 game_text(u32 off) { const u32 t = r32(STRINGS); return ram_ptr(t) ? r32(t + off) : 0; }
+    void sprite(int n, int x, int y) { call(FN_SPRITE, (u32)n, 0, (u32)x, (u32)y, WHITE); }
+    void sound(int n) { call(FN_SOUND, (u32)n, 0, 0, 0); }
+    void gold_frame(int x, int y) {
+        const u32 p = scratch;
+        if (scratch + 4 > scratch_end) { ok = false; return; }
+        w16(p, (u16)x); w16(p + 2, (u16)y);
+        scratch += 4;
+        call(FN_FRAME, p, 0, 0, 0);
+    }
+};
+
+// ---------------------------------------------------------------- art
+struct Sprite { u16 clut, tpage; int u, v, w, h; };
+Sprite sprite(int n) {
+    const u32 a = SPRITES + 20 * n;
+    return {r16(a), r16(a + 2), r16(a + 6), r16(a + 8), r16(a + 10), r16(a + 12)};
+}
+struct Font { u32 table = 0; u16 tpage = 0, clut = 0; };
+Font font(u32 slot) {
+    Font f;
+    const u32 d = r32(slot);
+    if (!ram_ptr(d) || !ram_ptr(r32(d))) return f;
+    f.table = r32(d);
+    f.tpage = r16(d + 4);
+    f.clut = r16(d + 6);
+    return f;
+}
+struct Glyph { int u, v, w, h; };
+Glyph glyph(const Font& f, char ch) {
+    const u32 g = f.table + 256 + 8 * r8(f.table + (u8)ch);
+    return {r8(g), r8(g + 1), r8(g + 2), r8(g + 3)};
+}
+int text_width(const Font& f, const std::string& s, int gap) { // as the text function measures (f_MNU_800CB4B8)
+    int w = 0;
+    for (char ch : s) if (r8(f.table + (u8)ch)) w += glyph(f, ch).w + gap;
+    return w;
+}
+
+// "ONLINE" across the bottom of a box, like the lettering of the game's boxes: the 16-pixel letters at 1.5 x 1.25,
+// dark, in a white rim (copies around them added up)
+void box_letters(Prims& p, int bx, int by) {
+    const Font f = font(FONT16);
+    if (!f.table) return;
+    const char* t = "ONLINE";
+    Glyph g[6];
+    int x[6], w[6], total = -1;
+    for (int i = 0; i < 6; i++) { g[i] = glyph(f, t[i]); w[i] = g[i].w * 3 / 2; total += w[i] + 1; }
+    for (int i = 0, cx = bx + (192 - total) / 2; i < 6; i++) { x[i] = cx; cx += w[i] + 1; }
+    const int y = by + 80 - 4 - 20;
+    static const signed char rim[12][2] = {{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1},
+                                           {-2, -1}, {2, -1}, {-2, 1}, {2, 1}};
+    for (auto& o : rim)
+        for (int i = 0; i < 6; i++) p.quad(f.tpage, f.clut, g[i].u, g[i].v, g[i].w, g[i].h, x[i] + o[0], y + o[1], w[i], g[i].h * 5 / 4, WHITE, true);
+    for (int i = 0; i < 6; i++) p.quad(f.tpage, f.clut, g[i].u, g[i].v, g[i].w, g[i].h, x[i], y, w[i], g[i].h * 5 / 4, 0x282828);
+}
+
+bool portrait(const Sprite& s) { return s.w == 56 && s.h == 36 && ((s.tpage >> 7) & 3) == 1; }
+
+// The game has grey copies of its box pictures, not of the portraits. A grey copy of a portrait's palette, made as
+// the game's grey pictures are (their grey is 0.35 R + 0.61 G + 0.05 B of the colour ones), goes to the last VRAM row
+// (below the 480 lines a screen can use, left of the textures at x 640: empty in the menus and in a match). It is
+// sent once, while that part of the row is empty, and used while it holds the copy; 0 when it holds anything else.
+// VRAM follows from emulated memory, so this is the same on every machine.
+const int GREY_ROW = 511;
+u16 grey_clut(Prims& p, u16 clut, int slot) {
+    const u16* vram = gpu_vram();
+    const int cx = (clut & 63) * 16, cy = clut >> 6, gx = 256 * slot;
+    if (!vram || cx + 256 > 1024 || gx + 256 > 640) return 0;
+    u16 want[256];
+    for (int i = 0; i < 256; i++) {
+        const u16 c = vram[cy * 1024 + cx + i];
+        const int l = std::min(31, ((c & 31) * 90 + ((c >> 5) & 31) * 156 + ((c >> 10) & 31) * 14 + 128) >> 8);
+        want[i] = c == 0 ? 0 : (u16)((c & 0x8000) | l << 10 | l << 5 | l | (l == 0 ? 0x8000 : 0)); // 0 stays clear
+    }
+    const u16* row = vram + GREY_ROW * 1024 + gx;
+    bool same = true, empty = true;
+    for (int i = 0; i < 256; i++) {
+        same = same && (row[i] & 0x7FFF) == (want[i] & 0x7FFF);
+        empty = empty && row[i] == 0;
+    }
+    if (!same && !(empty && p.upload(gx, GREY_ROW, want, 256))) return 0;
+    return (u16)(GREY_ROW << 6 | gx >> 4);
+}
+
+// a monitor, 62 x 51 with its stand: grey case lit from above, the portrait (inside its white rim) set into it as
+// the picture, a glint on the glass, a power light
+void monitor(Prims& p, int x, int y, const Sprite& s, u16 clut, u32 shade, bool on) {
+    const u32 hi = rgb(168, 168, 168), lo = rgb(64, 64, 64);
+    p.tile(x + 25, y + 45, 12, 3, rgb(56, 56, 56));                    // neck
+    p.shaded(x + 15, y + 48, 32, 3, hi, hi, lo, lo);                    // foot
+    p.shaded(x, y, 62, 45, hi, hi, lo, lo);                             // case
+    p.tile(x + 1, y, 60, 1, rgb(216, 216, 216));                       // its top edge
+    p.tile(x + 4, y + 3, 54, 36, rgb(24, 24, 24));                     // the screen's recess
+    const int sx = x + 5, sy = y + 4;                                   // the picture, 52 x 34
+    if (clut) p.sprite(s.tpage, clut, s.u + 2, s.v + 1, 52, 34, sx, sy, shade);
+    p.glint(sx + 12, sy, sx + 26, sy, sx, sy + 6, sx, sy + 13, rgb(40, 40, 40));
+    p.tile(x + 52, y + 41, 4, 1, on ? rgb(72, 232, 72) : rgb(72, 72, 72));
+}
+
+// The signal: dots along an arc (offsets from its middle, evenly spaced as seen on a 4:3 screen), running from the
+// left monitor to the right one a step a frame when lit, blue turning white at the top and orange at the end, dimmer
+// where they leave and reach a screen. Still and grey when not. Fixed tables: the same on every machine.
+const signed char ARC_BOX[37][2] = {
+    {-18, 0}, {-18, -1}, {-18, -2}, {-18, -3}, {-17, -4}, {-17, -5}, {-16, -5}, {-15, -6}, {-15, -7}, {-14, -8},
+    {-13, -9}, {-11, -9}, {-10, -10}, {-9, -11}, {-7, -11}, {-5, -11}, {-4, -12}, {-2, -12}, {0, -12}, {2, -12},
+    {4, -12}, {5, -11}, {7, -11}, {9, -11}, {10, -10}, {11, -9}, {13, -9}, {14, -8}, {15, -7}, {15, -6}, {16, -5},
+    {17, -5}, {17, -4}, {18, -3}, {18, -2}, {18, -1}, {18, 0}};
+const signed char ARC_ICON[13][2] = {{-5, 0}, {-5, -1}, {-5, -2}, {-4, -3}, {-3, -3}, {-2, -4}, {0, -4}, {2, -4},
+                                     {3, -3}, {4, -3}, {5, -2}, {5, -1}, {5, 0}};
+const int DOT_BLUE[3] = {64, 168, 248}, DOT_PEAK[3] = {240, 240, 240}, DOT_ORANGE[3] = {248, 144, 32};
+
+void link_dots(Prims& p, const signed char (*arc)[2], int n, int step, int cx, int cy, int dw, int dh, bool lit) {
+    const int phase = lit ? (int)(r32(MNU_TICKS) % (u32)step) : 0, mid = n / 2;
+    for (int k = phase; k < n; k += step) {
+        const bool edge = k < 2 || k > n - 3;
+        int c[3];
+        for (int i = 0; i < 3; i++) {
+            c[i] = !lit ? 112
+                 : k <= mid ? DOT_BLUE[i] + (DOT_PEAK[i] - DOT_BLUE[i]) * k / mid
+                            : DOT_PEAK[i] + (DOT_ORANGE[i] - DOT_PEAK[i]) * (k - mid) / (n - 1 - mid);
+            if (edge) c[i] /= 2;
+        }
+        p.tile(cx + arc[k][0] - dw / 2, cy + arc[k][1] - dh / 2, dw, dh, rgb(c[0], c[1], c[2]));
+    }
+}
+
+// The box: white rim (2 pixels left and right, 1 top and bottom, as the game's box pictures), black, a blue team on
+// the left monitor and an orange one on the right, the signal between them, lettered ONLINE
+void draw_box(Prims& p, int x, int y, bool lit) {
+    p.tile(x, y, 192, 80, rgb(248, 248, 248));
+    p.tile(x + 2, y + 1, 188, 78, 0);
+    const Sprite a = sprite(SPR_TEAM_BLUE), b = sprite(SPR_TEAM_ORANGE);
+    const bool art = portrait(a) && portrait(b);
+    u16 ca = 0, cb = 0;
+    u32 shade = WHITE;
+    if (art && lit) { ca = a.clut; cb = b.clut; }
+    else if (art) {
+        ca = grey_clut(p, a.clut, 0);
+        cb = grey_clut(p, b.clut, 1);
+        if (!ca || !cb) { ca = a.clut; cb = b.clut; shade = rgb(64, 64, 64); } // no grey palette: the colour one, dark
+    }
+    monitor(p, x + 10, y + 3, a, ca, shade, lit);
+    monitor(p, x + 120, y + 3, b, cb, shade, lit);
+    link_dots(p, ARC_BOX, 37, 6, x + 96, y + 25, 4, 2, lit);
+    box_letters(p, x, y); // over the stands' feet
+}
+
+// the screen's icon at the top left, 64 x 32 like the other screens': a blue to orange ground, the two teams' faces
+// with the signal between them, a white rim, its name
+void draw_icon(Prims& p, Game& g) {
+    p.shaded(25, 17, 62, 30, rgb(32, 80, 192), rgb(224, 112, 24), rgb(16, 40, 112), rgb(136, 64, 8));
+    p.tile(24, 16, 64, 1, 0xF0F0F0);
+    p.tile(24, 47, 64, 1, 0xF0F0F0);
+    p.tile(24, 17, 1, 30, 0xF0F0F0);
+    p.tile(87, 17, 1, 30, 0xF0F0F0);
+    const Sprite a = sprite(SPR_TEAM_BLUE), b = sprite(SPR_TEAM_ORANGE);
+    if (portrait(a) && portrait(b)) {
+        p.tile(26, 18, 24, 17, 0xF0F0F0);
+        p.sprite(a.tpage, a.clut, a.u + 10, a.v + 14, 22, 15, 27, 19);
+        p.tile(62, 18, 24, 17, 0xF0F0F0);
+        p.sprite(b.tpage, b.clut, b.u + 17, b.v + 13, 22, 15, 63, 19);
+    }
+    link_dots(p, ARC_ICON, 13, 4, 56, 27, 2, 1, true);
+    g.text(FONT8, 56, 37, "ONLINE", F_CENTRED);
+}
+
+// ---------------------------------------------------------------- state
+enum Screen { CLOSED, MENU, ADDRESS, ROOM };
+enum Action { NONE, QUICK, HOST, JOIN, LEAVE, BACK };
+struct State {
+    Screen screen = CLOSED;
+    int item = 0;
+    bool session = false; // in a session when the screen opened: its items stay, even when the other player leaves
+    std::string address;
+    int prev_state = -1, prev_sel = -1; // at the last main loop flip (-1 = not known)
+} s;
+std::string s_typed; // keyboard, since the last frame (only while the address is typed)
+
+// pad entry: up/down change the last character through these
+const char CHARSET[] = "0123456789abcdefghijklmnopqrstuvwxyz-:[].";
+const size_t MAX_ADDRESS = 63;
+
+bool address_char(char ch) { return isalnum((unsigned char)ch) || ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']'; }
+
+std::string shown_address(const Font& f) { // upper case; the font has no brackets; the end if it is too long
+    std::string t;
+    for (char ch : s.address) t += ch == '[' ? '(' : ch == ']' ? ')' : (char)toupper((unsigned char)ch);
+    while (t.size() > 1 && text_width(f, t, 2) > 560) t.erase(0, 1);
+    return t;
+}
+
+// ---------------------------------------------------------------- the waiting room
+// Drawn from netplay_lobby(), this machine's own view of the room: the game runs offline meanwhile (everyone joins
+// with the game at power-on, after the soft reset), so nothing here needs to match the other machines.
+// upper case, only letters the font has
+std::string printable(const Font& f, const std::string& in) {
+    std::string t;
+    for (char ch : in) {
+        ch = ch == '[' ? '(' : ch == ']' ? ')' : (char)toupper((unsigned char)ch);
+        if (ch == ' ' || (f.table && r8(f.table + (u8)ch))) t += ch;
+    }
+    return t;
+}
+
+// lines of at most `width` pixels, broken between words
+std::vector<std::string> wrap(const Font& f, const std::string& text, int width, size_t max_lines) {
+    std::vector<std::string> lines;
+    std::string line;
+    for (size_t p = 0; p <= text.size();) {
+        size_t e = text.find(' ', p);
+        if (e == std::string::npos) e = text.size();
+        const std::string word = text.substr(p, e - p);
+        p = e + 1;
+        if (word.empty()) continue;
+        const std::string longer = line.empty() ? word : line + " " + word;
+        if (!line.empty() && text_width(f, longer, 2) > width) { lines.push_back(line); line = word; }
+        else line = longer;
+    }
+    if (!line.empty()) lines.push_back(line);
+    if (lines.size() > max_lines) { lines.resize(max_lines); lines.back() += "..."; }
+    return lines;
+}
+
+std::string room_title(const LobbyInfo& L) {
+    if (L.quick) return "QUICK MATCH";
+    if (!L.code.empty()) return "ROOM " + L.code;
+    return L.host ? "HOSTING" : "JOINING";
+}
+
+std::string room_status(const LobbyInfo& L) {
+    switch (L.stage) {
+    case LOBBY_SEARCHING: return L.quick ? "LOOKING FOR PLAYERS..." : L.host ? "OPENING THE ROOM..." : "LOOKING FOR THE ROOM...";
+    case LOBBY_CONNECTING: return L.host ? "OPENING THE GAME..." : "CONNECTING TO THE HOST...";
+    case LOBBY_CARDS: return "GETTING THE HOST'S MEMORY CARDS";
+    case LOBBY_WAITING:
+        if (!L.host) return "WAITING FOR THE HOST TO START";
+        if (L.count < 2) return L.code.empty() || L.quick ? "WAITING FOR PLAYERS..." : "GIVE YOUR FRIENDS THE ROOM CODE";
+        return L.can_start ? "EVERYONE IS IN" : "PLAYERS ARE JOINING...";
+    case LOBBY_STARTING: return "STARTING...";
+    case LOBBY_LEAVING: return "LEAVING...";
+    default: return "";
+    }
+}
+
+void room_input(Game& g, u32 edge, const LobbyInfo& L) {
+    if (L.stage == LOBBY_FAILED) {
+        if (edge & (B_CROSS | B_TRIANGLE)) { netplay_lobby_leave(); g.sound(SND_BACK); } // read: back to the items
+        return;
+    }
+    if ((edge & B_TRIANGLE) && L.stage != LOBBY_LEAVING) { netplay_lobby_leave(); g.sound(SND_BACK); return; }
+    if ((edge & B_CROSS) && L.host && L.can_start && L.stage == LOBBY_WAITING) { netplay_lobby_start(); g.sound(SND_SELECT); }
+}
+
+void draw_room(Prims& p, Game& g, const LobbyInfo& L) {
+    const Font f8 = font(FONT8), f12 = font(FONT12);
+    g.text(FONT12, 320, 28, printable(f12, room_title(L)).c_str(), F_CENTRED | F_SELECTED);
+    if (!L.address.empty() && L.stage != LOBBY_FAILED)
+        g.text(FONT8, 320, 46, printable(f8, (L.host ? "LAN " : "HOST ") + L.address).c_str(), F_CENTRED);
+    if (L.stage == LOBBY_FAILED) {
+        const std::vector<std::string> lines = wrap(f12, printable(f12, L.error), 480, 4);
+        const int y0 = 96 - 9 * ((int)lines.size() - 1);
+        for (size_t i = 0; i < lines.size(); i++) g.text(FONT12, 320, y0 + 18 * (int)i, lines[i].c_str(), F_CENTRED);
+        g.sprite(SPR_CROSS, 64, 160);
+        g.text(FONT8, 80, 176, "OK", F_CENTRED);
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+        return;
+    }
+    // the players: one row each, this machine's name in orange (the lit F_SELECTED style grows the text into the
+    // next column); columns: name, tag, ping (right-aligned so it never runs into the state), state; rules between
+    static const char* const state_text[] = {"OPEN", "JOINING", "IN ROOM", "READY"};
+    const u32 GREY = rgb(72, 72, 72), ORANGE = rgb(224, 112, 24), GREEN = rgb(112, 208, 96);
+    for (int i = 0; i < 4; i++) {
+        const int y = 66 + 18 * i;
+        p.tile(148, y + 15, 344, 1, rgb(40, 40, 40));
+        const int st = L.slot[i] >= LOBBY_SLOT_EMPTY && L.slot[i] <= LOBBY_SLOT_READY ? L.slot[i] : LOBBY_SLOT_EMPTY;
+        const bool empty = st == LOBBY_SLOT_EMPTY, mine = i == L.me && L.me >= 0;
+        const u32 col = empty ? GREY : WHITE;
+        char name[16];
+        snprintf(name, sizeof name, "PLAYER %d", i + 1);
+        g.text(FONT12, 156, y, name, 0, mine ? ORANGE : col);
+        // the host's own row needs no YOU: the title says HOSTING
+        if (i == 0) g.text(FONT8, 276, y + 3, "HOST", 0, col);
+        else if (mine) g.text(FONT8, 276, y + 3, "YOU", 0, ORANGE);
+        if (L.ping[i] >= 0) {
+            char ms[16];
+            snprintf(ms, sizeof ms, "%d MS", L.ping[i] > 999 ? 999 : L.ping[i]);
+            g.text(FONT8, 400 - text_width(f8, ms, 2), y + 3, ms, 0, col);
+        }
+        g.text(FONT8, 410, y + 3, state_text[st], 0, st == LOBBY_SLOT_READY ? GREEN : col);
+    }
+    const std::string status = printable(f8, room_status(L));
+    if (!status.empty()) g.text(FONT8, 320, 144, status.c_str(), F_CENTRED);
+    if (L.stage == LOBBY_CARDS) { // how much of the host's cards came
+        const int w = 200 * std::min(std::max(L.percent, 0), 100) / 100;
+        p.tile(220, 156, 200, 4, rgb(40, 40, 40));
+        if (w) p.tile(220, 156, w, 4, rgb(224, 112, 24));
+    }
+    if (L.host && L.can_start && L.stage == LOBBY_WAITING) {
+        g.sprite(SPR_CROSS, 64, 160);
+        g.text(FONT8, 80, 176, "START", F_CENTRED);
+    }
+    if (L.stage != LOBBY_LEAVING) {
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, "LEAVE", F_CENTRED);
+    }
+}
+
+// the screen's items: in a session LEAVE SESSION / BACK; offline QUICK MATCH (with a matchmaking server) / HOST GAME
+// / JOIN GAME / BACK
+int menu_items(const char** text, Action* act) {
+    int n = 0;
+    auto add = [&](const char* t, Action a) { text[n] = t; act[n] = a; n++; };
+    if (s.session) add("LEAVE SESSION", LEAVE);
+    else {
+        if (!g_settings.match_server.empty()) add("QUICK MATCH", QUICK);
+        add("HOST GAME", HOST);
+        add("JOIN GAME", JOIN);
+    }
+    add("BACK", BACK);
+    return n;
+}
+
+bool main_loop_flip(CPU* c) {
+    const u32 sp = c->r[29];
+    if (r32(sp + 20) != RA_FLIP1) return false;
+    const u32 sp2 = sp + 24;
+    if (r32(sp2 + 24) != RA_FLIP2) return false;
+    const u32 ra = r32(sp2 + 32 + 36);
+    return ra == RA_LOOP_A || ra == RA_LOOP_B;
+}
+
+Action screen_input(Game& g, u32 edge, const std::string& typed) {
+    if (s.screen == MENU) {
+        const char* text[4];
+        Action acts[4];
+        const int n = menu_items(text, acts);
+        if (s.item >= n) s.item = n - 1;
+        if (edge & B_UP) s.item = (s.item + n - 1) % n;          // HOME plays the move sound
+        else if (edge & B_DOWN) s.item = (s.item + 1) % n;
+        else if (edge & B_TRIANGLE) { s.screen = CLOSED; g.sound(SND_BACK); }
+        else if (edge & B_CROSS) {
+            const Action a = acts[s.item];
+            if (a == BACK) { s.screen = CLOSED; g.sound(SND_BACK); }
+            else if (a == LEAVE) { s.screen = CLOSED; g.sound(SND_SELECT); return LEAVE; }
+            else if (a == JOIN) { s.screen = ADDRESS; s.address = g_settings.online_address.substr(0, MAX_ADDRESS); g.sound(SND_SELECT); }
+            else { g.sound(SND_SELECT); return a; }
+        }
+        return NONE;
+    }
+    if (s.screen != ADDRESS) return NONE;
+    bool connect = false, back = false;
+    for (char ch : typed) {
+        if (ch == 8) { if (!s.address.empty()) { s.address.pop_back(); g.sound(SND_MOVE); } }
+        else if (ch == 13) connect = true;
+        else if (ch == 27) back = true;
+        else if (address_char(ch) && s.address.size() < MAX_ADDRESS) { s.address += ch; g.sound(SND_MOVE); }
+    }
+    const int nset = (int)sizeof CHARSET - 1;
+    if (edge & (B_UP | B_DOWN)) {
+        const int step = (edge & B_UP) ? 1 : nset - 1;
+        if (s.address.empty()) s.address += (edge & B_UP) ? CHARSET[0] : CHARSET[nset - 1];
+        else {
+            const char* at = strchr(CHARSET, tolower((unsigned char)s.address.back()));
+            const int i = at && *at ? (int)(at - CHARSET) : 0;
+            s.address.back() = CHARSET[(i + step) % nset];
+        }
+    }
+    if ((edge & B_RIGHT) && !s.address.empty() && s.address.size() < MAX_ADDRESS) s.address += CHARSET[0];
+    if ((edge & B_LEFT) && !s.address.empty()) s.address.pop_back();
+    if (edge & B_CROSS) connect = true;
+    if (edge & B_TRIANGLE) back = true;
+    if (back) {
+        s.screen = MENU;
+        const char* text[4];
+        Action acts[4];
+        const int n = menu_items(text, acts);
+        for (int i = 0; i < n; i++) if (acts[i] == JOIN) s.item = i;
+        g.sound(SND_BACK);
+        return NONE;
+    }
+    if (connect) {
+        if (s.address.empty()) { g.sound(SND_BACK); return NONE; } // nothing to join yet
+        g.sound(SND_SELECT);
+        return JOIN;
+    }
+    return NONE;
+}
+
+void draw_screen(Prims& p, Game& g, const LobbyInfo& L) {
+    draw_icon(p, g);
+    if (s.screen == ROOM) { draw_room(p, g, L); return; }
+    if (s.screen == MENU) {
+        const char* items[4];
+        Action acts[4];
+        const int n = menu_items(items, acts), y0 = 90 - 9 * (n - 1);
+        for (int i = 0; i < n; i++) g.text(FONT12, 320, y0 + 18 * i, items[i], F_CENTRED | (i == s.item ? F_SELECTED : 0));
+        g.sprite(SPR_CROSS, 64, 160);
+        g.text(FONT8, 80, 176, g.game_text(STR_SELECT), F_CENTRED);
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+        return;
+    }
+    const bool keyboard = g_input_device == DEV_KEYBOARD;
+    const bool codes = !g_settings.match_server.empty(); // a room code works too
+    g.text(FONT12, 320, 66, codes ? "ROOM CODE OR ADDRESS" : "HOST ADDRESS", F_CENTRED | F_SELECTED);
+    g.text(FONT12, 320, 94, shown_address(font(FONT12)).c_str(), F_CENTRED | F_CURSOR);
+    g.text(FONT8, 320, 124, !keyboard ? "UP/DOWN CHANGE   RIGHT ADD   LEFT DELETE"
+                            : codes ? "TYPE THE ROOM CODE OR THE HOST'S IP" : "TYPE THE HOST'S NAME OR IP", F_CENTRED);
+    if (keyboard) g.text(FONT12, 80, 162, "ENTER", F_CENTRED);
+    else g.sprite(SPR_CROSS, 64, 160);
+    g.text(FONT8, 80, 176, "CONNECT", F_CENTRED);
+    if (keyboard) g.text(FONT12, 80, 196, "ESC", F_CENTRED);
+    else g.sprite(SPR_TRIANGLE, 64, 194);
+    g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+}
+
+void act(Action a) { // after the frame's work, the CPU state given back
+    if (a == LEAVE) {
+        plog("online menu: leave session\n");
+        if (netplay_needs_leave()) netplay_leave(); // the game restarts offline
+        return;
+    }
+    if (a != QUICK && a != HOST && a != JOIN) return;
+    const std::string addr = a == JOIN ? s.address : std::string();
+    const char* what = a == QUICK ? "quick match" : a == HOST ? "host" : "join ";
+    if (hidden_run() && !getenv("TB_NET_MENU")) { // test runs go online from the command line (TB_NET_MENU: from here)
+        plog("online menu: %s%s (not started: hidden run)\n", what, addr.c_str());
+        return;
+    }
+    plog("online menu: %s%s\n", what, addr.c_str());
+    // the waiting room opens on this screen next frame (also with the reason when it cannot)
+    online_start(a == QUICK ? ONLINE_QUICK : a == HOST ? ONLINE_HOST : ONLINE_JOIN, addr);
+}
+
+// ---------------------------------------------------------------- online: the battle first, then the teams
+// In a session the menus are the game's own multiplayer screens, the other way round: from HOME every machine goes
+// to BATTLE SELECT, where player 1 picks the battle (START reads NEXT), then to TEAM SELECT, the waiting room: every
+// player picks a colour and gets ready (X), full strength for all, and player 1 starts. All of it by giving the
+// game's screens other buttons than the players pressed, right before the menus' frame (rt_call to f_MNU_800C35B4),
+// which reads the pads first: what is pressed is the session's shared input, so every machine does the same.
+const u32 MNU_RUN = 0x800CF3BC;       // 1 = the menus run (0 start, 2 leaving)
+const u32 SETTINGS = 0x8004B394;      // s8 +120.. pad of player 1..4 (8 and up: none); the battle at +76, +100..+108
+const u32 TS_FN = 0x800C76A0;         // TEAM SELECT (1 = open)
+const u32 TS_SLOTS = 0x800CF320;      // 24 bytes a team: +0 x, +2 y, +4 row (1 colour), +14 0 off 1 CPU 2 player, +18 strength
+const u32 TS_CURSOR = 0x800CF380, TS_EDIT = 0x800CF384;
+const u32 BS_TYPE = 0x800CD1D8, BS_MAP = 0x800CF392, BS_LIMIT = 0x800CF394, BS_TOYS = 0x800CF398, BS_OPT = 0x800CF39A;
+const u32 BS_COUNTDOWN = 0x800CD558;  // s16, -1 until the battle is started
+const u32 STR_START = 780, STR_CONTINUE = 868; // with STR_SELECT: the screens' button lines, byte offsets into the game's text
+const u32 TEXT_AT = HOME_FN + 0x40;   // other words for them for the frame, in code the port does not run from memory
+const u32 PAD_RAW = 0x8004A7AC;       // what the pad library read: 34 bytes a port (a multitap: 8 a pad, from +2),
+                                      // +1 kind (high half: 4 digital, 7 analog, 8 multitap), +2 buttons (0 = held), +6 left stick
+const int MAX_STRENGTH = 5;
+const int OVERRIDE_FRAMES = 4;        // the game's pad reads keep the flow's buttons this long without a menu frame
+
+const int FLOW_HINT_X = 320, FLOW_HINT_Y = 222; // the line under the battle screen
+const int FLOW_TEAMS_HINT_Y = 229;                // under the team screen: its lower stars end at 227
+const int FLOW_TAG_DX = 123, FLOW_TAG_DY = -13; // HOST / READY, from a team's corner: behind its PLAYER n (the pictures
+                                                // are drawn after the frame's list, over anything put on them)
+
+enum Phase { P_NONE, P_ENTER, P_BATTLE, P_TEAMS, P_GO };
+enum { DRAW_NONE, DRAW_BATTLE, DRAW_TEAMS };
+struct Keys { u16 held = 0, edge = 0; }; // PAD_* bits: down now, and went down this menu frame
+struct Flow {
+    Phase phase = P_NONE;
+    bool ready[4] = {};
+    bool gone[4] = {};       // out of the online session: counts as ready
+    bool go = false;         // TEAM SELECT was left to start the battle (not back to BATTLE SELECT)
+    struct Swap { u32 at = 0, old = 0; u8 code[8] = {}; } swaps[2]; // lines that read something else until the menus' frame is over
+    int nswaps = 0;
+    int players = 0;
+    int draw = DRAW_NONE;    // what online_menu_frame adds to this frame
+    bool tracking = false;   // held[] is the menu frame before this one
+    u16 held[4] = {};
+} f;
+
+void flow_off() { f.phase = P_NONE; f.tracking = false; g_pad_override.frames = 0; }
+void flow_reset() { f = Flow(); g_pad_override = PadOverride{}; }
+
+// What every player holds and pressed since the last menu frame, as the game reads a pad (the stick is the arrows).
+void flow_read(int n, Keys* in) {
+    for (int p = 0; p < n; p++) {
+        const PadState& s = g_pads[p];
+        u16 h = s.buttons;
+        if (s.lx < 48) h |= PAD_LEFT; else if (s.lx > 208) h |= PAD_RIGHT;
+        if (s.ly < 48) h |= PAD_UP; else if (s.ly > 208) h |= PAD_DOWN;
+        in[p].held = h;
+        in[p].edge = f.tracking ? (u16)(h & ~f.held[p]) : 0;
+        f.held[p] = h;
+    }
+    f.tracking = true;
+}
+
+// The game's pad read of this menu frame gives these buttons. It reads what the pad library left in memory and
+// compares with its own state of the frame before: both are set here, and the pads themselves answer the same
+// (g_pad_override) should the library read them again before the game looks.
+void flow_apply(int n, const Keys* out) {
+    const bool tap = (r8(PAD_RAW + 1) >> 4) == 8;
+    for (int p = 0; p < n; p++) {
+        const u32 raw = tap ? PAD_RAW + 2 + 8 * p : PAD_RAW + 34 * p;
+        w16(raw + 2, (u16)~out[p].held);
+        if ((r8(raw + 1) >> 4) == 7) { g_ram[(raw + 6) & 0x1FFFFF] = 0x80; g_ram[(raw + 7) & 0x1FFFFF] = 0x80; }
+        w16(PAD_EDGE + 16 * (tap ? p : 4 * p), (u16)(out[p].held & ~out[p].edge));
+        g_pad_override.buttons[p] = out[p].held;
+    }
+    g_pad_override.frames = OVERRIDE_FRAMES;
+}
+
+// The player on the pad the menus gave a team (-1: none yet).
+int flow_player(int team, int n) {
+    const int pad = (s8)r8(SETTINGS + 120 + team);
+    const bool tap = (r8(PAD_RAW + 1) >> 4) == 8;
+    if (pad < 0 || pad > 7) return -1;
+    const int p = tap ? pad : (pad % 4 ? -1 : pad / 4);
+    return p < n ? p : -1;
+}
+
+void flow_keep_battle() { // as the game keeps the battle when it starts one: BATTLE SELECT opens with it again
+    w32(SETTINGS + 76, (u32)(s32)(s16)r16(BS_OPT));
+    w16(SETTINGS + 100, r16(BS_TYPE));
+    w16(SETTINGS + 102, r16(BS_MAP));
+    w16(SETTINGS + 104, r16(BS_TOYS));
+    w16(SETTINGS + 106, r16(BS_LIMIT));
+    w32(SETTINGS + 108, 1);
+}
+
+// A line of the game's text reads something else (7 letters at most) until flow_post
+void flow_text(u32 off, const char* text) {
+    const u32 t = r32(STRINGS);
+    if (!ram_ptr(t) || f.nswaps >= 2) return;
+    const u32 at = TEXT_AT + 8 * f.nswaps;
+    Flow::Swap& w = f.swaps[f.nswaps++];
+    u8* m = g_ram + (at & 0x1FFFFF);
+    w.at = t + off;
+    w.old = r32(w.at);
+    memcpy(w.code, m, 8);
+    memset(m, 0, 8);
+    memcpy(m, text, std::min<size_t>(strlen(text), 7));
+    w32(w.at, at);
+}
+
+void flow_pre(CPU* c) {
+    f.nswaps = 0;
+    f.draw = DRAW_NONE;
+    if (r32(HOME_FN) != HOME_SIG0 || r32(HOME_FN + 4) != HOME_SIG1 || r32(MNU_RUN) != 1 || !netplay_active()) {
+        flow_off();
+        return;
+    }
+    int n = 0;
+    while (n < 4 && g_pads[n].connected) n++;
+    if (n < 2) { flow_off(); return; }
+    f.players = n;
+    const int state = (int)r32(MNU_STATE);
+    const Phase was = f.phase;
+    switch (f.phase) {
+    case P_NONE: break;
+    case P_ENTER: if (state == 2) f.phase = P_BATTLE; else if (state > 2) f.phase = P_NONE; break;
+    case P_BATTLE: if (state != 2) f.phase = P_NONE; break;
+    case P_TEAMS: if (state == 2) f.phase = f.go ? P_GO : P_BATTLE; else if (state != 1) f.phase = P_NONE; break;
+    case P_GO: if (state != 2) f.phase = P_NONE; break;
+    }
+    if (f.phase == P_NONE) {
+        if (state == 0) f.phase = P_ENTER;
+        else if (state == 2) f.phase = P_BATTLE;
+        else if (state == 1) { f.phase = P_TEAMS; memset(f.ready, 0, sizeof f.ready); memset(f.gone, 0, sizeof f.gone); }
+        else { flow_off(); return; } // a screen that is not part of this: the players' own buttons
+    }
+    if (f.phase != was) plog("online menu: flow %d (screen %d, %d players)\n", (int)f.phase, state, n);
+
+    Keys in[4], out[4];
+    flow_read(n, in);
+    const Keys press_start{PAD_START, PAD_START};
+    if (state == 0) { // HOME: on to MULTIPLAYER
+        w16(HOME_SEL, (u16)SEL_MULTI);
+        out[0] = Keys{PAD_CROSS, PAD_CROSS};
+        flow_apply(n, out);
+        return;
+    }
+    if (state == 1) { // TEAM SELECT
+        for (int i = 0; i < 4; i++) {
+            const u32 t = TS_SLOTS + 24 * i;
+            if (i >= n) { w16(t + 14, 0); w16(t + 16, 0); continue; } // no computer teams
+            if (i == 0 && r16(t + 14) != 2) w16(t + 14, 2);
+            w16(t + 18, MAX_STRENGTH);
+        }
+        w16(TS_CURSOR, 0);
+        w32(TS_EDIT, 1);
+        int who[4] = {0, -1, -1, -1};
+        for (int i = 1; i < n; i++) {
+            who[i] = flow_player(i, n);
+            if (who[i] < 0) { flow_apply(n, out); return; } // the menus have not seen every pad yet
+        }
+        for (int i = 1; i < n; i++) {
+            if (r16(TS_SLOTS + 24 * i + 14) != 2) { // the game lets one team in a frame
+                out[who[i]] = Keys{PAD_CIRCLE, PAD_CIRCLE};
+                flow_apply(n, out);
+                return;
+            }
+        }
+        for (int i = 0; i < n; i++) w16(TS_SLOTS + 24 * i + 4, 1); // everyone on the colour row
+        if (f.phase == P_ENTER) { // straight on to the battle
+            f.go = false;
+            out[0] = press_start;
+            flow_apply(n, out);
+            return;
+        }
+        flow_text(STR_SELECT, "READY");
+        flow_text(STR_CONTINUE, "START");
+        const u16 arrows = PAD_LEFT | PAD_RIGHT;
+        bool all = true, sound = false;
+        for (int i = 1; i < n; i++) {
+            if (netplay_player_gone(who[i])) { f.ready[i] = f.gone[i] = true; continue; } // nobody waits for it
+            const Keys k = in[who[i]];
+            if (k.edge & PAD_CROSS) { f.ready[i] = !f.ready[i]; sound = true; }
+            else if ((k.edge & PAD_TRIANGLE) && f.ready[i]) { f.ready[i] = false; sound = true; }
+            if (!f.ready[i]) { out[who[i]] = Keys{(u16)(k.held & arrows), (u16)(k.edge & arrows)}; all = false; }
+        }
+        if (in[0].edge & PAD_TRIANGLE) { f.go = false; out[0] = press_start; }                          // back to the battle
+        else if ((in[0].edge & (PAD_START | PAD_CROSS)) && all) { f.go = true; out[0] = press_start; } // the battle starts
+        else { out[0] = Keys{(u16)(in[0].held & arrows), (u16)(in[0].edge & arrows)}; f.draw = DRAW_TEAMS; }
+        flow_apply(n, out);
+        if (sound) { Game g(c); g.sound(SND_SELECT); }
+        return;
+    }
+    // BATTLE SELECT
+    if (f.phase == P_GO) { // the teams are ready: start, then nothing until the battle loads
+        if ((s16)r16(BS_COUNTDOWN) < 0) out[0] = press_start;
+        flow_apply(n, out);
+        return;
+    }
+    if (in[0].edge & (PAD_CROSS | PAD_START)) { // NEXT
+        flow_keep_battle();
+        flow_apply(n, out);
+        f.phase = P_TEAMS;
+        memset(f.ready, 0, sizeof f.ready); memset(f.gone, 0, sizeof f.gone);
+        Game g(c);
+        g.sound(SND_SELECT);
+        g.call(TS_FN, 1, 0, 0, 0);
+        return;
+    }
+    const u16 own = (u16)~(PAD_TRIANGLE | PAD_CROSS | PAD_START | PAD_CIRCLE);
+    out[0] = Keys{(u16)(in[0].held & own), (u16)(in[0].edge & own)};
+    flow_apply(n, out);
+    f.draw = DRAW_BATTLE;
+    flow_text(STR_START, "NEXT");
+}
+
+void flow_post() {
+    while (f.nswaps > 0) {
+        const Flow::Swap& w = f.swaps[--f.nswaps];
+        w32(w.at, w.old);
+        memcpy(g_ram + ((TEXT_AT + 8 * f.nswaps) & 0x1FFFFF), w.code, 8);
+    }
+}
+
+// DrawOTag of a frame of the two screens: who is ready, and what to do
+void flow_draw(CPU* c) {
+    const int what = f.draw;
+    f.draw = DRAW_NONE;
+    if (what == DRAW_NONE) return;
+    Prims p;
+    if (!p.begin()) return;
+    const u32 env = p.rec + 56;
+    if ((r32(c->r[5]) & 0xFFFFFF) != (env & 0xFFFFFF)) return;
+    {
+        Game g(c);
+        if (what == DRAW_BATTLE) g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y, "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
+        else {
+            bool all = true;
+            for (int i = 0; i < f.players; i++) {
+                const u32 t = TS_SLOTS + 24 * i;
+                const int x = (s16)r16(t) + FLOW_TAG_DX, y = (s16)r16(t + 2) + FLOW_TAG_DY;
+                if (i == 0) g.text(FONT8, x, y, "HOST", 0, rgb(224, 112, 24));
+                else if (f.gone[i]) g.text(FONT8, x, y, "LEFT", 0, rgb(160, 160, 160));
+                else if (f.ready[i]) g.text(FONT8, x, y, "READY", 0, rgb(112, 208, 96));
+                else all = false;
+            }
+            g.text(FONT8, FLOW_HINT_X, FLOW_TEAMS_HINT_Y, all ? "PLAYER 1 CAN START THE BATTLE" : "PICK A COLOUR AND GET READY", F_CENTRED);
+        }
+    }
+    p.flush_over(0);
+    if (!relink(env)) log_once("onlmenu_link", "online menu: the frame's list has no end\n");
+}
+
+} // namespace
+
+bool online_menu_typing() { return s.screen == ADDRESS; }
+
+void online_menu_char(u32 ch, bool repeat) {
+    if (s.screen != ADDRESS || ch > 127) return;
+    if (repeat && ch != 8) return; // a held key (the one that opened the screen) types nothing
+    if (s_typed.size() < 32) s_typed += (char)ch;
+    if (g_settings.button_icons == 0) g_input_device = DEV_KEYBOARD;
+}
+
+// TB_TEXT="1900=192.168.1.5;1950={bs}{enter}": typed at those frames (test harness; {bs} {enter} {esc})
+void online_menu_test_input(int frame) {
+    static std::vector<std::pair<int, std::string>> script;
+    static bool parsed = false;
+    if (!parsed) {
+        parsed = true;
+        if (const char* e = getenv("TB_TEXT")) {
+            std::string all = e;
+            for (size_t p = 0; p < all.size();) {
+                size_t end = all.find(';', p);
+                if (end == std::string::npos) end = all.size();
+                const std::string item = all.substr(p, end - p);
+                p = end + 1;
+                const size_t eq = item.find('=');
+                if (eq == std::string::npos) continue;
+                std::string t;
+                for (size_t i = eq + 1; i < item.size(); i++) {
+                    if (item.compare(i, 4, "{bs}") == 0) { t += '\b'; i += 3; }
+                    else if (item.compare(i, 7, "{enter}") == 0) { t += '\r'; i += 6; }
+                    else if (item.compare(i, 5, "{esc}") == 0) { t += '\x1b'; i += 4; }
+                    else t += item[i];
+                }
+                script.push_back({atoi(item.c_str()), t});
+            }
+        }
+    }
+    for (auto& e : script)
+        if (e.first == frame) for (char ch : e.second) online_menu_char((u8)ch, false);
+}
+
+void online_flow_pre(CPU* c) { flow_pre(c); }
+void online_flow_post(CPU*) { flow_post(); }
+void online_flow_reset() { flow_reset(); }
+bool online_flow_idle() { return f.phase == P_NONE; }
+bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
+
+void online_menu_frame(CPU* c) {
+    if (r32(HOME_FN) != HOME_SIG0 || r32(HOME_FN + 4) != HOME_SIG1) { // not the menus
+        s.screen = CLOSED;
+        s.prev_state = s.prev_sel = -1;
+        s_typed.clear();
+        return;
+    }
+    for (int i = 0; i < 8; i++) if (r16(HOME_POS + 2 * i) != LAYOUT[i]) w16(HOME_POS + 2 * i, LAYOUT[i]);
+    if (!main_loop_flip(c)) { s.prev_state = s.prev_sel = -1; return; }
+
+    const int state = (int)r32(MNU_STATE), sel = r16(HOME_SEL);
+    const u32 edge = r32(PAD_EDGE);
+    // HOME ran and drew this frame (it returns before drawing when X takes it to another screen, but MULTI's)
+    const bool home = (state == 0 && s.prev_state <= 0) || (s.prev_state == 0 && sel == SEL_MULTI && (edge & B_CROSS));
+    const int prev_sel = s.prev_sel;
+    s.prev_state = state;
+    s.prev_sel = home ? sel : -1;
+    if (!home) { s.screen = CLOSED; s_typed.clear(); flow_draw(c); return; }
+
+    Prims p;
+    if (!p.begin()) return;
+    const u32 env = p.rec + 56; // the flip put the draw env packet first: sentinel -> env -> the table
+    if ((r32(c->r[5]) & 0xFFFFFF) != (env & 0xFFFFFF)) { log_once("onlmenu_list", "online menu: unknown list %08X\n", c->r[5]); return; }
+    log_once("onlmenu_found", "online menu: main menu found\n");
+
+    Action action = NONE;
+    std::string typed;
+    typed.swap(s_typed);
+    // the waiting room takes over the screen while it is open, wherever it was opened from (F9, the command line)
+    const LobbyInfo L = netplay_lobby();
+    const bool lobby = L.stage != LOBBY_OFF && !netplay_active();
+    if (lobby && s.screen != ROOM) {
+        s.screen = ROOM;
+        typed.clear();
+        plog("online menu: waiting room\n");
+    } else if (!lobby && s.screen == ROOM) { // left: back to the items
+        s.screen = MENU;
+        s.item = 0;
+        s.session = netplay_needs_leave();
+    }
+    {
+        Game g(c);
+        if (s.screen == ROOM) room_input(g, edge, L);
+        else if (s.screen == CLOSED) {
+            int nsel = sel;
+            if (sel == SEL_ONLINE) {
+                if (edge & B_LEFT) nsel = SEL_MULTI;
+                else if (edge & B_DOWN) nsel = SEL_CONTROL;
+                else if (edge & B_CROSS) {
+                    s.screen = MENU;
+                    s.item = 0;
+                    s.session = netplay_needs_leave();
+                    g.sound(SND_SELECT);
+                    plog("online menu: opened\n");
+                }
+            } else if (sel == SEL_MULTI && prev_sel == SEL_MULTI && (edge & B_RIGHT)) nsel = SEL_ONLINE;
+            if (nsel != sel) w16(HOME_SEL, (u16)nsel);
+            s.prev_sel = nsel;
+            if (s.screen == CLOSED) { // as HOME drew the others: selected = the selection it drew with
+                if (sel == SEL_ONLINE) g.gold_frame(ONLINE_X, ONLINE_Y);
+                draw_box(p, ONLINE_X, ONLINE_Y, sel == SEL_ONLINE);
+            }
+        } else {
+            action = screen_input(g, edge, typed);
+            if (s.screen == CLOSED) { g.gold_frame(ONLINE_X, ONLINE_Y); draw_box(p, ONLINE_X, ONLINE_Y, true); }
+        }
+        if (s.screen != CLOSED) {
+            ot_clear(); // the screen alone: what HOME drew this frame is left out
+            p.list.clear();
+            draw_screen(p, g, L);
+        }
+        p.flush(s.screen == CLOSED ? 0 : OT_LEN - 1);
+        if (!relink(env)) log_once("onlmenu_link", "online menu: the frame's list has no end\n");
+    }
+    act(action);
+}

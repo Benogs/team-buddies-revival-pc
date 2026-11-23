@@ -50,6 +50,15 @@ void spu_init() {
     memset(s_reg, 0, sizeof s_reg);
     memset(s_v, 0, sizeof s_v);
     s_endx = 0;
+    // the rest as at power-on too: spu_init is also the soft reset that starts an online session
+    s_xfer_addr = 0;
+    s_capture_pos = 0;
+    s_noise = 1;
+    s_noise_cnt = 0;
+    s_rev_addr = 0;
+    s_rev_l_in = s_rev_r_in = s_rev_out_l = s_rev_out_r = 0;
+    s_rev_phase = false;
+    s_irq_flag = false;
 }
 
 // ---------------------------------------------------------------- ADPCM

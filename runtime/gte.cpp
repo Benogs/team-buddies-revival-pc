@@ -9,6 +9,39 @@ static u8 s_unr[0x101];
 bool g_gpu_widescreen_hack = false;
 int g_gpu_widescreen_q16 = 49152; // horizontal squeeze of projected X: 3/4 = 16:9, smaller for wider windows
 
+// The game skips anything outside its view frustum. f_ENG_800AAA14 builds the four planes from the camera's field
+// of view into the scratchpad (x, y, z as s16, 8 bytes each): 0 and 1 are the left and right sides (y = 0), 2 and 3
+// top and bottom. The widescreen hack shows more to the sides, so the side planes open up by the same factor: the
+// slope x/z of each edge grows by 65536 / q16 and the normal keeps its length (the test adds a radius to it).
+// Integer maths only: every machine in an online session must cull the same way.
+static u32 isqrt64(u64 v) {
+    u64 r = 0, b = 1ull << 62;
+    while (b > v) b >>= 2;
+    while (b) {
+        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; } else r >>= 1;
+        b >>= 2;
+    }
+    return (u32)r;
+}
+
+static void widen_side_plane(u32 off) {
+    s16 x, z;
+    memcpy(&x, g_scratch + off, 2);
+    memcpy(&z, g_scratch + off + 4, 2);
+    s64 wx = (s64)x * g_gpu_widescreen_q16 / 65536;
+    u32 len = isqrt64((u64)((s64)x * x + (s64)z * z)), wlen = isqrt64((u64)(wx * wx + (s64)z * z));
+    if (wlen == 0) return;
+    s16 nx = (s16)(wx * len / wlen), nz = (s16)((s64)z * len / wlen);
+    memcpy(g_scratch + off, &nx, 2);
+    memcpy(g_scratch + off + 4, &nz, 2);
+}
+
+void rt_hook_frustum_planes(CPU*) {
+    if (!g_gpu_widescreen_hack || g_gpu_widescreen_q16 >= 65536) return;
+    widen_side_plane(0x3C4);
+    widen_side_plane(0x3CC);
+}
+
 enum {
     F_MAC1P = 1u << 30, F_MAC2P = 1u << 29, F_MAC3P = 1u << 28,
     F_MAC1N = 1u << 27, F_MAC2N = 1u << 26, F_MAC3N = 1u << 25,

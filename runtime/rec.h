@@ -167,6 +167,7 @@ void gte_write_data(u32 reg, u32 v);
 u32 gte_read_ctrl(u32 reg);
 void gte_write_ctrl(u32 reg, u32 v);
 void gte_command(u32 op);
+void rt_hook_frustum_planes(CPU* c); // after ENG 800AAA14 (the recompiler's return hooks): widescreen side planes
 
 // ------------------------------------------------------------------ control flow
 void rt_call(CPU* c, u32 addr);                 // indirect / cross-overlay call

@@ -31,11 +31,11 @@ The launcher's Settings page (Windows) writes these; the file can also be edited
 | `display` | `window`, `borderless`, `fullscreen` (exclusive) |
 | `window_width`, `window_height` | window size for `display = window` |
 | `fullscreen_resolution` | `desktop` or `WIDTHxHEIGHT` (e.g. `1920x1080`): the screen's mode for `display = fullscreen`, at the desktop's refresh rate when the monitor has it at that size; a size the monitor lacks keeps the desktop's |
-| `vsync` | `true` / `false` |
+| `vsync` | `true` / `false` (always on under macOS) |
 | `show_fps` | `true` / `false`: an FPS counter in the top-left corner (Shift+F10): FPS = frames shown per second (in-between frames included), GAME = the game's own new frames per second (30 in battle, 60 in menus, lower when it slows down) |
 | `frame_rate` | `original` (gameplay runs at 30), a rate such as `60`, `120`, `144`, `240` (up to 500), or `monitor` (its refresh rate): in-between frames are drawn, the game keeps its speed; with `vsync` at most the monitor's rate (hardware renderer, F10) |
 | `aspect` | `4:3`, `16:9`, `wide` (the window's shape), `stretch`, `pixels` (whole-number scaling) |
-| `widescreen_hack` | widens the 3D view (to 16:9, or to the window's shape with `aspect = wide`) |
+| `widescreen_hack` | widens the 3D view (to 16:9, or to the window's shape with `aspect = wide`); use it with `aspect = 16:9` or `wide`: with `stretch` in a 4:3 window the 3D looks squeezed |
 | `texture_filtering` | `off` (original texels), `bilinear` (small sprites such as text stay sharp), `xbr` (pixel art redrawn with smooth edges; heavy above 4x resolution) (F7) |
 | `hd_text` | the game's letters and HUD numbers redrawn from smooth high-resolution reconstructions (default `true`; hardware renderer) |
 | `true_color` | render without the PS1's 15-bit dithering |
@@ -48,7 +48,8 @@ The launcher's Settings page (Windows) writes these; the file can also be edited
 | `check_updates` | `true` / `false`: the Windows launcher asks GitHub for a newer release when it opens; "Update now" installs a signed one and keeps settings and saves |
 | `discord_presence` | `true` / `false`: Discord shows that you're playing and where (menus, story map, battle, a movie); needs the Discord app running on the same PC |
 | `button_icons` | `auto` (prompts follow the device used last), `playstation`, `xbox`, `keyboard` |
-| `online_address`, `online_port` | last host joined and UDP port (F9 dialog) |
+| `online_address`, `online_port` | last host joined and UDP port (ONLINE menu, F9 dialog) |
+| `match_server` | matchmaking server (`host[:port]`, default port 7846) for Quick Match and room codes; default: the project's public server; empty = direct play only |
 | `log_level` | 0 = errors only, 1 = warnings (default), 2 = live status log + console window |
 
 ## Controls
@@ -62,19 +63,43 @@ Hotkeys: F1 anti-aliasing, F2/F3 internal resolution, F4 widescreen hack, F5 smo
 F7 texture filtering, F8 true color, F9 online play, F10 frame rate (original / the configured rate),
 Shift+F10 FPS counter, F11 or Alt+Enter fullscreen, F12 screenshot (`screenshots\`), hold Tab to fast-forward.
 
-## Online play (2 players, work in progress)
+## Online play (2-4 players, work in progress)
 
 Online play is experimental and still being worked on: expect connection problems or desyncs, and report them
-with both players' `teambuddies.log`.
+with every player's `teambuddies.log`.
 
-Press F9, choose *Host* or *Join* (enter the host's address), and the game restarts connected; or start it
-with `TeamBuddies.exe --host [port]` / `--join <address>[:port]` (`--delay N` overrides the input delay).
-On Linux the address is asked with `zenity` or `kdialog` (without either, use `--join` or `online_address`),
-the window title shows the connection's progress and Esc gives up. Both players need the same disc image and
-the same version. The host is player 1, the client player 2 (pick *MULTI*, player 2 joins with ○). Default port: UDP 7845; the host's router is asked to forward
-it via UPnP, otherwise forward it manually and allow the game through the firewall.
-Both PCs run the whole game in lockstep and exchange only pad input, so play feels like local split-screen
-with a small input delay chosen from the ping; a RAM fingerprint every 2 s detects desyncs.
+On the main menu pick *ONLINE* (right of *MULTI*), then *HOST GAME*, *JOIN GAME* or *QUICK MATCH*. The
+host's address is typed on the keyboard (Enter connects, Esc goes back) or with a controller (up/down change the
+last character, right adds one, left deletes). F9 opens the same choice as a window (there the address is asked
+by a desktop dialog: `zenity` or `kdialog` on Linux). Or start it with `TeamBuddies.exe --host [port]` /
+`--join <address>[:port]` (`--delay N` overrides the input delay).
+Everyone then waits in the waiting room on the main menu, without leaving the game: it shows the room code or
+address, the four player slots with each player's ping and whether they are ready, and the progress while the
+host's memory cards are sent. The host is player 1; the others become players 2-4 in the order they join. When
+everyone is ready the host presses the start button shown on screen. The waiting room says *STARTING* for a
+moment while every PC gets the game ready, then the session begins. The leave button shown on screen leaves the
+waiting room. During a session, *ONLINE* offers
+*LEAVE SESSION*.
+With a matchmaking server (`match_server`, by default the project's public one; you can run your own
+`server/tbmatch`), *QUICK MATCH* puts up to 4 players in one game and picks the host. *HOST GAME* then gets a
+5-letter room code (shown in the waiting room); the others type it in *JOIN GAME* instead of an address. No port
+forwarding is needed: players find each other through the server, and those who still can't reach the host are
+passed along by the server. If the server can't be reached, *HOST GAME* hosts without a code. Command line:
+`--quick [port]`, `--room [port]`, `--code <CODE>`, `--server <host[:port]>` (overrides `match_server`).
+Everyone needs the same disc image and the same version. Once in the session the game opens *Battle Select* by
+itself: player 1 picks the battle type, map, limit and toys while the others watch, then presses *NEXT*. On
+*Team Select* everyone picks a colour (left/right) and presses the *READY* button shown on screen; every team
+gets five stars. When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select. With 3 or 4
+players the session turns the multitap on for everyone.
+Default port: UDP 7845; each router is asked to forward it via UPnP. The host's port must be reachable (otherwise
+forward it manually and allow the game through the firewall); players who cannot reach each other directly are
+passed along by the host.
+All PCs run the whole game in lockstep and exchange only pad input, so play feels like local multiplayer
+with a small input delay chosen from the slowest connection; a RAM fingerprint every 2 s detects desyncs. Each
+PC shows only its own player, full screen, without the radar map (nobody can see where the others are). If a player leaves or loses the
+connection, a short message at the top of the screen says so ("Player 3 left", "Player 3 disconnected") and the
+others play on; that player's buddies stand still. If the host leaves, or only one player is left, the session
+ends for everyone and the game continues offline. All players need the same version of the game.
 
 ## Problems
 

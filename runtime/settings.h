@@ -49,8 +49,21 @@ struct Settings {
     int button_icons = 0;      // 0 = follow the input device, 1 = PlayStation, 2 = Xbox, 3 = keyboard
     std::string online_address;  // last host joined (F9 dialog)
     int online_port = 7845;
+    // matchmaking server for Quick Match and room codes (host[:port], port 7846 by default; empty = none):
+    // the project's public tbmatch (server/)
+    std::string match_server = "185.128.227.91";
 };
 extern Settings g_settings;
+// The vsync in effect. macOS shows every window at the monitor's rate and MoltenVK has no mailbox: without vsync
+// a present only runs out of drawables and stalls for a refresh or two (stutter), so there it is always on.
+inline bool settings_vsync(const Settings& s) {
+#ifdef __APPLE__
+    (void)s;
+    return true;
+#else
+    return s.vsync;
+#endif
+}
 // unknown keys are ignored, missing keys keep their defaults, out-of-range values are clamped
 void settings_load(const std::string& path);
 bool settings_save(const std::string& path); // atomic: temp file + rename

@@ -1,9 +1,7 @@
-// ui.h - small immediate-mode UI on Direct2D/DirectWrite for the launcher (Material 3 dark scheme).
+// ui.h - small immediate-mode UI for the launcher (Material 3 dark scheme). Drawing comes from a backend:
+// ui_d2d.cpp (Direct2D/DirectWrite, Windows) or linux/ui_soft.cpp (software, Linux); the widgets are in ui.cpp.
 // Every repaint redraws the whole window; widgets draw themselves and read the mouse in the same call.
 #pragma once
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
 #include <string>
 #include <vector>
 
@@ -34,11 +32,11 @@ inline u32 alpha(u32 c, float a) { return (c & 0xFFFFFF) | ((u32)(a * ((c >> 24)
 enum Font { F_BODY, F_BODY_SMALL, F_LABEL, F_LABEL_SMALL, F_TITLE, F_TITLE_LARGE, F_HEADLINE, F_DISPLAY, F_WORDMARK, F_ICON, F_ICON_LARGE, F_COUNT };
 enum Align { A_LEFT, A_CENTER, A_RIGHT };
 
-// icon glyphs (Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10)
+// icon glyphs (Segoe Fluent Icons on Windows 11, Segoe MDL2 Assets on Windows 10; Linux maps them to Material Symbols)
 namespace ic {
 const wchar_t play = 0xE768, settings = 0xE713, notes = 0xE8A5, disc = 0xE958, game = 0xE7FC, save = 0xE74E;
 const wchar_t chevron = 0xE70D, check = 0xE73E, minimize = 0xE921, close = 0xE8BB, reset = 0xE72C, folder = 0xE8B7;
-const wchar_t warning = 0xE7BA, keyboard = 0xE765, info = 0xE946, download = 0xE896, sync = 0xE895;
+const wchar_t warning = 0xE7BA, keyboard = 0xE765, info = 0xE946, download = 0xE896, sync = 0xE895, chevron_up = 0xE70E;
 } // namespace ic
 
 namespace ui {
@@ -53,7 +51,7 @@ struct Input {
 extern Input in;
 extern float W, H;            // window size in DIPs
 
-bool init(HWND hwnd);
+bool init(void* window);      // Windows: the HWND; Linux: the SDL_Window
 void shutdown();
 void on_resize();
 void set_dpi(float dpi);

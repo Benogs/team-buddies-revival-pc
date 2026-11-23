@@ -25,6 +25,12 @@ void mdec_init() {
     s_remaining = 0;
     s_out.clear();
     s_out_pos = 0;
+    // power-on state (also the soft reset that starts an online session)
+    memset(s_qt, 0, sizeof s_qt);
+    memset(s_scale, 0, sizeof s_scale);
+    s_params.clear();
+    s_ctrl = 0;
+    s_busy = false;
 }
 
 static inline s32 sx10(u32 v) { return ((s32)(v << 22)) >> 22; }

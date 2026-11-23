@@ -38,3 +38,8 @@ extern long long g_present_wait;      // ticks the last present call took (it wa
 struct FpsOverlay { const u32* rgba = nullptr; int x = 0, y = 0, w = 0, h = 0; unsigned version = 0; }; // premultiplied RGBA, 1:1
 void fps_frame_presented();
 const FpsOverlay* fps_overlay(int window_h); // nullptr while the counter is off
+
+// --- notice.cpp: short messages over the picture (a chip at the top of the window, a few seconds) ---
+// The text before the first '\n' is the message, the rest its explanation. Any thread.
+void notice_show(const char* text, int seconds = 6);
+const FpsOverlay* notice_overlay(int window_w, int window_h); // nullptr while there is none

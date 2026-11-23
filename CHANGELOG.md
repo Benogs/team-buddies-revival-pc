@@ -1,5 +1,53 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Linux now has the launcher too: choose your disc, change settings, read the patch notes and press Play,
+  just like on Windows. It also updates the game for you when a new version is out.
+- An ONLINE box on the main menu, next to MULTI: host a game or join one by typing the host's address, without
+  leaving the game's menus. While playing online, the same box lets you leave the session.
+- Online play for up to 4 players. Everyone plays on their own PC with the whole screen; when two players can't
+  reach each other directly, the host passes their moves along.
+- Quick Match and room codes: QUICK MATCH in the ONLINE box puts you in a game
+  with other players, and HOST GAME gives you a short room code your friends type into JOIN GAME. No more router
+  setup or sharing IP addresses; if you still can't reach each other, the server passes the moves along.
+- A first Mac version (Apple Silicon Macs): the game now plays on a Mac, with the same upscaled graphics as on
+  Windows and Linux, and online play with Windows PCs. It comes with the same launcher as Windows and Linux,
+  which also keeps the game up to date. Still experimental: online play with Linux PCs has not been tested yet.
+
+### Changed
+- Online play: when a player leaves or loses the connection, the others now keep playing. A short message at the
+  top of the screen tells you who left or disconnected, and that player's buddies stand still. Before, the game
+  went offline for everyone. If the host leaves, the online game still ends for everyone, and the message now
+  shows inside the game instead of in a separate window. Everyone needs this version to play together.
+- Online play: fewer short hitches. When one PC runs a little ahead of the others, it now slows down very
+  slightly until they are level again, instead of stopping to wait every time a move arrives late.
+- Online play: you now get the whole screen to yourself. Before, both players shared a split screen even though
+  each was on their own PC.
+- Online play: the game no longer starts as soon as someone joins. The host waits until everyone is in and
+  presses Start.
+- Online play: the radar map is hidden, so nobody can peek at where the other players are.
+- Online play: HOST GAME, JOIN GAME and QUICK MATCH no longer close and reopen the game. You now wait in a
+  waiting room inside the game, which shows who has joined, their ping and who is ready; the host starts when
+  everyone is in.
+- Online play: once everyone is in, the game goes straight to the battle setup. The waiting room stays on screen
+  for a moment and says STARTING, instead of showing the logos and the title again. The host picks the battle and
+  presses NEXT, then every player picks a colour and presses READY, and the host starts the battle. Every team
+  gets five stars. Before, you had to find your own way there through the MULTI menu.
+- The main menu no longer starts a demo battle by itself when you leave it alone for 30 seconds. It now
+  waits for you.
+
+### Fixed
+- High frame rates: a buddy turning round quickly no longer breaks up into black spikes for a moment, and thin
+  bright lines no longer flicker across ponds and other water.
+- Mac: fullscreen and borderless no longer run the game at half speed (30 fps) with vsync on; it now keeps 60.
+- Mac: the game no longer stutters with V-Sync off. macOS shows every window at the monitor's rate anyway, so
+  V-Sync is now always on there and the launcher shows the switch locked.
+- Mac and Linux: the game and the launcher now show the Team Buddies icon (in the Dock on a Mac, on the window
+  and in the task switcher on Linux) instead of a blank one.
+- Widescreen: the ground and scenery at the left and right edges of the screen no longer go missing.
+
 ## 0.3.0 - 2026-11-02
 
 From this version on, the Windows launcher updates itself. Coming from 0.1.0 or 0.2.0, unzip this one over

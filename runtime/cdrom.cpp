@@ -466,6 +466,29 @@ void cd_init() {
     s_iflag = 0;
     s_ienable = 0x1F; // the BIOS leaves CD interrupts enabled after boot
     s_stat = ST_MOTOR;
+    // the rest as at power-on too: cd_init is also the soft reset that starts an online session (the disc stays open)
+    s_mode = 0;
+    s_filter_file = s_filter_chan = 0;
+    s_setloc = s_pos = 0;
+    s_setloc_pending = false;
+    s_reading = s_playing = false;
+    s_busy = false;
+    s_muted = s_adpcm_mute = false;
+    s_vol_ll = 0x80; s_vol_lr = 0; s_vol_rl = 0; s_vol_rr = 0x80;
+    s_pvol_ll = 0x80; s_pvol_lr = 0; s_pvol_rl = 0; s_pvol_rr = 0x80;
+    memset(s_last_header, 0, sizeof s_last_header);
+    s_play_track = 0;
+    memset(s_sector, 0, sizeof s_sector);
+    s_sector_ready = false;
+    s_fifo.clear();
+    s_fifo_pos = 0;
+    {
+        std::lock_guard<std::mutex> lk(s_audio_mtx);
+        s_audio.clear();
+    }
+    memset(s_xa_old, 0, sizeof s_xa_old);
+    s_xa_phase = 0;
+    memset(s_xa_prev, 0, sizeof s_xa_prev);
 }
 
 static u8 cd_read_impl(u32 off);
