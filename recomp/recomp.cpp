@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <fstream>
 #include <sstream>
+#include <regex>
 #ifndef _WIN32
 #include <strings.h>
 #define _fseeki64 fseeko
@@ -604,10 +605,220 @@ static const struct { const char* img; u32 entry; const char* hook; } k_return_h
     {"ENG", 0x800AAA14u, "rt_hook_frustum_planes"},
 };
 
+// More than four players (runtime/six.cpp, switch g_six). The game's tables hold four, so its code is patched
+// here: with g_six off every patched statement computes what the game's own code does (offline: also the two
+// bases_online lines, which act only online).
+// A patch changes the C emitted for one instruction: `from` (once in it) becomes `to`; without `from`, `to` runs
+// after the instruction.
+struct Patch { const char* img; u32 addr; const char* from; const char* to; int used; };
+static Patch k_patches[] = {
+    // neutral teams start at 6 instead of 4
+    {"ENG", 0x8006D108u, "+ 4u", "+ (g_six ? 6u : 4u)"},
+    {"ENG", 0x8006D290u, "+ 4u", "+ (g_six ? 6u : 4u)"},
+    {"ENG", 0x8006D514u, "+ 4u", "+ (g_six ? 6u : 4u)"},
+    {"ENG", 0x8006D554u, "+ 4u", "+ (g_six ? 6u : 4u)"},
+    {"ENG", 0x8006D2BCu, "- 20504u", "- (g_six ? 20048u : 20504u)"},
+    {"ENG", 0x8006D348u, "- 20504u", "- (g_six ? 20048u : 20504u)"},
+    {"ENG", 0x8006D2C0u, "- 912u", "- (g_six ? 1368u : 912u)"},
+    // the map's bases and the teams' first units: copies with a base and a row for every team
+    {"GAME", 0x800E2F58u, nullptr, "if (g_six) six_bases(c);"},
+    {"ENG", 0x8006EC10u, nullptr, "if (g_six) six_perm(c);"},
+    // online, every battle: the order in which the teams get the bases (six.cpp: bases_online); 8006EC18 is on the way
+    // of every battle type, 8006ED48 after the loop over the teams
+    {"ENG", 0x8006EC18u, nullptr, "if (netplay_active()) bases_online(c);"},
+    {"ENG", 0x8006ED48u, nullptr, "if (netplay_active()) bases_online_end(c);"},
+    // the ground's animation records: room for the pads of 6 added bases (4 records of 16 bytes each)
+    {"ENG", 0x800A6138u, nullptr, "if (g_six) c->r[4] = c->r[4] + 384u;"},
+    // the level's objects: a house and a flag pole for every added base
+    {"ENG", 0x800A5BC0u, nullptr, "if (g_six) six_objects(c);"},
+    {"ENG", 0x800A5CB8u, "c->r[16] =", "if (g_six) six_record(c); c->r[16] ="},
+    {"ENG", 0x800A5DF4u, "c->r[4] =", "if (g_six) six_records_end(c); c->r[4] ="},
+    {"ENG", 0x800A61FCu, nullptr, "if (g_six) six_ground();"},
+    {"GAME", 0x800E3214u, nullptr, "if (g_six) six_house(c);"},
+    // the level's crate drop zones: one for every added base, where the map gives each of its own one
+    {"GAME", 0x800E2034u, nullptr, "if (g_six) c->r[18] = six_zones(c->r[2]);"},
+    // the count of player teams at a battle's start
+    {"ENG", 0x800A2424u, "0x2u", "(g_six ? 0x6u : 0x2u)"},
+    {"ENG", 0x800A243Cu, "mem_write32(", "if (!g_six) mem_write32("},
+    // loops over players, cameras, views and kill rows
+    {"ENG", 0x8009D0FCu, "0x4u", "(g_six ? 0x6u : 0x4u)"},
+    {"ENG", 0x8009E5C8u, "0x3u", "(g_six ? 0x5u : 0x3u)"},
+    {"ENG", 0x8009F6FCu, "0x4u", "(g_six ? 0x6u : 0x4u)"},
+    {"ENG", 0x800AA7E4u, "0x2Du", "(g_six ? 0x3Fu : 0x2Du)"},
+    {"ENG", 0x800A4D68u, "0x4u", "(g_six ? 0x6u : 0x4u)"},
+    {"ENG", 0x80078360u, "< 4)", "< (g_six ? 6 : 4))"},
+    {"ENG", 0x800783DCu, "< 4)", "< (g_six ? 6 : 4))"},
+    {"ENG", 0x800784D8u, "< 4)", "< (g_six ? 6 : 4))"},
+    {"ENG", 0x80078DB4u, "< 4)", "< (g_six ? 6 : 4))"},
+    // a kill row holds four victims: teams 5 and 6 as victims have a table of their own
+    {"ENG", 0x8007840Cu, "c->r[2] =", "if (g_six) six_kill(c); c->r[2] ="},
+    {"ENG", 0x800A4228u, "(u32)mem_read16(c->r[17])", "(g_six ? six_kills(c) : (u32)mem_read16(c->r[17]))"},
+    // the awards hold four players
+    {"ENG", 0x80078604u, "c->r[4] + 0u", "(g_six && c->r[4] > 4u ? 4u : c->r[4] + 0u)"},
+    // pads
+    {"SYS", 0x80040A04u, "c->r[2] =", "if (g_six) six_pads(); c->r[2] ="},
+    // the options of a player (button layout, vibration, cameras): players 5 and 6 have their own copy
+    {"SYS", 0x80042968u, "c->r[2] + 12u", "c->r[2] + 12u + (g_six ? six_options(c->r[4]) : 0u)"},
+    {"SYS", 0x800427C8u, nullptr, "if (g_six) six_options_init();"},
+    {"SYS", 0x80042CF4u, "< 0x4u", "< (g_six ? 6u : 4u)"},
+    {"SYS", 0x80042D08u, "c->r[2] + c->r[5]", "c->r[2] + c->r[5] + (g_six ? six_options(c->r[5]) : 0u)"},
+    {"SYS", 0x80042D14u, nullptr, "if (g_six) six_camera_all(c->r[4]);"},
+    // a battle's start puts every player's camera back to normal (ENG 800A1FD4 loop): players 5 and 6 too, or
+    // they keep the results' end camera (letterbox, no HUD) for the whole next battle
+    {"ENG", 0x800A2128u, "(s32)c->r[17] < 4", "(s32)c->r[17] < (g_six ? 6 : 4)"},
+    {"ENG", 0x8009DAF8u, "c->r[3] + c->r[2]", "c->r[3] + c->r[2] + (g_six ? six_options(c->r[2] >> 2) : 0u)"},
+    {"ENG", 0x8009E530u, "c->r[3] + c->r[2]", "c->r[3] + c->r[2] + (g_six ? six_options(c->r[2]) : 0u)"},
+    {"ENG", 0x8009E574u, "c->r[2] + c->r[3]", "c->r[2] + c->r[3] + (g_six ? six_options(c->r[3]) : 0u)"},
+    {"ENG", 0x800ACED0u, "c->r[30] + c->r[2]", "c->r[30] + c->r[2] + (g_six ? six_options(c->r[30]) : 0u)"},
+    {"ENG", 0x800AD00Cu, "c->r[30] + c->r[2]", "c->r[30] + c->r[2] + (g_six ? six_options(c->r[30]) : 0u)"},
+    {"ENG", 0x800AD040u, "c->r[2] + c->r[30]", "c->r[2] + c->r[30] + (g_six ? six_options(c->r[30]) : 0u)"},
+    {"ENG", 0x800AD068u, "c->r[2] + c->r[30]", "c->r[2] + c->r[30] + (g_six ? six_options(c->r[30]) : 0u)"},
+    {"ENG", 0x800AD7B0u, "c->r[30] << 2", "(c->r[30] << 2) + (g_six ? six_options(c->r[30]) : 0u)"},
+    // the end of a battle and its set-up stop the motors of four pads
+    {"GAME", 0x800EE744u, nullptr, "if (g_six) six_motors_off();"},
+    {"ENG", 0x800A2658u, nullptr, "if (g_six) six_motors_off();"},
+    // a crate with a buddy: the 24 places for units (below) are shared by five or six teams
+    {"ENG", 0x800713C4u, nullptr, "if (g_six && !six_room(c->r[17])) c->r[3] = 0;"},
+    // a team filled up (BOMB-BALL: 3 at the start and after a goal) gets its share of the 24 places at most, and no unit
+    // comes out of an object (ENG 80064B18) when no place is left
+    {"ENG", 0x800779E8u, "c->r[5] + 0u", "(g_six ? six_fill(c) : c->r[5] + 0u)"},
+    {"ENG", 0x80064D08u, nullptr, "if (g_six && six_full()) goto L_80064D54;"},
+    {"ENG", 0x80064D44u, nullptr, "if (g_six && six_full()) goto L_80064D54;"},
+    // the battle types five or six teams cannot play (runtime/six.cpp six_type_open) have no open map then, so the TYPE
+    // row of BATTLE SELECT skips them
+    {"MNU", 0x800CC1B0u, nullptr, "if (g_six && !six_type_open(c->r[5])) c->r[4] = 0;"},
+    {"MNU", 0x800CC2D4u, nullptr, "if (g_six && !six_type_open(c->r[5])) c->r[4] = 0;"},
+    // the units (buddies and ghosts): the game has 16 places at 80110058 and no RAM after them, so with g_six they live
+    // at SIX_UNITS (runtime/rec.h), 24 places: six teams of four. Every function that finds a unit from its place number
+    // (unit = 80110058 + place * 932) gets the new address; the list gets 24 places, the units 8 more colour tables
+    // (CLUTs), and the loops that make and unmake them at the start and end of the game run over 24.
+    {"ENG", 0x80089550u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"ENG", 0x80089CACu, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E0FB0u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E11ACu, "c->r[4] + 88u", "(g_six ? SIX_UNITS : c->r[4] + 88u)"},
+    {"GAME", 0x800E145Cu, "c->r[3] + 88u", "(g_six ? SIX_UNITS : c->r[3] + 88u)"},
+    {"GAME", 0x800E1520u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E1914u, "c->r[3] + 88u", "(g_six ? SIX_UNITS : c->r[3] + 88u)"},
+    {"GAME", 0x800E1BF8u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E1E1Cu, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E1E70u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"TUTO", 0x80119EA0u, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"TUTO", 0x8011A04Cu, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"TUTO", 0x8011AEBCu, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"TUTO", 0x8011B1DCu, "c->r[2] + 88u", "(g_six ? SIX_UNITS : c->r[2] + 88u)"},
+    {"GAME", 0x800E0F50u, "0x10u", "(g_six ? SIX_UNIT_PLACES : 0x10u)"},
+    {"GAME", 0x800E0FA0u, "0x21u", "(g_six ? SIX_UNIT_PLACES + 17u : 0x21u)"},
+    {"GAME", 0x800E0FA8u, "0xFu", "(g_six ? SIX_UNIT_PLACES - 1u : 0xFu)"},
+    {"GAME", 0x800E1E20u, "0xFu", "(g_six ? SIX_UNIT_PLACES - 1u : 0xFu)"},
+    {"GAME", 0x800E1E7Cu, "14912u", "(g_six ? SIX_UNIT_PLACES * 932u : 14912u)"},
+};
+// code run at a function's entry, and after the call (jal) at an address
+struct Hook { const char* img; u32 addr; const char* code; int used; };
+static Hook k_entry_hooks[] = {
+    {"ENG", 0x8006E050u, "if (g_six) six_crates(c);"},
+    {"ENG", 0x8006E230u, "if (g_six) six_before_spawn(c);"},
+    {"ENG", 0x80078D0Cu, "if (g_six) six_kill_reset();"},
+    {"ENG", 0x800A1FD4u, "if (g_six) six_humans(c);"},
+    {"ENG", 0x800A2758u, "if (g_six) six_pad_index(c);"},
+    {"GAME", 0x800E118Cu, "if (g_six) six_unit();"},
+    {"GAME", 0x800EE51Cu, "if (g_six && six_not_over(c)) return;"}, // a Death Match ends with one team left
+    // online TEAM SELECT: no strength stars (full strength for all); with 5 or 6 players the screen's panels and
+    // arrows make way for the port's six (online_menu.cpp: flow_draw)
+    {"MNU", 0x800C8B14u, "if (online_no_stars()) return;"},
+    {"MNU", 0x800CAB78u, "if (online_ts_hide(c->r[31])) return;"},
+    {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return;"},
+};
+static Hook k_call_hooks[] = {
+    {"ENG", 0x8006E274u, "if (g_six) six_spawn(c);"},
+    // more land (six.cpp, Chocks Wahay! only, g_six or a hidden run's TB_MORE_LAND=1): after the zone map, the cliffs at
+    // the map's edge become ground; the heights' bounds and the light are worked out again
+    {"ENG", 0x800A5A88u, "six_more_land(c);"},
+};
+// Tables with room for four, moved to free RAM (layout: runtime/six.cpp): in every function that holds one of `at`,
+// "register + imm" (the table's address, its upper half in the register) becomes the new address.
+static const struct { int set; s32 imm; u32 to; } k_move_imm[] = {
+    {0, -22684, 0x8000A400u}, {0, -22514, 0x8000A4AAu}, {0, -22664, 0x8000A414u},              // players
+    {1, -8884, 0x8000AC00u},                                                                    // cameras
+    {2, -8152, 0x8000AF00u},                                                                    // views
+    {3, -19588, 0x8000B000u}, {3, -19584, 0x8000B004u}, {3, -19580, 0x8000B008u},              // view, camera, player
+    {4, -25748, 0x8000B080u}, {4, -25740, 0x8000B088u}, {4, -25728, 0x8000B094u}, {4, -25710, 0x8000B0A6u}, // kill rows
+};
+struct Move { const char* img; int set; std::vector<u32> at; std::vector<int> seen; };
+static Move k_moves[] = {
+    {"ENG", 0, {0x8006DD14u, 0x8006E600u, 0x80077BB8u, 0x8009D0ACu, 0x8009DBB8u, 0x8009DED4u, 0x8009E5C4u, 0x800A280Cu, 0x800A2CBCu}},
+    {"MNU", 0, {0x800C7B58u, 0x800C93A8u}},
+    {"SYS", 0, {0x80039DB4u, 0x80039DC0u, 0x80039DE8u, 0x80039EC4u}},
+    {"TUTO", 0, {0x80118D40u, 0x801194CCu, 0x80119FE0u}},
+    {"ENG", 1, {0x8009F6B8u, 0x8009F73Cu}},
+    {"ENG", 2, {0x800AA7DCu, 0x800AA82Cu}},
+    {"ENG", 3, {0x800619CCu, 0x80061C3Cu, 0x8006FEA4u, 0x80070398u, 0x800A09E8u, 0x800A25E0u, 0x800A27ACu, 0x800A4D64u}},
+    {"GAME", 3, {0x800EEAD0u, 0x800EECC0u, 0x800EF0BCu, 0x800EF168u}},
+    {"SYS", 3, {0x80040EACu}},
+    {"ENG", 4, {0x80078374u, 0x800783E8u, 0x800784F0u, 0x80078534u, 0x80078658u, 0x800786ECu, 0x800788D0u, 0x80078BB4u,
+                0x80078BF0u, 0x80078D14u, 0x800A3BDCu, 0x800A3EA0u, 0x800A40F4u, 0x800A41B0u}},
+    {"GAME", 4, {0x800EFC48u, 0x800EFC5Cu, 0x800EFCC0u, 0x800EFD00u}},
+};
+// ENG code with the same numbers for other tables: must not share a function with a moved one
+static const u32 k_move_keep[] = {0x8006D22Cu, 0x8006D5A4u, 0x8006D638u, 0x8006D664u, 0x8006D6D8u, 0x8008E9DCu, 0x8008FEECu, 0x8009AAF4u};
+static std::map<u32, int> g_moved;
+
+static void patch_fail(const char* what, const std::string& img, u32 addr, const std::string& s) {
+    fprintf(stderr, "patch %s %08X: %s: %s\n", img.c_str(), addr, what, s.c_str());
+    exit(1);
+}
+
 struct Emitter {
     std::ostringstream o;
     int ii;
     const Func* f;
+    struct MoveRe { std::regex re; std::string to; u32 addr; };
+    std::vector<MoveRe> moves; // k_moves at work in this function
+
+    void find_moves(const std::set<u32>& all) {
+        const std::string& id = imgs[ii].id;
+        std::set<int> sets;
+        for (Move& m : k_moves) {
+            if (id != m.img) continue;
+            m.seen.resize(m.at.size());
+            for (size_t k = 0; k < m.at.size(); k++)
+                if (all.count(m.at[k])) { m.seen[k]++; sets.insert(m.set); }
+        }
+        if (sets.empty()) return;
+        if (id == "ENG")
+            for (u32 k : k_move_keep) if (all.count(k)) patch_fail("a function with a moved table also holds", id, k, fname(ii, f->entry));
+        for (const auto& im : k_move_imm) {
+            if (!sets.count(im.set)) continue;
+            char pat[64], to[64];
+            snprintf(pat, sizeof pat, "c->r\\[\\d+\\] %s %du(?!\\d)", im.imm < 0 ? "-" : "\\+", im.imm < 0 ? -im.imm : im.imm);
+            snprintf(to, sizeof to, "(g_six ? 0x%08Xu : $&)", im.to);
+            moves.push_back({std::regex(pat), to, im.to});
+        }
+    }
+
+    // the statement of the instruction at pc, with the patches for it; plain: on its own, not in a delay slot or a
+    // load delay pair (code after it would run too early there)
+    std::string patched(u32 pc, std::string s, bool plain) {
+        const std::string& id = imgs[ii].id;
+        for (Patch& p : k_patches) {
+            if (p.addr != pc || id != p.img) continue;
+            if (!p.from) {
+                if (!plain) patch_fail("not a plain statement", id, pc, s);
+                s += std::string(s.empty() ? "" : " ") + p.to;
+            } else {
+                const size_t at = s.find(p.from);
+                if (at == std::string::npos || s.find(p.from, at + 1) != std::string::npos) patch_fail(p.from, id, pc, s);
+                s.replace(at, strlen(p.from), p.to);
+            }
+            p.used++;
+        }
+        for (const MoveRe& m : moves) {
+            const int n = (int)std::distance(std::sregex_iterator(s.begin(), s.end(), m.re), std::sregex_iterator());
+            if (!n) continue;
+            g_moved[m.addr] += n;
+            s = std::regex_replace(s, m.re, m.to);
+        }
+        return s;
+    }
 
     std::string call_to(u32 t) {
         if (t == 0xA0 || t == 0xB0 || t == 0xC0) return "rt_bios(c, 0x" + H(t) + "u);";
@@ -634,7 +845,7 @@ struct Emitter {
         u32 d = im.w(pc + 4);
         Kind k = classify(d);
         if (k != K_NORMAL && k != K_SYSCALL && k != K_BREAK) return "rt_invalid(c, 0x" + H(pc + 4) + "u); /* control flow in delay slot */";
-        return emit_simple(pc + 4, d);
+        return patched(pc + 4, emit_simple(pc + 4, d), false);
     }
 
     void emit_func() {
@@ -662,7 +873,10 @@ struct Emitter {
         std::string ret_hook;
         for (const auto& h : k_return_hooks)
             if (im.id == h.img && f->entry == h.entry) ret_hook = std::string(h.hook) + "(c);";
+        find_moves(all);
         o << "void " << fname(ii, f->entry) << "(CPU* c) {\n";
+        for (Hook& h : k_entry_hooks)
+            if (im.id == h.img && f->entry == h.addr) { o << "    " << h.code << "\n"; h.used++; }
         o << "    const u32 ra_entry = c->r[31]; (void)ra_entry;\n";
         o << "    SAFEPOINT();\n";
         if (f->entry != order.front()) o << "    goto L_" << H(f->entry) << ";\n";
@@ -717,16 +931,16 @@ struct Emitter {
                     // rewrite "c->r[N] = expr;" into a temp
                     std::string pre = Rw(lr) + " = ";
                     std::string expr = ld.substr(pre.size(), ld.size() - pre.size() - 1);
-                    line("{ const u32 ld = " + expr + "; /* load delay */");
+                    line(patched(a, "{ const u32 ld = " + expr + "; /* load delay */", false));
                     comment(a + 4, nx, 2);
-                    line(emit_simple(a + 4, nx), 2);
+                    line(patched(a + 4, emit_simple(a + 4, nx), false), 2);
                     if (!(writes(nx) & (1u << lr))) line(Rw(lr) + " = ld;", 2);
                     line("}");
                     k++; // consumed next
                     fall = a + 8;
                     break;
                 }
-                line(emit_simple(a, i));
+                line(patched(a, emit_simple(a, i), true));
                 break;
             }
             case K_BRANCH: case K_BRANCH_LINK: {
@@ -778,6 +992,8 @@ struct Emitter {
                 line(delay_code(a));
                 line(call_to(t));
                 line(unwind);
+                for (Hook& h : k_call_hooks)
+                    if (im.id == h.img && a == h.addr) { line(h.code); h.used++; }
                 fall = a + 8;
                 block_start = true;
                 break;
@@ -1053,6 +1269,14 @@ int main(int argc, char** argv) {
         for (auto& s : files) lst << s << "\n";
         lst << "rec_table.cpp\n";
     }
+    for (const Patch& p : k_patches) if (!p.used) patch_fail("never emitted", p.img, p.addr, p.to);
+    for (const Hook& h : k_entry_hooks) if (!h.used) patch_fail("no function starts here", h.img, h.addr, h.code);
+    for (const Hook& h : k_call_hooks) if (!h.used) patch_fail("no call here", h.img, h.addr, h.code);
+    for (const Move& m : k_moves)
+        for (size_t k = 0; k < m.at.size(); k++) if (!m.seen[k]) patch_fail("never emitted", m.img, m.at[k], "moved table");
+    printf("moved table references:");
+    for (const auto& m : g_moved) printf(" %08X x%d", m.first, m.second);
+    printf("\n");
     printf("functions: %d  jump tables: %d  dynamic jumps: %d  invalid paths: %d  load hazards: %d\n",
            nfuncs, njt, ndyn, ninv, g_hazards);
     for (int ii = 0; ii < (int)imgs.size(); ii++) printf("  %-6s %zu functions\n", imgs[ii].id.c_str(), seeds[ii].size());

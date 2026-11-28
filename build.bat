@@ -1,6 +1,8 @@
 @echo off
 rem Builds the Team Buddies native port.
 rem   build.bat            recompile the game from the disc image and build everything
+rem   build.bat misses     the same, and also turn the code logged in build\misses.txt into native code (development
+rem                        only: such a build may differ from the other platforms' and then cannot play online with them)
 rem   build.bat runtime    rebuild only the runtime (reuses the recompiled game code)
 rem   build.bat sdl        test build: the SDL3 platform layer and SDL GPU (Vulkan) renderer that Linux runs,
 rem                        as build\TeamBuddiesSDL.exe (not shipped; needs the recompiled game code)
@@ -34,7 +36,8 @@ echo === recompiling game code from "%DISC%"
 del /q "%ROOT%generated\*.cpp" 2>nul
 set SEEDS=
 if exist "%ROOT%extra_seeds.txt" set SEEDS=!SEEDS! "%ROOT%extra_seeds.txt"
-if exist "%ROOT%build\misses.txt" set SEEDS=!SEEDS! "%ROOT%build\misses.txt"
+if exist "%ROOT%build\misses.txt" if /i "%1"=="misses" set SEEDS=!SEEDS! "%ROOT%build\misses.txt"
+if exist "%ROOT%build\misses.txt" if /i not "%1"=="misses" echo note: build\misses.txt left out, "build.bat misses" adds it
 "%ROOT%build\recomp.exe" "%DISC%" "%ROOT%generated" !SEEDS! || exit /b 1
 
 echo === compiling recompiled code (this takes a while)

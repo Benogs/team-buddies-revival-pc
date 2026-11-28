@@ -1,5 +1,5 @@
 // tbmatch_proto.h - wire format between the game and tbmatch, the matchmaking, introducer and
-// relay server for Team Buddies online play (2-4 players, peer-to-peer lockstep mesh).
+// relay server for Team Buddies online play (2-6 players, peer-to-peer lockstep mesh).
 // Shared by server/tbmatch.cpp and runtime/netplay.cpp. Header-only, no OS includes.
 //
 // ENCODING
@@ -16,7 +16,7 @@
 //   COOKIE     s->c 22   Reply to any request whose cookie is missing/expired: store it, resend.
 //   FIND       c->s 50   mode QUICK / CREATE / JOIN(code), build + disc fingerprint, LAN addr.
 //   JOINED     s->c 64   room id, your slot (0 = host), room code, your member key, room nonce.
-//   ROOM       s->c 87   room state: rev, LOBBY/STARTED, your slot, code, 4 x {flags, pub, lan}.
+//   ROOM       s->c 113  room state: rev, LOBBY/STARTED, your slot, code, 6 x {flags, pub, lan}.
 //   ERROR      s->c 15   ticket + ErrorCode.
 //   HEARTBEAT  c->s 41   member, every 1 s in the lobby; carries LAN addr; answered with ROOM.
 //   START      c->s 35   host only: closes the room to joins; everyone gets ROOM state=STARTED.
@@ -36,7 +36,7 @@
 //
 // FLOW
 //   1. FIND every 500 ms (same ticket) until JOINED; then ROOM follows. JOIN by code accepts lower
-//      case. QUICK joins the fullest open public room with the same build+disc, else creates one
+//      case. QUICK joins the fullest open public room (QUICK_SLOTS members at most) with the same build+disc, else creates one
 //      (you are host). CREATE makes a private room; share JOINED.code. Errors: see ErrorCode.
 //   2. Lobby: HEARTBEAT every 1 s. ROOM is pushed on every change and answers each heartbeat; keep
 //      the highest rev. Members are slot-indexed; flags & MEMBER_PRESENT marks used slots. Punch every
@@ -62,11 +62,12 @@
 namespace tbm {
 
 const uint32_t MAGIC = 0x534D4254; // "TBMS" as little-endian bytes
-const uint8_t VERSION = 2;
-const int DEFAULT_PORT = 7846;
+const uint8_t VERSION = 3;             // 3: rooms of 6 (ROOM grew); 2 lives on at port 7846
+const int DEFAULT_PORT = 7847;
 const int MAX_DATAGRAM = 1400;     // larger datagrams are dropped
 const int MAX_RELAY_PAYLOAD = 1200;
-const int ROOM_SLOTS = 4;          // members per room, slot 0 = host
+const int ROOM_SLOTS = 6;          // members per room, slot 0 = host
+const int QUICK_SLOTS = 6;         // a Quick Match (public) room stops at 6, like a room by code
 const int CODE_LEN = 5;
 // Room code alphabet: no 0/O, 1/I. 32 symbols, so 5 chars = 2^25 codes.
 static const char CODE_ALPHABET[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -208,10 +209,11 @@ static_assert(sizeof(Joined) == 64, "wire size");
 static_assert(sizeof(Error) == 15, "wire size");
 static_assert(sizeof(Heartbeat) == 41, "wire size");
 static_assert(sizeof(MemberReq) == 35, "wire size");
-static_assert(sizeof(Room) == 87, "wire size");
+static_assert(sizeof(Room) == 113, "wire size");
 static_assert(sizeof(RelayOk) == 27, "wire size");
 static_assert(sizeof(RelayData) == 24, "wire size");
-static_assert(sizeof(Joined) <= 3 * sizeof(Find) && sizeof(Room) <= 3 * sizeof(MemberReq), "amplification");
+// ROOM answers HEARTBEAT and goes only to addresses that passed the cookie check
+static_assert(sizeof(Joined) <= 3 * sizeof(Find) && sizeof(Room) <= 3 * sizeof(Heartbeat), "amplification");
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "tbmatch wire structs assume a little-endian host"
 #endif

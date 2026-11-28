@@ -313,7 +313,7 @@ static void handle(const SDL_Event& e) {
         s_dirty = true;
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        ui::in.wheel += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+        ui::in.wheel += e.wheel.y; // as it comes: the system has applied the user's scroll direction already
         s_dirty = true;
         break;
     case SDL_EVENT_KEY_DOWN:
@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--updated")) st.updated = true;
 
     SDL_SetHint(SDL_HINT_APP_NAME, "Team Buddies");
-    SDL_SetAppMetadata("Team Buddies", nullptr, "io.github.lostincodebit.TeamBuddies");
+    SDL_SetAppMetadata("Team Buddies", nullptr, "io.github.lostthecodeinside.TeamBuddies");
 #ifdef __APPLE__ // the window is not key again after the disc sheet closes; without this the next click only focuses it
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
 #endif

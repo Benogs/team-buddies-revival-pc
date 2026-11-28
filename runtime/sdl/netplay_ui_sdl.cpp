@@ -43,7 +43,7 @@ enum Ask { ASK_OK, ASK_CANCELLED, ASK_NO_TOOL };
 static Ask ask_text(const char* title, const char* prompt, std::string& text) {
     const std::vector<std::vector<std::string>> tools = {
 #ifdef __APPLE__ // the arguments go in as data (item 1..3 of argv), so no quoting of the text is needed
-        {"osascript", "-e", "on run argv", "-e",
+        {"osascript", "-e", "on run argv", "-e", "tell me to activate", "-e", // in front of the game, also in full screen
          "text returned of (display dialog (item 2 of argv) default answer (item 3 of argv) with title (item 1 of argv))", "-e",
          "end run", title, prompt, text},
 #endif
@@ -116,8 +116,8 @@ void netplay_dialog() {
     }
     const std::string port = std::to_string(g_settings.online_port);
     const int c = choose("Play online",
-                         "Host a game (you are player 1) or join one (player 2, 3 or 4): the waiting room opens in the game, and "
-                         "the host starts once 2 to 4 players are in. Everyone needs the same disc image and the same "
+                         "Host a game (you are player 1) or join one (player 2 to 6): the waiting room opens in the game, and "
+                         "the host starts once 2 to 6 players are in. Everyone needs the same disc image and the same "
                          "version of this port. The host's router opens UDP port " +
                              port + " by itself when it supports UPnP; otherwise forward that port to the host's computer.",
                          {"Host", "Join...", "Cancel"});

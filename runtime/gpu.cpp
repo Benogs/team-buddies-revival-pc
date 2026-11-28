@@ -15,6 +15,8 @@ static bool s_tex_disable_allowed;
 // display
 static u32 s_disp_x, s_disp_y, s_hrange = 0xC60260, s_vrange = 0x3FC10, s_dmode;
 static bool s_disp_off = true;
+static u64 s_flips; // frames the game has shown (display start moved)
+u64 gpu_flips() { return s_flips; }
 static u32 s_dma_dir;
 static bool s_irq;
 static u32 s_field;
@@ -33,10 +35,43 @@ static bool s_download;
 static int s_dn_x, s_dn_y, s_dn_w, s_dn_h, s_dn_i, s_dn_total;
 static u32 s_gpuread;
 
+// VRAM as the game's commands alone make it: uploads, fills and copies, nothing drawn. s_vram is not the same on
+// every machine of an online session: the renderer puts what it drew (at its own scale) into it, and online each
+// machine leaves out the other players' views. A game read of VRAM that differs makes the games diverge (Bomb-Ball:
+// debris takes its colours from 16 VRAM pixels), so in a session the game reads from here.
+static u16* s_vram_shared;
+static bool s_dn_shared;      // the read under way comes from s_vram_shared
+
+static u16& shared_px(int x, int y) { return s_vram_shared[(y & 511) * 1024 + (x & 1023)]; }
+
+static void shared_fill(int x, int y, int w, int h, u32 c) { // as the renderers fill: no mask bits
+    const u16 p = (u16)(((c & 0xFF) >> 3) | (((c >> 11) & 0x1F) << 5) | (((c >> 19) & 0x1F) << 10));
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++) shared_px(x + xx, y + yy) = p;
+}
+
+static void shared_write(int x, int y, int w, int h, const u16* data) {
+    const u16 m = st.set_mask ? 0x8000 : 0;
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++) {
+            u16& d = shared_px(x + xx, y + yy);
+            if (!(st.check_mask && (d & 0x8000))) d = data[yy * w + xx] | m;
+        }
+}
+
+static void shared_copy(int sx, int sy, int dx, int dy, int w, int h) {
+    std::vector<u16> tmp((size_t)w * h);
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++) tmp[(size_t)yy * w + xx] = shared_px(sx + xx, sy + yy);
+    shared_write(dx, dy, w, h, tmp.data());
+}
+
 u16* gpu_vram() { return s_vram; }
+const u16* gpu_vram_shared() { return s_vram_shared; }
 
 void gpu_init() {
     s_vram = new u16[1024 * 512];
+    s_vram_shared = new u16[1024 * 512];
     gpu_power_on();
 }
 
@@ -44,6 +79,8 @@ void gpu_init() {
 // session; the renderer's own copy of VRAM is cleared too
 void gpu_power_on() {
     memset(s_vram, 0, 1024 * 512 * 2);
+    memset(s_vram_shared, 0, 1024 * 512 * 2);
+    s_dn_shared = false;
     icons_vram_changed(); // the HD text / icon lookups keyed on the old VRAM are stale now
     hd_text_vram_changed();
     gpu_reset();
@@ -128,7 +165,8 @@ void gpu_vblank() {
     s_field ^= 1;
     if (g_renderer) {
         static bool held = false;
-        if (netplay_warping()) { // an online session starting: the game runs ahead, the window keeps its picture
+        // an online session starting: the game runs ahead, the window keeps its picture (a fast load: most frames)
+        if (netplay_warping() || platform_loading_hold()) {
             g_renderer->flush();
             platform_hold_frame();
             held = true;
@@ -288,10 +326,11 @@ static void exec_command() {
     switch (c) {
     case 0x00: case 0x01: break;
     case 0x02: {
-        if (g_gpu_skip_draw) break;
         u32 xy = s_cmd[1], wh = s_cmd[2];
         int x = xy & 0x3F0, y = (xy >> 16) & 0x1FF;
         int fw = ((wh & 0x3FF) + 0xF) & ~0xF, fh = (wh >> 16) & 0x1FF;
+        shared_fill(x, y, fw, fh, w & 0xFFFFFF); // also for another player's view: the same on every machine
+        if (g_gpu_skip_draw) break;
         if (gpu_tracing()) plog("  fill %d,%d %dx%d c=%06X\n", x, y, fw, fh, w & 0xFFFFFF);
         if (g_interp_on) interp_rec_fill(x, y, fw, fh, w & 0xFFFFFF);
         g_renderer->fill(x, y, fw, fh, w & 0xFFFFFF);
@@ -312,6 +351,7 @@ static void exec_command() {
             u32 s = s_cmd[1], d = s_cmd[2], wh = s_cmd[3];
             int cw = ((wh & 0x3FF) - 1) & 0x3FF, ch = (((wh >> 16) & 0x1FF) - 1) & 0x1FF;
             if (gpu_tracing()) plog("  copy %d,%d -> %d,%d %dx%d\n", s & 0x3FF, (s >> 16) & 0x1FF, d & 0x3FF, (d >> 16) & 0x1FF, cw + 1, ch + 1);
+            shared_copy(s & 0x3FF, (s >> 16) & 0x1FF, d & 0x3FF, (d >> 16) & 0x1FF, cw + 1, ch + 1);
             g_renderer->vram_copy(s & 0x3FF, (s >> 16) & 0x1FF, d & 0x3FF, (d >> 16) & 0x1FF, cw + 1, ch + 1, st);
             icons_vram_changed();
             hd_text_vram_changed();
@@ -332,7 +372,8 @@ static void exec_command() {
             s_dn_total = s_dn_w * s_dn_h;
             s_dn_i = 0;
             if (gpu_tracing()) plog("  read %d,%d %dx%d\n", s_dn_x, s_dn_y, s_dn_w, s_dn_h);
-            g_renderer->vram_read(s_dn_x, s_dn_y, s_dn_w, s_dn_h);
+            s_dn_shared = netplay_active();
+            if (!s_dn_shared) g_renderer->vram_read(s_dn_x, s_dn_y, s_dn_w, s_dn_h);
             s_download = true;
         }
         break;
@@ -342,6 +383,7 @@ static void exec_command() {
 static void finish_upload() {
     s_upload = false;
     if (gpu_tracing()) plog("  write %d,%d %dx%d\n", s_up_x, s_up_y, s_up_w, s_up_h);
+    shared_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data());
     g_renderer->vram_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data(), st);
     icons_vram_changed();
     hd_text_vram_changed();
@@ -406,6 +448,7 @@ void gpu_gp1(u32 v) {
         if (s_disp_x != ox || s_disp_y != oy) { // a finished frame is shown
             interp_flip(gpu_display());
             fps_game_frame();
+            s_flips++;
         }
         if (gpu_tracing()) {
             plog("  display %d,%d\n", s_disp_x, s_disp_y);
@@ -434,11 +477,12 @@ void gpu_gp1(u32 v) {
 
 u32 gpu_read_data() {
     if (!s_download) return s_gpuread;
+    const u16* src = s_dn_shared ? s_vram_shared : s_vram;
     u32 v = 0;
     for (int k = 0; k < 2; k++) {
         if (s_dn_i < s_dn_total) {
             int x = (s_dn_x + s_dn_i % s_dn_w) & 1023, y = (s_dn_y + s_dn_i / s_dn_w) & 511;
-            v |= (u32)s_vram[y * 1024 + x] << (16 * k);
+            v |= (u32)src[y * 1024 + x] << (16 * k);
             s_dn_i++;
         }
     }

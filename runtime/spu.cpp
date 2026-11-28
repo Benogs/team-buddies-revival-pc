@@ -306,6 +306,7 @@ void spu_tick(int samples) {
         out[n * 2] = (s16)std::clamp(l, -32768, 32767);
         out[n * 2 + 1] = (s16)std::clamp(r, -32768, 32767);
     }
+    platform_loading_sound(out.data(), samples);
     platform_audio_push(out.data(), samples);
 }
 

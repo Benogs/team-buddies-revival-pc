@@ -1,4 +1,4 @@
-// netplay.cpp - online play for 2-4 players: delay-based lockstep over UDP, peer to peer (every machine sends
+// netplay.cpp - online play for 2-6 players: delay-based lockstep over UDP, peer to peer (every machine sends
 // its input to every other one).
 //
 // The emulation is deterministic (same disc + same inputs = same RAM, see the status log's "ram"
@@ -8,14 +8,14 @@
 //
 // Session: TeamBuddies.exe --host [port]   or   --join <address>[:port]   (optional --delay N)
 //   1. client -> HELLO (protocol, build, disc fingerprint, its LAN address); the host checks it, gives it the
-//      next free player number (2-4) and answers WELCOME with the settings that change emulation (CPU speed,
+//      next free player number (2-6) and answers WELCOME with the settings that change emulation (CPU speed,
 //      widescreen hack). The client measures the ping.
 //   2. host -> its memory cards (a client uses them in memory only, its own cards stay untouched)
 //   3. lobby: the host keeps sending every client the player list with addresses (as the host sees them, and
 //      each one's LAN address); the clients punch holes to each other (PUNCH both ways at once). A client
 //      sends READY with its pings and which players it reaches both ways.
-//   4. the host presses Start (2-4 players): START with the input delay, the number of players, the multitap
-//      (3-4 players: all pads in port 1, as the game wants for 4 humans) and the pairs of clients that could not
+//   4. the host presses Start (2-6 players): START with the input delay, the number of players, the multitap
+//      (3-4 players: all pads in port 1, as the game wants for 4 humans; 5-6: g_six, six.cpp) and the pairs of clients that could not
 //      reach each other: their input goes through the host, which forwards it. Everyone boots at frame 0.
 //   Every 120 frames each machine adds a RAM fingerprint to its input; any mismatch, a player leaving or going
 //   silent ends the session for everyone, and every game continues offline.
@@ -84,16 +84,24 @@ std::string upnp_igd_forward(int port, bool add, const std::string& local_ip); /
 namespace {
 
 const u32 MAGIC = 0x504E4254; // "TBNP"
-const u16 PROTO = 3;
+const u16 PROTO = 10; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+                      // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
+                      // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
+                      // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
+                      // 10: 5 or 6 players: Death Match maps 1-6 as their map variants (six.cpp: variant)
+const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
-const int MAX_PLAYERS = 4;
+const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)
 const int CARD_BYTES = 128 * 1024, CHUNK = 1024, CHUNKS = 2 * CARD_BYTES / CHUNK;
 const int RING = 1024;          // input history per player (frames)
 const int HASH_EVERY = 120;     // frames between RAM fingerprints
 const u32 PEER_TIMEOUT = 10000;
 const u32 DROP_STALL = 60000;   // a player is out: how long the others may take to agree on its last frame
 const int IN_MAX = 32;          // inputs a packet carries (more than two players can ever be apart: 2 * delay + 2)
+const int MAX_DELAY = (IN_MAX - 2) / 2; // so the input delay stays in what a packet carries
 const u32 DIRECT_WAIT = 3000;   // after Start: how long the host waits for clients to reach each other
+const u32 DEAF_WAIT = 500;      // the host: how long it gathers the players' word on whom they do not hear (deaf_decide;
+                                // up to twice that on a tie; a session through the server does not wait: nobody is out)
 const u32 RELAY_AFTER = 2500;   // matchmaking: how long a player tries the host directly before also trying the relay
 const u32 FIND_WAIT = 8000;     // matchmaking: how long the server may take to put this machine in a room
 const u16 NO_RTT = 0xFFFF;
@@ -110,12 +118,14 @@ struct Reject { Hdr h; char reason[120]; };
 struct CardChunk { Hdr h; u16 index; u8 data[CHUNK]; };
 struct Need { Hdr h; u8 bits[CHUNKS / 8]; };
 // delay: the client's --delay (0 = automatic); direct: bit j = player j answered its punches;
-// rtt: best round trips in ms to the host and to each player (NO_RTT = none)
-struct Ready { Hdr h; u8 delay, direct; u16 rtt_host; u16 rtt[MAX_PLAYERS]; };
+// rtt: best round trips in ms to the host and to each player (NO_RTT = none). rev in all three: the room's revision
+// (up by one whenever a player comes, goes or moves up): the host counts a READY, and a client takes START, only
+// for the room as it is now
+struct Ready { Hdr h; u8 delay, direct; u16 rtt_host; u16 rtt[MAX_PLAYERS]; u16 rev; };
 struct LobbyEntry { u32 id; NetAddr pub, lan; };
-struct Lobby { Hdr h; u8 you, count; LobbyEntry p[MAX_PLAYERS]; };   // p[0] is the host
-// relay: bit a * 4 + b = players a and b reach each other only through the host
-struct Start { Hdr h; u8 delay, players, multitap, you; u16 relay; };
+struct Lobby { Hdr h; u8 you, count; LobbyEntry p[MAX_PLAYERS]; u16 rev; };   // p[0] is the host
+// relay[a]: bit b = players a and b reach each other only through the host
+struct Start { Hdr h; u8 delay, players, multitap, you; u8 relay[MAX_PLAYERS]; u16 rev; };
 // t: sender's clock (0 in an answer), t_echo: the t this answers; heard: the sender gets the receiver's punches
 struct Punch { Hdr h; u32 id; u8 slot, heard; u32 t, t_echo; };
 // kind: why the sender is gone (the waiting room's byes are a bare Hdr: read as BYE_LEFT)
@@ -137,6 +147,7 @@ struct InputPkt {
     u64 hash;
     u8 drop, gone, left, deaf;
     u32 from[MAX_PLAYERS];
+    u8 hand[MAX_PLAYERS];   // frames of each player's input the sender has in hand (see s_hand)
     NetInput in[IN_MAX];
 };
 #pragma pack(pop)
@@ -147,7 +158,7 @@ WSAEVENT s_evt = WSA_INVALID_EVENT;   // signalled when a datagram arrives
 #endif
 bool s_active = false;
 int s_slot = 0, s_players = 2, s_delay = 3;
-u16 s_relay = 0;
+u8 s_relay[MAX_PLAYERS];             // row a, bit b: players a and b are relayed through the host
 sockaddr_in s_to[MAX_PLAYERS];      // where each player's packets go (the host's for player 1)
 bool s_has_to[MAX_PLAYERS];
 sockaddr_in s_alt[MAX_PLAYERS][2];  // a client: another client's public and LAN address (it may send from either)
@@ -155,6 +166,9 @@ u32 s_frame = 0;
 NetInput s_in[MAX_PLAYERS][RING];
 u32 s_in_frame[MAX_PLAYERS][RING];
 u32 s_local_upto = 0;          // highest frame with local input scheduled
+u32 s_rx_upto[MAX_PLAYERS];    // the same of player j, as its newest packet said (whoever passed it on)
+u32 s_sent_at = 0;             // when this machine's inputs last went out
+const u32 LOAD_SEND_MS = 16;   // a load's frames go by unpaced: its packets at about the pace of normal play
 u64 s_my_hash[64]; u32 s_my_hash_frame[64];
 u32 s_peer_hash_frame[MAX_PLAYERS]; u64 s_peer_hash[MAX_PLAYERS];
 u32 s_last_hash_frame = 0;
@@ -165,7 +179,7 @@ u64 s_stat_wait_us[MAX_PLAYERS], s_stat_wait_max_us;
 u32 s_stat_ahead[MAX_PLAYERS], s_stat_frames;
 // Keeping the machines level. The one that reaches a frame first has nothing in hand when a packet comes late, and
 // waits; the one behind it never does. Each tells the others how many frames of their input it has in hand at the
-// start of a frame (InputPkt::from[0], a byte per player: eighths of a frame + 1, 0 = not told: an older build). A
+// start of a frame (InputPkt::hand, a byte per player: eighths of a frame + 1, 0 = not told: an older build). A
 // machine that has over a frame less of a player's input than that player has of its own is ahead of that player: it
 // holds its frames back a little until they are level. Only the machine ahead moves, so two never slow each other.
 const int LEVEL_GAP = 8;        // eighths of a frame it may be ahead by
@@ -177,15 +191,21 @@ u64 s_stat_held_us;
 // dropped players (see InputPkt): bits as in the packet
 u8 s_drop = 0, s_gone = 0, s_left = 0;
 u8 s_deaf = 0;                 // a client: what it tells the host this frame
+u8 s_deaf_told = 0;            // ... what its packets said so far (the log notes each change)
 u8 s_gone_now = 0;             // players whose pads were neutral in the frame just stepped (the same on every machine)
 u32 s_from[MAX_PLAYERS];
 // the host: [c] bit k = client c knows player k is dropped; s_report[c][k] = how far c has k's inputs
 u8 s_ack[MAX_PLAYERS];
 u32 s_report[MAX_PLAYERS][MAX_PLAYERS];
+u8 s_deaf_rep[MAX_PLAYERS];     // the host: what each client said about the players it does not hear (all of it since
+u32 s_deaf_at = 0;              // ... the first of it came, at this time; 0: nothing to decide)
+bool s_deaf_held = false;       // ... a tie keeps it gathering (logged once)
 u32 s_drop_at[MAX_PLAYERS], s_bye_at[MAX_PLAYERS]; // when it was dropped; when it was last told so
 double s_saved_cpi; bool s_saved_widescreen, s_saved_multitap;
 std::atomic<bool> s_upnp_done{false};
+std::mutex s_upnp_mx;          // s_upnp_info and s_upnp_gen: the UPnP thread writes, the main thread reads
 std::string s_upnp_info;
+int s_upnp_gen = 0;            // one per upnp_start
 int s_upnp_port = 0;           // the port this machine asked its router to forward (0 = none)
 
 // the waiting room (see the top): the lobby thread writes s_lobby and s_title, the game thread reads copies
@@ -211,6 +231,7 @@ bool s_pending_start = false;   // the lobby is done: the next soft reset begins
 bool s_warp = false;
 const u32 WARP_CAP = 5400;      // frames; BATTLE SELECT not reached by then: the lockstep begins where the game is
 bool s_pending_offline = false; // the player left: the next soft reset gives this machine its own cards and settings
+int s_ghosts = 0;               // a session that ended in mid-match: the pads of players 2 to this stay plugged in (keep_ghosts)
 bool s_settings_applied = false; // s_saved_* hold this machine's own settings
 bool s_foreign_cards = false;   // the cards in use are not this machine's own (they are never written back)
 
@@ -243,22 +264,25 @@ u64 ram_hash() {
     return h;
 }
 
-bool relayed(int a, int b) { return (s_relay >> (a * 4 + b)) & 1; }
+bool relayed(int a, int b) { return (s_relay[a] >> b) & 1; }
 
 // TB_NET_BLOCK="2-3,2-4": these pairs of players (1-based) never reach each other directly (test harness)
 bool blocked(int a, int b) {
-    static u16 mask = 0xFFFF;
-    if (mask == 0xFFFF) {
-        mask = 0;
+    static u8 mask[MAX_PLAYERS];
+    static bool read = false;
+    if (!read) {
+        read = true;
+        const char hi = (char)('0' + MAX_PLAYERS);
         if (const char* e = getenv("TB_NET_BLOCK"))
             for (const char* p = e; *p; p++)
-                if (p[0] >= '1' && p[0] <= '4' && p[1] == '-' && p[2] >= '1' && p[2] <= '4') {
+                if (p[0] >= '1' && p[0] <= hi && p[1] == '-' && p[2] >= '1' && p[2] <= hi) {
                     int x = p[0] - '1', y = p[2] - '1';
-                    mask |= (u16)(1 << (x * 4 + y) | 1 << (y * 4 + x));
+                    mask[x] |= (u8)(1 << y);
+                    mask[y] |= (u8)(1 << x);
                     p += 2;
                 }
     }
-    return (mask >> (a * 4 + b)) & 1;
+    return (mask[a] >> b) & 1;
 }
 
 template <class T> void init_hdr(T& p, u8 type) { memset(&p, 0, sizeof p); p.h.magic = MAGIC; p.h.type = type; }
@@ -279,7 +303,7 @@ sockaddr_in from_addr4(const tbm::Addr4& a) { return from_net({a.ip, a.port}); }
 // The server (tbmatch) only brings the players together; the session is the same as with --host / --join, over
 // the same socket (the server sees this socket's public address, which is what the others must reach). A player
 // whose packets do not get through directly is reached through the server's relay instead: it gets a stand-in
-// address (0.0.0.1-4, port 0: its member slot in the room), send_raw wraps what goes there in RELAY_DATA and
+// address (0.0.0.1-6, port 0: its member slot in the room), send_raw wraps what goes there in RELAY_DATA and
 // recv_one unwraps what comes back from it, so the rest of this file does not see a difference.
 struct Match {
     bool on;               // this session goes through the server
@@ -448,9 +472,40 @@ int mm_unwrap(u8* buf, int n, sockaddr_in& from) {
     return n;
 }
 
+// TB_NET_CUT="3-4@3000" (test harness): from that session frame on these two players (1-based) send each other
+// nothing: a direct link that breaks mid-match (TB_NET_BLOCK only keeps one from forming). "3>4@3000": only 3 sends 4
+// nothing (a link that fails one way). A list cuts several, "3-2@3000,3-4@3000": player 3 cut from players 2 and 4
+// while the host still reaches everyone.
+bool cut_to(const sockaddr_in& to) {
+    struct Cut { int a, b; u32 at; bool one_way; };
+    static Cut cuts[16];
+    static int n = 0;
+    static bool read = false;
+    if (!read) {
+        read = true;
+        const char hi = (char)('0' + MAX_PLAYERS);
+        for (const char* e = getenv("TB_NET_CUT"); e && n < 16;) {
+            if (!(e[0] >= '1' && e[0] <= hi && (e[1] == '-' || e[1] == '>') && e[2] >= '1' && e[2] <= hi && e[0] != e[2] &&
+                  e[3] == '@')) break;
+            char* end = nullptr;
+            cuts[n++] = {e[0] - '1', e[2] - '1', (u32)strtoul(e + 4, &end, 10), e[1] == '>'};
+            e = *end == ',' ? end + 1 : nullptr;
+        }
+    }
+    if (!s_active) return false;
+    for (int i = 0; i < n; i++) {
+        const Cut& c = cuts[i];
+        if (s_frame < c.at || (s_slot != c.a && (c.one_way || s_slot != c.b))) continue;
+        const int peer = s_slot == c.a ? c.b : c.a;
+        if (same_addr(to, s_to[peer]) || same_addr(to, s_alt[peer][0]) || same_addr(to, s_alt[peer][1])) return true;
+    }
+    return false;
+}
+
 void send_raw(const void* p, int n, const sockaddr_in& to) {
     static u32 rng = 12345;
     if (loss_percent() && (int)((rng = rng * 1103515245u + 12345u) >> 16) % 100 < loss_percent()) return;
+    if (cut_to(to)) return;
     const int vs = virt_slot(to);
     if (vs >= 0) { mm_relay(vs, p, n); return; }
     sendto(s_sock, (const char*)p, n, 0, (const sockaddr*)&to, sizeof to);
@@ -502,7 +557,7 @@ const char* mm_fatal() {
     case 0: return nullptr;
     case tbm::ERR_BAD_VERSION: return "The matchmaking server runs another version: update the game.";
     case tbm::ERR_NO_SUCH_ROOM: return "There is no room with that code (wrong, or it expired).";
-    case tbm::ERR_ROOM_FULL: return "That room is full (4 players).";
+    case tbm::ERR_ROOM_FULL: return "That room is full.";
     case tbm::ERR_ROOM_STARTED: return "The game in that room has already started.";
     case tbm::ERR_INCOMPATIBLE: return "That room plays another version of the game or another disc image.";
     case tbm::ERR_BUSY: return "The matchmaking server is busy. Try again later.";
@@ -558,6 +613,7 @@ int bound_port() {
 // the game thread, waiting for input: sleeps until a datagram or a window message arrives (or ms pass); false = the
 // user closed the window
 bool idle(u32 ms) {
+    platform_watchdog_alive(); // frames stand still on purpose here: not a hang
     if (!platform_pump_messages()) return false;
 #ifdef _WIN32
     MsgWaitForMultipleObjects(1, &s_evt, FALSE, ms, QS_ALLINPUT);
@@ -603,13 +659,23 @@ std::string local_ip() {
 }
 
 // router port forward through UPnP (best effort, background thread)
+// the thread's answer; one that a later upnp_start has overtaken is dropped
+void upnp_result(int gen, const std::string& info) {
+    {
+        std::lock_guard<std::mutex> l(s_upnp_mx);
+        if (gen != s_upnp_gen) return;
+        s_upnp_info = info;
+        s_upnp_done = true;
+    }
+    plog("netplay: %s\n", info.c_str());
+}
 #ifndef _WIN32
-void upnp_map(int port, bool add) {
+void upnp_map(int port, bool add, int gen = 0) {
     std::string info = upnp_igd_forward(port, add, add ? local_ip() : std::string());
-    if (add) { s_upnp_info = info; s_upnp_done = true; plog("netplay: %s\n", info.c_str()); }
+    if (add) upnp_result(gen, info);
 }
 #else
-void upnp_map(int port, bool add) {
+void upnp_map(int port, bool add, int gen = 0) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IUPnPNAT* nat = nullptr;
     IStaticPortMappingCollection* coll = nullptr;
@@ -645,7 +711,7 @@ void upnp_map(int port, bool add) {
     }
     if (nat) nat->Release();
     CoUninitialize();
-    if (add) { s_upnp_info = info; s_upnp_done = true; plog("netplay: %s\n", info.c_str()); }
+    if (add) upnp_result(gen, info);
 }
 #endif
 // every machine forwards its own port; never in test runs (they must not touch the router), unless the test
@@ -656,15 +722,28 @@ void upnp_start(int port) {
 #else
     const bool stand_in = getenv("TB_UPNP_LOCATION") != nullptr;
 #endif
-    if (hidden_run() && !stand_in) { s_upnp_info = "not asked (test run)"; s_upnp_done = true; return; }
+    int gen;
+    {
+        std::lock_guard<std::mutex> l(s_upnp_mx);
+        gen = ++s_upnp_gen;
+        s_upnp_done = false; // a second host in one run asks again
+        if (hidden_run() && !stand_in) { s_upnp_info = "not asked (test run)"; s_upnp_done = true; return; }
+    }
     s_upnp_port = port;
-    std::thread([port] { upnp_map(port, true); }).detach();
+    std::thread([port, gen] { upnp_map(port, true, gen); }).detach();
 }
 void upnp_stop() {
     if (s_upnp_port) upnp_map(s_upnp_port, false);
     s_upnp_port = 0;
 }
-const char* router() { return s_upnp_done ? s_upnp_info.c_str() : "checking"; }
+// main thread only: its own copy, so the text stays valid while the UPnP thread writes a new one
+const char* router() {
+    static std::string shown;
+    if (!s_upnp_done) return "checking";
+    std::lock_guard<std::mutex> l(s_upnp_mx);
+    shown = s_upnp_info;
+    return shown.c_str();
+}
 
 void set_title(const char* fmt, ...) {
     char b[256];
@@ -765,6 +844,7 @@ bool host_session(int port, int forced_delay, u64 disc) {
     static int auto_start = getenv("TB_NET_START") ? atoi(getenv("TB_NET_START")) : hidden_run() ? 2 : 0;
     Client cl[MAX_PLAYERS] = {}; // [0] unused: the host
     u32 host_id = (u32)std::random_device{}() | 1, last_lobby = 0, start_at = 0, last_punch = 0;
+    u16 rev = 1; // the room's revision (Ready, Lobby, Start): a change goes out in a LOBBY at once
     u8 buf[2048];
     sockaddr_in from;
     auto bye_all = [&] {
@@ -786,9 +866,11 @@ bool host_session(int port, int forced_delay, u64 disc) {
         publish([&](LobbyInfo& L) { // the players are 1..count (the loop's end keeps them so)
             L.stage = start_at ? LOBBY_STARTING : LOBBY_WAITING;
             L.host = true;
+            L.slots = s_mm.on && s_mm.quick ? tbm::QUICK_SLOTS : MAX_PLAYERS;
             L.quick = s_mm.on && s_mm.quick;
             L.code = s_mm.on && !s_mm.quick ? s_mm.code : "";
             L.address = L.quick ? "" : lan + ":" + std::to_string(port);
+            L.note = s_host_note;
             L.count = count;
             L.me = 0;
             L.can_start = can_start;
@@ -800,13 +882,15 @@ bool host_session(int port, int forced_delay, u64 disc) {
         char where[160];
         if (s_mm.on && s_mm.quick) snprintf(where, sizeof where, "Quick Match");
         else if (s_mm.on) snprintf(where, sizeof where, "Room code %s (or join %s:%d)", s_mm.code, lan.c_str(), port);
-        else snprintf(where, sizeof where, "Hosting on %s:%d (router: %s)%s", lan.c_str(), port, router(), s_host_note.c_str());
+        else snprintf(where, sizeof where, "Hosting on %s:%d (router: %s)%s%s", lan.c_str(), port, router(),
+                      s_host_note.empty() ? "" : " - no room code: ", s_host_note.c_str());
+        const int slots = s_mm.on && s_mm.quick ? tbm::QUICK_SLOTS : MAX_PLAYERS;
         if (start_at)
             set_title("Team Buddies - Starting with %d players...", count);
         else if (count < 2)
-            set_title("Team Buddies - %s. Waiting for players (1/%d)...", where, MAX_PLAYERS);
+            set_title("Team Buddies - %s. Waiting for players (1/%d)...", where, slots);
         else
-            set_title("Team Buddies - %s. Players: %d/%d%s", where, count, MAX_PLAYERS,
+            set_title("Team Buddies - %s. Players: %d/%d%s", where, count, slots,
                       can_start ? ". Start when everyone is in." : ", joining...");
         // matchmaking: the server's room members get packets from here, so that this router lets their HELLO in
         mm_tick(true);
@@ -837,8 +921,9 @@ bool host_session(int port, int forced_delay, u64 disc) {
                                 : hi.disc != disc ? "different disc image"
                                 : start_at ? "the game is starting" : nullptr;
                 if (!why && !k) {
-                    for (int j = 1; j < MAX_PLAYERS && !k; j++) if (!cl[j].used) k = j;
-                    if (!k) why = "the game is full (4 players)";
+                    const int cap = s_mm.on && s_mm.quick ? tbm::QUICK_SLOTS : MAX_PLAYERS; // a Quick Match stops at QUICK_SLOTS
+                    for (int j = 1; j < cap && !k; j++) if (!cl[j].used) k = j;
+                    if (!k) why = "the game is full";
                 }
                 if (why) { reject(from, why); continue; }
                 cl[k] = {};
@@ -849,6 +934,7 @@ bool host_session(int port, int forced_delay, u64 disc) {
                 cl[k].last_rx = now;
                 welcome(from, hi.t, k);
                 plog("netplay: player %d joined from %s\n", k + 1, addr_str(from).c_str());
+                rev++; last_lobby = 0;
                 continue;
             }
             if (!k) continue;
@@ -856,17 +942,24 @@ bool host_session(int port, int forced_delay, u64 disc) {
             if (type == P_NEED && n >= (int)sizeof(Need)) {
                 send_cards(read_pkt<Need>(buf, n), from);
             } else if (type == P_READY) {
-                cl[k].r = read_pkt<Ready>(buf, n);
+                const Ready r = read_pkt<Ready>(buf, n);
+                if (r.rev != rev) continue; // about the room as it was: the client gets the new LOBBY in a moment
+                cl[k].r = r;
                 if (!cl[k].ready) plog("netplay: player %d is ready (ping %u ms)\n", k + 1, cl[k].r.rtt_host);
                 cl[k].ready = true;
             } else if (type == P_BYE) {
                 plog("netplay: player %d left\n", k + 1);
                 cl[k].used = false;
+                rev++; last_lobby = 0;
             }
         }
         // a client that went silent has gone; the others move up so the players stay 1..n
         for (int k = 1; k < MAX_PLAYERS; k++)
-            if (cl[k].used && now - cl[k].last_rx > PEER_TIMEOUT) { plog("netplay: player %d stopped responding\n", k + 1); cl[k].used = false; }
+            if (cl[k].used && now - cl[k].last_rx > PEER_TIMEOUT) {
+                plog("netplay: player %d stopped responding\n", k + 1);
+                cl[k].used = false;
+                rev++; last_lobby = 0;
+            }
         for (int k = 1; k < MAX_PLAYERS - 1; k++)
             if (!cl[k].used && cl[k + 1].used) {
                 cl[k] = cl[k + 1];
@@ -882,6 +975,7 @@ bool host_session(int port, int forced_delay, u64 disc) {
             Lobby lb;
             init_hdr(lb, P_LOBBY);
             lb.count = (u8)count;
+            lb.rev = rev;
             lb.p[0].id = host_id;
             for (int k = 1; k < count; k++) { lb.p[k].id = cl[k].id; lb.p[k].pub = to_net(cl[k].addr); lb.p[k].lan = cl[k].lan; }
             for (int k = 1; k < count; k++) { lb.you = (u8)k; send_to(lb, cl[k].addr); }
@@ -891,11 +985,13 @@ bool host_session(int port, int forced_delay, u64 disc) {
         if (pressed && can_start && !start_at) { start_at = now; plog("netplay: starting with %d players\n", count); }
         if (start_at && !can_start) start_at = 0;
         if (start_at) {
-            bool all_direct = true;
-            for (int a = 1; a < count; a++)
+            bool all_direct = true, current = true; // current: every READY is about the room as it is now
+            for (int a = 1; a < count; a++) {
+                if (cl[a].r.rev != rev) current = false;
                 for (int b = a + 1; b < count; b++)
                     if (!((cl[a].r.direct >> b) & 1) || !((cl[b].r.direct >> a) & 1)) all_direct = false;
-            if (all_direct || now - start_at > DIRECT_WAIT) {
+            }
+            if (current && (all_direct || now - start_at > DIRECT_WAIT)) {
                 s_players = count;
                 break;
             }
@@ -908,7 +1004,7 @@ bool host_session(int port, int forced_delay, u64 disc) {
     s_mm.last_start = s_mm.start_at - 1000;
     for (int k = 1; k < s_players; k++) if (virt_slot(cl[k].addr) >= 0) s_mm.relayed = true;
     // pairs that cannot reach each other go through the host; the delay covers the slowest pair
-    s_relay = 0;
+    memset(s_relay, 0, sizeof s_relay);
     u32 worst = 0;
     int client_delay = 0;
     for (int a = 1; a < s_players; a++) {
@@ -923,21 +1019,23 @@ bool host_session(int port, int forced_delay, u64 disc) {
                 if (rtt == NO_RTT) rtt = ra + rb;
                 plog("netplay: players %d and %d: direct (ping %u ms)\n", a + 1, b + 1, rtt);
             } else {
-                s_relay |= (u16)(1 << (a * 4 + b) | 1 << (b * 4 + a));
+                s_relay[a] |= (u8)(1 << b);
+                s_relay[b] |= (u8)(1 << a);
                 rtt = ra + rb + 33; // plus up to two frames until the host forwards
                 plog("netplay: players %d and %d: relayed through the host (ping about %u ms)\n", a + 1, b + 1, rtt);
             }
             if (rtt > worst) worst = rtt;
         }
     }
-    s_delay = forced_delay > 0 ? forced_delay : client_delay > 0 ? client_delay : delay_for_rtt(worst);
+    s_delay = std::min<int>(forced_delay > 0 ? forced_delay : client_delay > 0 ? client_delay : delay_for_rtt(worst), MAX_DELAY);
     s_slot = 0;
     s_session = {s_snap_cpi, s_snap_widescreen, s_players >= 3}; // the host's own, as its players got them
     init_hdr(s_start_pkt, P_START);
     s_start_pkt.delay = (u8)s_delay;
     s_start_pkt.players = (u8)s_players;
     s_start_pkt.multitap = s_players >= 3;
-    s_start_pkt.relay = s_relay;
+    s_start_pkt.rev = rev;
+    memcpy(s_start_pkt.relay, s_relay, sizeof s_relay);
     for (int k = 1; k < s_players; k++) {
         s_to[k] = cl[k].addr;
         s_has_to[k] = true;
@@ -1003,6 +1101,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
     const u32 my_id = (u32)std::random_device{}() | 1;
     Remote rm[MAX_PLAYERS] = {};
     int me = 0, count = 0;  // my player index and the lobby's size (0 = no lobby yet)
+    u16 lobby_rev = 0;      // the room's revision that LOBBY came with (0: none yet)
     u8 buf[2048];
     sockaddr_in from;
     // phases: 0 hello until 5 welcomes (the ping), 1 memory cards, 2 ready until start
@@ -1029,10 +1128,12 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
         if (phase == 0 && s_mm.on) set_title("Team Buddies - Connecting to %s...", hostname.c_str());
         else if (phase == 0) set_title("Team Buddies - Connecting to %s:%d...", hostname.c_str(), port);
         else if (phase == 1) set_title("Team Buddies - You are player %d. Receiving memory cards (%d%%)...", me + 1, (CHUNKS - missing) * 100 / CHUNKS);
-        else set_title("Team Buddies - You are player %d. Waiting for the host to start (%d/%d players)...", me + 1, count ? count : 2, MAX_PLAYERS);
+        else set_title("Team Buddies - You are player %d. Waiting for the host to start (%d/%d players)...", me + 1, count ? count : 2,
+                       s_mm.on && s_mm.quick ? tbm::QUICK_SLOTS : MAX_PLAYERS);
         publish([&](LobbyInfo& L) { // what this client knows: its own ping to the host, who else is in
             L.stage = phase == 0 ? LOBBY_CONNECTING : phase == 1 ? LOBBY_CARDS : LOBBY_WAITING;
             L.host = false;
+            L.slots = s_mm.on && s_mm.quick ? tbm::QUICK_SLOTS : MAX_PLAYERS;
             L.quick = s_mm.on && s_mm.quick;
             L.code = s_mm.on && !s_mm.quick ? s_mm.code : "";
             L.address = s_mm.on ? "" : hostname + ":" + std::to_string(port);
@@ -1078,6 +1179,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
             Ready r;
             init_hdr(r, P_READY);
             r.delay = (u8)(forced_delay > 0 ? forced_delay : 0);
+            r.rev = lobby_rev;
             r.rtt_host = (u16)(best < NO_RTT ? best : NO_RTT - 1);
             for (int j = 0; j < MAX_PLAYERS; j++) {
                 r.rtt[j] = NO_RTT;
@@ -1150,6 +1252,8 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
             } else if (type == P_LOBBY) {
                 Lobby lb = read_pkt<Lobby>(buf, n);
                 if (lb.count < 1 || lb.count > MAX_PLAYERS || lb.you < 1 || lb.you >= lb.count) continue;
+                if (lobby_rev && (s16)(u16)(lb.rev - lobby_rev) < 0) continue; // overtaken by a newer one on the way
+                lobby_rev = lb.rev;
                 if (lb.you != me) plog("netplay: you are player %d now\n", lb.you + 1);
                 me = lb.you;
                 count = lb.count;
@@ -1169,8 +1273,12 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
                     }
                 }
             } else if (type == P_START && n >= (int)sizeof(Start) && phase == 2) {
-                st = read_pkt<Start>(buf, n);
-                if (st.players >= 2 && st.players <= MAX_PLAYERS && st.you >= 1 && st.you < st.players) started = true;
+                // a copy first: the same batch may hold another START, a broken one too; taken only for the room
+                // this machine knows, as the player it is there
+                const Start got = read_pkt<Start>(buf, n);
+                if (!started && lobby_rev && got.rev == lobby_rev && got.you == me && got.players == count &&
+                    got.players >= 2 && got.players <= MAX_PLAYERS && got.you >= 1 && got.you < got.players &&
+                    got.delay >= 1 && got.delay <= MAX_DELAY) { st = got; started = true; }
             }
         }
         if (phase == 1 && !missing) { // the cards go in with the soft reset (the game is running on its own now)
@@ -1180,7 +1288,8 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
         if (phase == 0 && !welcomes && s_mm.on) {
             // the relay is tried last: give it the same time as a direct connection
             if (!info_at && now - t0 > PEER_TIMEOUT) { fail("The matchmaking server stopped answering. Try again."); return false; }
-            if (info_at && now - info_at > RELAY_AFTER + PEER_TIMEOUT) {
+            // a fresh reading: info_at was taken after `now`, a tick later in some loops (now - info_at wrapped around)
+            if (info_at && now_ms() - info_at > RELAY_AFTER + PEER_TIMEOUT) {
                 fail("No answer from the host of the room, not even through the matchmaking server.");
                 return false;
             }
@@ -1197,7 +1306,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
     }
     s_players = st.players;
     s_slot = st.you;
-    s_relay = st.relay;
+    memcpy(s_relay, st.relay, sizeof s_relay);
     s_delay = st.delay;
     s_to[0] = host;
     s_has_to[0] = true;
@@ -1228,7 +1337,7 @@ bool match_session(int mode, const std::string& code, const std::string& server,
     auto host_without = [&](const char* why) {
         plog("netplay: %s; hosting without a room code\n", why);
         s_mm = {};
-        s_host_note = std::string(" - no room code: ") + why;
+        s_host_note = why;
         return host_session(port, delay, disc);
     };
     std::string name = server;
@@ -1338,8 +1447,20 @@ void pass_on(int k, u32 end, const sockaddr_in& to) {
     send_to(p, to);
 }
 
+// players as the log names them: "3", "2+4+5+6", "nobody"
+std::string who(u8 m) {
+    std::string s;
+    for (int j = 0; j < MAX_PLAYERS; j++)
+        if ((m >> j) & 1) {
+            if (!s.empty()) s += '+';
+            s += (char)('1' + j);
+        }
+    return s.empty() ? "nobody" : s;
+}
+
 // to every player this machine reaches directly (relayed ones get it from the host)
 void send_inputs() {
+    s_sent_at = now_ms();
     InputPkt p;
     init_hdr(p, P_INPUT);
     p.slot = (u8)s_slot;
@@ -1357,11 +1478,16 @@ void send_inputs() {
         for (int k = 1; k < s_players; k++) if (gone(k)) p.from[k] = s_from[k];
     } else {
         p.deaf = s_deaf;
+        if (s_deaf != s_deaf_told) {
+            plog("netplay: frame %u: tells the host it does not hear %s (was %s)\n", s_frame, who(s_deaf).c_str(),
+                 who(s_deaf_told).c_str());
+            s_deaf_told = s_deaf;
+        }
         for (int k = 1; k < s_players; k++) if (dropped(k)) p.from[k] = known_upto(k);
     }
-    if (s_hand_set) // the host is never dropped: its slot carries what this machine has in hand
+    if (s_hand_set)
         for (int j = 0; j < s_players; j++)
-            if (j != s_slot && !dropped(j)) p.from[0] |= (u32)std::min<u32>((s_hand[j] >> 8) + 1, 255) << (8 * j);
+            if (j != s_slot && !dropped(j)) p.hand[j] = (u8)std::min<u32>((s_hand[j] >> 8) + 1, 255);
     for (int j = 0; j < s_players; j++)
         if (j != s_slot && s_has_to[j] && !dropped(j) && !relayed(s_slot, j)) send_to(p, s_to[j]);
     if (!s_drop) return;
@@ -1393,11 +1519,58 @@ void send_bye(const char* reason, u8 kind = BYE_LEFT) {
         if (j != s_slot && s_has_to[j] && !((skip >> j) & 1)) send_bye_to(j, reason, kind, 3);
 }
 
+// where the game keeps player i of a battle (+12 its number, +14 its pad); g_six: the moved table (six.cpp)
+const u32 PLAYER_SIZE = 316;
+u32 player_at(u32 i) { return (g_six ? 0x8000A400u : 0x800BA764u) + PLAYER_SIZE * i; }
+
+// The pause menu listens to the player who paused and to nobody else. When that player is out (the bits), nobody could
+// end the pause any more: the menu goes to player `next`, from its first page.
+void pass_pause(u32 out, u32 next) {
+    const u32 STATE = 0x800BDF8Cu, WHO = 0x800BDFA0u, PAGE = 0x800BC2A4u, ROW = 0x800BC2A0u;
+    if (mem_read32(STATE) != 2) return;            // 2: paused
+    const u32 off = mem_read32(WHO) - player_at(0); // nobody (0): CONTROLLER REMOVED, which listens to everyone
+    if (off % PLAYER_SIZE || off / PLAYER_SIZE >= (u32)MAX_PLAYERS || !((out >> (off / PLAYER_SIZE)) & 1)) return;
+    plog("netplay: player %u paused and is out: player %u has the pause menu\n", off / PLAYER_SIZE + 1, next + 1);
+    mem_write32(WHO, player_at(next));
+    mem_write32(PAGE, 0);
+    mem_write16(ROW, 0);
+}
+
+// After a session ended by itself the game goes on offline. In a match the other players' pads stay plugged in with
+// nothing pressed: a pad that goes away stops the match (CONTROLLER REMOVED) until it is back, which it never is. This
+// machine's pad stays that of its own team. In the menus (not while they leave for a battle: BATTLE SELECT counts down
+// from START first) the others are unplugged, this machine is player 1, and a six-player game becomes a normal one
+// again. BATTLE SELECT starts no battle without the pads of its players: it goes back to TEAM SELECT, where they are not
+// players any more. It takes the pads from the last battle's players (not those of a six-player one, which are
+// elsewhere), so they are written there.
+void keep_ghosts() {
+    const u32 MNU_RUN = 0x800CF3BCu, MNU_STATE = 0x800CF3C0u, BS_COUNTDOWN = 0x800CD558u;
+    if (!s_ghosts) return;
+    const bool menus = rec_loaded_overlays().find("MNU") != std::string::npos;
+    const bool leaving = mem_read32(MNU_RUN) == 2 || (mem_read32(MNU_STATE) == 2 && (s16)mem_read16(BS_COUNTDOWN) >= 0);
+    if (s_warp || (menus && !leaving)) { // s_warp: the menus were not even there yet
+        for (u32 p = 0; menus && p < 4; p++) mem_write8(0x800BA764u + PLAYER_SIZE * p + 14, (u8)p);
+        s_ghosts = 0;
+        six_session(0);
+        return;
+    }
+    for (int p = 1; p < s_ghosts; p++) g_pads[p].connected = true;
+    if (s_slot >= 0 && s_slot < s_ghosts) pass_pause(~(1u << s_slot), (u32)s_slot);
+    if (s_slot <= 0 || s_slot >= s_ghosts) return;
+    PadState &mine = g_pads[s_slot], &first = g_pads[0];
+    mine.buttons = first.buttons;
+    mine.lx = first.lx; mine.ly = first.ly; mine.rx = first.rx; mine.ry = first.ry;
+    first.buttons = 0;
+    first.lx = first.ly = first.rx = first.ry = 0x80;
+}
+
 // why = shown here; peer_why = what the other players are told (nullptr: they already know)
 void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
     plog("netplay: session ended: %s\n", why);
     if (peer_why) send_bye(peer_why, kind);
+    if (s_active) s_ghosts = s_players;
     s_active = false;
+    keep_ghosts();   // this frame's pads too
     s_warp = false;
     s_gone_now = 0;
     set_title("Team Buddies - Offline (%s)", why);
@@ -1405,6 +1578,13 @@ void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
     if (!msg.empty() && msg[0] >= 'a' && msg[0] <= 'z') msg[0] = (char)(msg[0] - 'a' + 'A');
     msg += "\nThe online session ended. The game continues offline.";
     notice_show(msg.c_str(), 8);
+}
+
+// how far player j has come: the last frame its packet has a pad for
+void note_upto(int j, const InputPkt& p) {
+    if (!p.count) return;
+    const u32 last = p.first + p.count - 1;
+    if (last > s_rx_upto[j] && last <= s_frame + RING / 2) s_rx_upto[j] = last;
 }
 
 void check_hashes() {
@@ -1479,6 +1659,137 @@ void fill_gone() {
         if (gone(k) && s_frame >= s_from[k]) store(k, s_frame, neutral);
 }
 
+// TB_NET_DEAF_LATE="700" (test harness): this client tells the host of a player it does not hear that much later
+// (a slow machine whose word comes late); "750 4:650": of player 4 after 650 instead (a word that comes in parts)
+u32 deaf_late(int j) {
+    struct Late { u32 ms[MAX_PLAYERS] = {}; };
+    static const Late late = [] {
+        Late l;
+        const char* e = getenv("TB_NET_DEAF_LATE");
+        if (!e) return l;
+        char* p = nullptr;
+        const u32 all = (u32)strtoul(e, &p, 10);
+        for (u32& m : l.ms) m = all;
+        while (*p) { // " 4:650": player number, then its own wait; each round moves on or stops
+            const long n = strtol(p, &p, 10);
+            if (*p != ':') break;
+            const u32 v = (u32)strtoul(p + 1, &p, 10);
+            if (n >= 1 && n <= MAX_PLAYERS) l.ms[n - 1] = v;
+        }
+        return l;
+    }();
+    return late.ms[j];
+}
+
+// A client: the players it reaches directly and has not heard for PEER_TIMEOUT, whether it waits for their input or
+// not (one that lost everyone names them all, so its own word is enough to find it)
+u8 deaf_mask(u32 now) {
+    u8 m = 0;
+    for (int j = 1; j < s_players; j++)
+        if (j != s_slot && !dropped(j) && s_has_to[j] && !relayed(s_slot, j) && now - s_last_rx[j] > PEER_TIMEOUT + deaf_late(j))
+            m |= (u8)(1 << j);
+    return m;
+}
+
+int count_bits(u8 b) {
+    int c = 0;
+    for (; b; b &= (u8)(b - 1)) c++;
+    return c;
+}
+
+// The clients' word on players they reach directly and do not hear (DEAF_WAIT for all of it to come in): of the
+// players in such pairs the one in the most is out (on a tie the higher number), again until no pair is left. A broken
+// link between two costs one of them, not both; a player who lost everyone goes alone. A pair counts on the word of
+// either of its two. A tie waits up to DEAF_WAIT more and is decided as soon as it breaks: a slow machine's word may
+// still come, or come in parts (its links time out one by one, tens of ms apart), and a player cut from several then
+// is in more pairs than anyone. A tie that never breaks (one broken link, either way) is decided after that.
+// A session made through the server (room or Quick Match) puts nobody out for it: from the first word on, the host
+// passes on what the two of such a pair send each other, as for a pair that never reached each other (START). A player
+// the host does not hear either is still out by the host's own PEER_TIMEOUT.
+void deaf_decide() {
+    u8 pair[MAX_PLAYERS] = {};
+    for (int k = 1; k < s_players; k++)
+        for (int j = 1; j < s_players; j++)
+            if (j != k && !dropped(k) && !dropped(j) && !relayed(k, j) && ((s_deaf_rep[k] >> j) & 1)) {
+                pair[k] |= (u8)(1 << j);
+                pair[j] |= (u8)(1 << k);
+            }
+    const u32 waited = now_ms() - s_deaf_at;
+    if (s_mm.on) {
+        memset(s_deaf_rep, 0, sizeof s_deaf_rep);
+        s_deaf_at = 0;
+        s_deaf_held = false;
+        for (int a = 1; a < s_players; a++)
+            for (int b = a + 1; b < s_players; b++)
+                if ((pair[a] >> b) & 1) {
+                    s_relay[a] |= (u8)(1 << b);
+                    s_relay[b] |= (u8)(1 << a);
+                    plog("netplay: players %d and %d do not hear each other: relayed through the host from frame %u (%u ms "
+                         "after the first report)\n", a + 1, b + 1, s_frame, waited);
+                }
+        return;
+    }
+    if (waited <= 2 * DEAF_WAIT) {
+        int most = 0, tied = 0;
+        for (int k = 1; k < s_players; k++) {
+            const int c = count_bits(pair[k]);
+            if (c > most) { most = c; tied = 0; }
+            if (c && c == most) tied++;
+        }
+        if (tied > 1) { // gather on
+            if (!s_deaf_held)
+                plog("netplay: a tie, %u ms after the first report: up to %u ms more\n", waited, 2 * DEAF_WAIT - waited);
+            s_deaf_held = true;
+            return;
+        }
+    }
+    std::string l;
+    for (int k = 1; k < s_players; k++)
+        if (!dropped(k) && (s_deaf_rep[k] & ~s_drop)) l += " " + std::to_string(k + 1) + ":" + who((u8)(s_deaf_rep[k] & ~s_drop));
+    plog("netplay: deciding at frame %u, %u ms after the first report, on what each does not hear:%s\n", s_frame, waited,
+         l.c_str());
+    memset(s_deaf_rep, 0, sizeof s_deaf_rep);
+    s_deaf_at = 0;
+    s_deaf_held = false;
+    for (;;) {
+        int out = 0, most = 0;
+        for (int k = 1; k < s_players; k++) {
+            const int c = count_bits(pair[k]);
+            if (c > 0 && c >= most) { most = c; out = k; }
+        }
+        if (!out) return;
+        plog("netplay: player %d is not heard by %d of the others\n", out + 1, most);
+        host_drop(out, false);
+        if (!s_active) return;
+        for (int k = 0; k < MAX_PLAYERS; k++) pair[k] &= (u8)~(1 << out);
+        pair[out] = 0;
+    }
+}
+
+// A wait of over a second for player j's input: a chip over the picture says whom for and about how long until the
+// game goes on anyway: a player not heard for PEER_TIMEOUT is out (outside the server, a pair that does not hear each
+// other is decided DEAF_WAIT later; through it the pair is relayed at once). The time counts from the player's last
+// word or from the wait's start, whichever is earlier. No frame is shown meanwhile, so the picture is shown again
+// with the chip, 20 times a second. TB_SHOT_WAIT=ms (test harness): one screenshot of it once a wait is that long.
+void wait_chip(int j, u32 now, u32 waited) {
+    static u32 shown_at = 0;
+    static const char* const shot_env = hidden_run() ? getenv("TB_SHOT_WAIT") : nullptr;   // hidden runs only
+    static const u32 shot_at = shot_env ? (u32)atoi(shot_env) : 0;
+    static bool shot_done = false;
+    const u32 past = std::max<u32>(waited, now - s_last_rx[j]), after = PEER_TIMEOUT + (s_mm.on ? 0 : DEAF_WAIT);
+    char b[96];
+    if (past + 1000 <= after)
+        snprintf(b, sizeof b, "Waiting for player %d\nThe game goes on in about %u s", j + 1,
+                 (after - past + 999) / 1000);
+    else snprintf(b, sizeof b, "Waiting for player %d\nThe game goes on in a moment", j + 1);
+    notice_status(b);
+    if (now - shown_at < 50) return;
+    shown_at = now;
+    const bool shot = shot_at && !shot_done && waited >= shot_at;
+    shot_done |= shot;
+    platform_reshow(shot);
+}
+
 void receive() {
     u8 buf[2048];
     sockaddr_in from;
@@ -1547,12 +1858,22 @@ void receive() {
             }
             if (!dropped(o)) {
                 s_last_rx[o] = now_ms();
+                note_upto(o, p);
                 if (p.hash_frame && p.hash_frame > s_peer_hash_frame[o]) { s_peer_hash_frame[o] = p.hash_frame; s_peer_hash[o] = p.hash; }
+                // the host passes on a player this machine reaches directly: the two did not hear each other
+                // (deaf_decide, a session through the server). From here on it goes through the host both ways.
+                if (s_slot != 0 && !relayed(s_slot, o)) {
+                    s_relay[s_slot] |= (u8)(1 << o);
+                    s_relay[o] |= (u8)(1 << s_slot);
+                    plog("netplay: frame %u: player %d is relayed through the host from now on\n", s_frame, o + 1);
+                }
+                if (s_mm.on && p.hand[s_slot]) s_peer_hand[o] = p.hand[s_slot]; // its word for keeping level
             }
             continue;
         }
         s_last_rx[k] = now_ms();
-        s_peer_hand[k] = (u8)(p.from[0] >> (8 * s_slot));
+        note_upto(k, p);
+        s_peer_hand[k] = p.hand[s_slot];
         for (int i = 0; i < p.count; i++) {
             u32 f = p.first + i;
             if (f + RING / 2 > s_frame && !have_input(k, f)) store(k, f, p.in[i]);
@@ -1564,10 +1885,22 @@ void receive() {
             s_ack[k] |= ack;
             for (int j = 1; j < s_players; j++)
                 if (((ack >> j) & 1) && p.from[j] <= s_frame + RING / 2 && p.from[j] > s_report[k][j]) s_report[k][j] = p.from[j];
-            // a player it reaches directly and does not hear any more: the session goes on without that one
-            for (int j = 1; j < s_players && s_active; j++)
-                if (((p.deaf >> j) & 1) && j != k && !dropped(j)) host_drop(j, false);
-            if (!s_active) return;
+            // players it reaches directly and does not hear any more: gathered from everyone, decided when all had
+            // time to say so (one word does not undo another: a link that came back still broke for 10 s)
+            if (!dropped(k)) {
+                const u8 was = s_deaf_rep[k];
+                s_deaf_rep[k] |= (u8)(p.deaf & ~s_drop & ~(1u << k) & ~1u);
+                if (s_deaf_rep[k] != was) {
+                    char t[48] = "no report pending";
+                    if (s_deaf_at) snprintf(t, sizeof t, "%u ms after the first report", now_ms() - s_deaf_at);
+                    plog("netplay: player %d says it does not hear %s (was %s), frame %u, %s\n", k + 1,
+                         who(s_deaf_rep[k]).c_str(), who(was).c_str(), s_frame, t);
+                }
+                if (s_deaf_rep[k] && !s_deaf_at) { // 0 means none; never a time ahead of now (now - at would wrap)
+                    const u32 t = now_ms();
+                    s_deaf_at = t ? t : ~0u;
+                }
+            }
             // the host passes it on to the players this one cannot reach
             for (int j = 1; j < s_players; j++)
                 if (j != k && !dropped(j) && relayed(k, j)) send_raw(buf, n, s_to[j]);
@@ -1592,6 +1925,7 @@ void receive() {
             }
         }
     }
+    if (s_slot == 0 && s_active && s_deaf_at && (s_mm.on || now_ms() - s_deaf_at > DEAF_WAIT)) deaf_decide();
 }
 
 } // namespace
@@ -1632,8 +1966,10 @@ bool online_args(OnlineMode mode, const std::string& address, std::vector<std::s
 }
 
 bool netplay_active() { return s_active; }
+u32 netplay_frame() { return s_active ? s_frame : 0; }
 bool netplay_warping() { return s_active && s_warp; }
-int netplay_local_slot() { return s_active ? s_slot : 0; }
+bool netplay_ghosts() { return s_ghosts != 0; }
+int netplay_local_slot() { return s_active || s_ghosts ? s_slot : 0; }
 // the player is out of the session: its pad stays neutral (the same answer on every machine, frame by frame)
 bool netplay_player_gone(int slot) { return s_active && slot >= 0 && slot < MAX_PLAYERS && ((s_gone_now >> slot) & 1); }
 
@@ -1698,7 +2034,10 @@ static void activate() {
     memset(s_my_hash_frame, 0, sizeof s_my_hash_frame);
     s_last_hash_frame = 0;
     for (int j = 0; j < MAX_PLAYERS; j++) { s_last_rx[j] = now_ms(); s_peer_hash_frame[j] = 0; }
-    s_drop = s_gone = s_left = s_deaf = s_gone_now = 0;
+    s_drop = s_gone = s_left = s_deaf = s_deaf_told = s_gone_now = 0;
+    memset(s_deaf_rep, 0, sizeof s_deaf_rep);
+    s_deaf_at = 0;
+    s_deaf_held = false;
     memset(s_from, 0, sizeof s_from);
     memset(s_ack, 0, sizeof s_ack);
     memset(s_hand, 0, sizeof s_hand);
@@ -1707,6 +2046,9 @@ static void activate() {
     memset(s_report, 0, sizeof s_report);
     memset(s_drop_at, 0, sizeof s_drop_at);
     memset(s_bye_at, 0, sizeof s_bye_at);
+    memset(s_rx_upto, 0, sizeof s_rx_upto);
+    s_sent_at = 0;
+    platform_loading_reset(); // the machine was just reset on every player's side: the same from here on
     // the first `delay` frames have no input from anyone yet: neutral pads
     NetInput neutral = {0, 0x80, 0x80, 0x80, 0x80};
     for (u32 f = 0; f < (u32)s_delay; f++)
@@ -1741,7 +2083,7 @@ static Plan parse_args(int argc, char** argv) {
             for (char& ch : target) ch = (char)toupper((u8)ch);
         }
         else if (a == "--server" && i + 1 < argc) server = argv[++i];
-        else if (a == "--delay" && i + 1 < argc) delay = atoi(argv[++i]);
+        else if (a == "--delay" && i + 1 < argc) delay = std::max<int>(0, std::min<int>(atoi(argv[++i]), MAX_DELAY));
     }
     if (port <= 0 || port > 65535) port = DEFAULT_PORT;
     return pl;
@@ -1757,7 +2099,7 @@ static void start_lobby(const Plan& p) {
     s_host_note.clear();
     memset(s_has_to, 0, sizeof s_has_to);
     memset(s_alt, 0, sizeof s_alt);
-    s_relay = 0;
+    memset(s_relay, 0, sizeof s_relay);
     s_drop = s_gone = s_left = s_gone_now = 0;
     s_slot = 0;
     s_players = 2;
@@ -1774,6 +2116,7 @@ static void start_lobby(const Plan& p) {
         L = LobbyInfo{};
         L.stage = p.mode == M_HOST || p.mode == M_JOIN ? LOBBY_CONNECTING : LOBBY_SEARCHING;
         L.host = p.mode == M_HOST || p.mode == M_ROOM;
+        L.slots = p.mode == M_QUICK ? tbm::QUICK_SLOTS : MAX_PLAYERS;
         L.quick = p.mode == M_QUICK;
     });
     static const char* const names[] = {"", "host", "join", "quick match", "room", "room code"};
@@ -1783,6 +2126,8 @@ static void start_lobby(const Plan& p) {
 
 bool netplay_start(int argc, char** argv, const std::vector<u8>& exe) {
     s_disc = fnv(exe.data(), exe.size());
+    // players can only meet with the same build id: compare this line across platforms
+    plog("netplay: PROTO %d, game build %016llx\n", (int)PROTO, (unsigned long long)build_id());
     const Plan p = parse_args(argc, argv);
     if (p.mode) { start_lobby(p); s_lobby_from_args = true; } // --host / --join ...: the game boots meanwhile
     return true;
@@ -1841,9 +2186,16 @@ void netplay_leave() {
 
 void netplay_machine_reset() {
     online_flow_reset();
+    s_ghosts = 0;
     if (s_pending_start) {
         s_pending_start = false;
-        apply_session_settings(s_session.cpi, s_session.widescreen, s_session.multitap);
+        // 5 or 6 players (six.cpp): the busy frames of Bomb-Ball with 18 units need more than the console's CPU time,
+        // so the session's CPU runs at SIX_CPI cycles per instruction, whatever the host's setting. Every machine works
+        // it out from the number of players alone; cpi() only multiplies or divides by it
+        const double cpi = s_players >= 5 ? SIX_CPI : s_session.cpi;
+        apply_session_settings(cpi, s_session.widescreen, s_session.multitap);
+        six_session(s_players);
+        if (s_players >= 5) plog("six: CPU %.3g cycles per instruction (the host's setting %.3g)\n", cpi, s_session.cpi);
         if (s_slot != 0) { // the host's cards, in memory only
             card_replace(0, &s_rx_cards[0]);
             card_replace(1, &s_rx_cards[CARD_BYTES]);
@@ -1865,6 +2217,7 @@ void netplay_machine_reset() {
     if (s_pending_offline) {
         s_pending_offline = false;
         restore_settings();
+        six_session(0);
         if (s_foreign_cards) {
             cards_open_own();
             s_foreign_cards = false;
@@ -1887,8 +2240,9 @@ static void frame_step() {
     s_gone_now = 0;
     if (s_active) {
         for (int k = 1; k < s_players; k++) if (gone(k) && s_frame >= s_from[k]) s_gone_now |= (u8)(1 << k);
+        if (s_gone_now) pass_pause(s_gone_now, 0);
         if (g_pad_override.frames > 0) g_pad_override.frames--;
-        for (int p = 0; p < 4; p++) {
+        for (int p = 0; p < MAX_PLAYERS; p++) {
             g_pads[p].buttons = 0;
             g_pads[p].connected = p < s_players;
             g_pads[p].lx = g_pads[p].ly = g_pads[p].rx = g_pads[p].ry = 0x80;
@@ -1963,8 +2317,11 @@ void level() {
 
 void netplay_sync() {
     lobby_poll();
-    if (!s_active) return;
+    if (!s_active) { keep_ghosts(); return; }
     mm_tick(false); // the host's START to the server, the relay binding
+    // TB_NET_END=frame ends the session on this machine there, as if the host had left (test harness)
+    static const u32 end_at = getenv("TB_NET_END") ? (u32)atoi(getenv("TB_NET_END")) : 0;
+    if (end_at && s_frame == end_at) { end_session("the host left", "left"); return; }
     if (s_warp && warp_frame()) return;
     if (!s_active) return;
     // 1. schedule this machine's pad for frame + delay
@@ -1975,22 +2332,34 @@ void netplay_sync() {
     s_local_upto = target;
     // 2. the RAM fingerprint
     frame_hash();
-    s_deaf = 0;
-    send_inputs();
+    s_deaf = s_slot ? deaf_mask(now_ms()) : 0;
+    // A frame of a load takes nobody's buttons: every pad is neutral. Which frames those are follows from the game's
+    // own state (platform_loading_frame), so every machine says the same of every frame. Such a frame waits for
+    // nobody's input, and a machine goes through the load as fast as it can. Its own pad is still scheduled: the
+    // first frames after the load use it. It may not get further ahead of another player than a packet's inputs
+    // reach back: whatever that player still lacks of this one is then in every packet (and a dropped player's last
+    // inputs fit in the one the host passes on).
+    const bool load = platform_loading_frame();
+    const u32 ahead_max = (u32)std::max<int>(1, IN_MAX - 2 - s_delay);
+    const auto waits_for = [&](int j) {
+        return load ? !dropped(j) && s_local_upto > s_rx_upto[j] + ahead_max : !have_input(j, s_frame);
+    };
+    if (!load || now_ms() - s_sent_at >= LOAD_SEND_MS) send_inputs();
     // 3. wait for every other player's input for this frame (a player who is out: the host settles its last frame,
-    //    from there on its pad is neutral)
-    u32 wait_start = now_ms(), last_send = wait_start;
-    bool warned = false;
+    //    from there on its pad is neutral); in a load: for a player this machine is too far ahead of
+    u32 wait_start = now_ms();
+    bool warned = false, chip = false;
     bool stalled = false;
     const auto stat_t0 = std::chrono::steady_clock::now();
     int stat_for = -1;
     s_stat_frames++;
-    for (int j = 0; j < s_players; j++) if (j != s_slot && !gone(j)) s_stat_ahead[j] += known_upto(j) - s_frame;
+    if (!load) for (int j = 0; j < s_players; j++) if (j != s_slot && !gone(j)) s_stat_ahead[j] += known_upto(j) - s_frame;
     bool noted = false;
     for (;;) {
+        if (!s_active) break;
         receive();
         if (!s_active) break;
-        if (!noted) { note_hand(); noted = true; }
+        if (!noted) { if (!load) note_hand(); noted = true; } // a load's frames are not paced: they say nothing
         check_hashes();
         if (!s_active) break;
         const u32 now = now_ms();
@@ -1999,22 +2368,25 @@ void netplay_sync() {
             fill_gone();
         }
         int missing = -1;
-        for (int j = 0; j < s_players && missing < 0; j++) if (j != s_slot && !have_input(j, s_frame)) missing = j;
+        for (int j = 0; j < s_players && missing < 0; j++) if (j != s_slot && waits_for(j)) missing = j;
         if (missing < 0) break;
         stat_for = missing;
-        if (now - last_send > 30) { send_inputs(); last_send = now; }
+        if (now - s_sent_at > (load ? LOAD_SEND_MS - 1 : 30)) send_inputs();
         if (now - wait_start > 1000 && !stalled) { // diagnostic: what this machine has of everyone, and when it last heard them
             stalled = true;
             std::string l;
-            char b[64];
+            char b[96];
             for (int j = 0; j < s_players; j++) {
                 if (j == s_slot) continue;
-                snprintf(b, sizeof b, " player %d up to %u heard %u ms ago%s;", j + 1, known_upto(j), now - s_last_rx[j], dropped(j) ? " (out)" : "");
+                snprintf(b, sizeof b, " player %d up to %u (its own %u) heard %u ms ago%s;", j + 1, known_upto(j), s_rx_upto[j],
+                         now - s_last_rx[j], dropped(j) ? " (out)" : "");
                 l += b;
             }
-            plog("netplay: frame %u waits for player %d, own inputs up to %u:%s\n", s_frame, missing + 1, s_local_upto, l.c_str());
+            plog("netplay: frame %u%s waits for player %d, own inputs up to %u:%s\n", s_frame, load ? " (a load)" : "", missing + 1,
+                 s_local_upto, l.c_str());
         }
         if (now - wait_start > 1000 && !warned && !dropped(missing)) { set_title("Team Buddies - Waiting for player %d...", missing + 1); warned = true; }
+        if (now - wait_start > 1000 && !dropped(missing)) { wait_chip(missing, now, now - wait_start); chip = true; }
         if (s_slot == 0) {
             // a silent player is out; the others play on
             for (int j = 1; j < s_players && s_active; j++)
@@ -2022,11 +2394,8 @@ void netplay_sync() {
             if (!s_active) break;
         } else {
             if (now - s_last_rx[0] > PEER_TIMEOUT) { end_session("connection to the host lost", "", BYE_LOST); break; }
-            // a player this machine reaches directly, whose input is missing and who is silent: the host is told
-            s_deaf = 0;
-            for (int j = 1; j < s_players; j++)
-                if (j != s_slot && !dropped(j) && s_has_to[j] && !relayed(s_slot, j) && !have_input(j, s_frame) &&
-                    now - s_last_rx[j] > PEER_TIMEOUT) s_deaf |= (u8)(1 << j);
+            // the players this machine reaches directly and does not hear: the host is told
+            s_deaf = deaf_mask(now);
         }
         if (!idle(5)) return; // closing: the quit path ends the session
     }
@@ -2036,8 +2405,13 @@ void netplay_sync() {
         if (us > s_stat_wait_max_us) s_stat_wait_max_us = us;
     }
     if (warned && s_active) set_title("Team Buddies - Online");
-    if (s_active) level();
+    if (chip) notice_status(nullptr); // fades out over the frames that run again
+    if (s_active && !load) level();
     // 4. every player's pad for this frame
+    if (s_active && load) { // over what came in for it: the same everywhere
+        const NetInput neutral = {0, 0x80, 0x80, 0x80, 0x80};
+        for (int j = 0; j < s_players; j++) store(j, s_frame, neutral);
+    }
     frame_step();
     static u32 title_at = 0;
     if (s_active && now_ms() - title_at > 2000) {

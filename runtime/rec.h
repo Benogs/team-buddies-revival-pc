@@ -169,6 +169,51 @@ void gte_write_ctrl(u32 reg, u32 v);
 void gte_command(u32 op);
 void rt_hook_frustum_planes(CPU* c); // after ENG 800AAA14 (the recompiler's return hooks): widescreen side planes
 
+// more than four players (six.cpp); called from the recompiler's patches (recomp.cpp: k_patches), only with g_six on
+extern bool g_six;
+void six_session(int players);
+void six_more_land(CPU* c);
+void six_objects(CPU* c);
+void six_record(CPU* c);
+void six_records_end(CPU* c);
+void six_ground();
+void six_house(CPU* c);
+void six_bases(CPU* c);
+u32 six_zones(u32 list);
+void six_crates(CPU* c);
+void six_before_spawn(CPU* c);
+void six_spawn(CPU* c);
+void six_perm(CPU* c);
+void six_humans(CPU* c);
+void six_pad_index(CPU* c);
+void six_pads();
+void six_kill(CPU* c);
+u32 six_kills(CPU* c);
+void six_kill_reset();
+u32 six_options(u32 player);
+void six_options_init();
+void six_camera_all(u32 mode);
+void six_motors_off();
+bool six_room(u32 team);
+// with g_six the units live at SIX_UNITS, SIX_UNIT_PLACES of them, 932 bytes each (six.cpp; recomp.cpp patches)
+const u32 SIX_UNITS = 0x80004000u, SIX_UNIT_PLACES = 24;
+u32 six_fill(CPU* c);
+bool six_full();
+bool six_type_open(u32 type);
+void six_unit();
+bool six_not_over(CPU* c);
+bool six_match_step();
+u32 six_view();
+// online, every battle: the teams' bases in a drawn order (six.cpp); called from the recompiler's patches only while
+// netplay_active()
+bool netplay_active();
+u32 netplay_frame();
+void bases_online(CPU* c);
+void bases_online_end(CPU* c);
+// online TEAM SELECT (online_menu.cpp), from the recompiler's entry hooks: the stars, and what makes way for six panels
+bool online_no_stars();
+bool online_ts_hide(u32 ra);
+
 // ------------------------------------------------------------------ control flow
 void rt_call(CPU* c, u32 addr);                 // indirect / cross-overlay call
 void rt_jump(CPU* c, u32 target, u32 ra_entry); // indirect jump that left the function

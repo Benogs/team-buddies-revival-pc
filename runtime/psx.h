@@ -114,6 +114,7 @@ u32 gpu_read_data();
 void gpu_dma_write(const u32* words, int n);
 void gpu_vblank();
 u16* gpu_vram();
+const u16* gpu_vram_shared(); // VRAM from uploads, fills and copies only: the same on every machine of a session
 struct DisplayInfo {
     int x, y, w, h;      // in VRAM pixels (w is in 24-bit pixels when depth24)
     bool depth24;
@@ -226,11 +227,17 @@ struct PadState {
     u8 lx, ly, rx, ry;
     u8 motor_small, motor_big; // rumble requested by the game
 };
-extern PadState g_pads[4];
+extern PadState g_pads[8];   // players 1-4: port 1 (a pad, or the multitap's slots); 5-8: a second multitap in port 2 (g_six)
 // While the online screens steer the game's menus (online_menu.cpp), the game's pad reads get these buttons with
 // the sticks centred in place of g_pads; frames counts down once an online frame.
-struct PadOverride { int frames; u16 buttons[4]; };
+struct PadOverride { int frames; u16 buttons[8]; };
 extern PadOverride g_pad_override;
+// more than four players (six.cpp): on in an online session of 5 or 6; port 2 then holds a second multitap
+extern bool g_six;
+void six_session(int players);   // at the machine reset that starts (its players) or ends (0) an online session
+int six_colour(u32 used, int want, int dir); // the team colour nearest to want, going dir (1, -1), that is not in the
+                                 // mask: one TEAM SELECT offers (0 to 8 without 3); -1: none left
+extern int g_six_pick[2];        // the colours players 5 and 6 picked on the team screen (-1: none yet)
 u32 sio_read(u32 off);
 void sio_write(u32 off, u32 v);
 void card_init(const std::string& root, const std::string& legacy_dir); // savedata root; folder of old cardN.mcd
@@ -255,6 +262,13 @@ void platform_get_window_size(int& w, int& h);
 void platform_toggle_fullscreen();
 void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled); // a CPU-made picture (software renderer, 24-bit movies)
 void platform_hold_frame();           // a frame that is not shown: the window keeps its picture
+void platform_reshow(bool shot);      // the last picture again with the chips as they are now (a wait: no frame, no
+                                      // pacing, not counted); shot: saved as a screenshot (test harness)
+void platform_loading_sound(const s16* stereo, int frames); // fast loading: never through audible sound
+bool platform_loading_frame();        // the frame that begins now is part of a load (the same on every machine online)
+void platform_loading_reset();        // an online session begins: no load is under way
+bool platform_loading_hold();         // fast loading: this frame is not shown (the loading screen is, 30 times a second)
+u64 gpu_flips();                      // frames the game has shown so far (its display start moved)
 void fps_game_frame();                // the game flipped to a new frame (FPS counter)
 extern Renderer* g_renderer;
 extern std::string g_base_dir;
@@ -311,9 +325,11 @@ struct LobbyInfo {
     LobbyStage stage = LOBBY_OFF;
     bool host = false, quick = false; // this machine hosts; Quick Match
     std::string code, address, error; // room code; the host's address; why it failed
+    std::string note;                   // HOST GAME without the matchmaking server: why there is no room code
     int count = 0, me = 0, percent = 0; // players in; this machine's slot (-1 not yet); the host's cards received
-    int ping[4] = {-1, -1, -1, -1};     // ms, -1 unknown
-    int slot[4] = {};                   // LobbySlot
+    int slots = 4;                      // how many players the room takes
+    int ping[6] = {-1, -1, -1, -1, -1, -1}; // ms, -1 unknown
+    int slot[6] = {};                   // LobbySlot
     bool can_start = false;             // the host may press START
 };
 LobbyInfo netplay_lobby();     // a copy, any time
@@ -327,7 +343,9 @@ void discord_start();     // once, after the settings are read
 void discord_tick();      // every vblank, on the game thread
 void netplay_sync();      // at every frame boundary, after local input was read into g_pads[0]
 void netplay_shutdown();  // tell the peer, restore local settings
-int netplay_local_slot(); // player index of this machine (0 when offline)
+int netplay_local_slot(); // player index of this machine (0 when offline; a match whose session ended keeps it)
+u32 netplay_frame();      // the session's lockstep frame, the same on every machine at the same point of the game (0 offline)
+bool netplay_ghosts();    // a match whose session ended goes on, or is being loaded, with the other players' pads idle
 bool netplay_player_gone(int slot); // that player left the online session or lost the connection: its pad stays neutral
 // online: one full-screen view per machine (online_view.cpp)
 extern bool g_view_filter;       // this match runs with all views full screen: the other players' are left out
@@ -340,6 +358,7 @@ bool view_packet(u32 addr, u32* words, u32 n); // true = another player's view, 
 void view_list_end();
 void platform_set_title(const char* text);
 bool platform_pump_messages(); // window messages only; false once the user closed the window
+void platform_watchdog_alive(); // the game thread waits on purpose (netplay's lockstep wait): the hang watchdog keeps quiet
 void netplay_dialog();     // F9
 // Quick Match, host, or join (address = a room code, or name or IP, optionally :port): opens the waiting room
 // (netplay.cpp); nullptr = opened, else why not (also in netplay_lobby().error)

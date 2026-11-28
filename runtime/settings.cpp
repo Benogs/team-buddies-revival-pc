@@ -76,6 +76,7 @@ void settings_load(const std::string& path) {
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("skip_intro", s.skip_intro);
+    B("fast_loading", s.fast_loading);
     B("check_updates", s.check_updates);
     B("discord_presence", s.discord);
     if (kv.count("button_icons")) {
@@ -149,6 +150,8 @@ bool settings_save(const std::string& path) {
         f << "vibration = " << b(s.vibration) << "\n";
         f << "; skip the logos and intro movies at start\n";
         f << "skip_intro = " << b(s.skip_intro) << "\n";
+        f << "; loading screens go by as fast as the PC can run the game (it still reads the whole disc file)\n";
+        f << "fast_loading = " << b(s.fast_loading) << "\n";
         f << "; the launcher looks for a newer release on GitHub when it opens\n";
         f << "check_updates = " << b(s.check_updates) << "\n";
         f << "; Discord Rich Presence: what you're playing shows on your Discord profile (needs the Discord app)\n";

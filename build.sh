@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds the Team Buddies native port on Linux (GCC or Clang, SDL3 3.4).
 #   ./build.sh            recompile the game from the disc image and build everything
+#   ./build.sh misses     the same, and also turn the code logged in $OUT/misses.txt into native code (development
+#                         only: such a build may differ from the other platforms' and then cannot play online with them)
 #   ./build.sh runtime    rebuild only the runtime (reuses the recompiled game code), and the launcher
 #   ./build.sh launcher   build only the launcher
 # The disc image is looked up next to this folder ("../Team Buddies.cue") unless DISC is set. SDL3 comes from
@@ -40,14 +42,17 @@ compile() {
 }
 
 MODE=${1:-all}
-if [ "$MODE" = all ]; then
+if [ "$MODE" = all ] || [ "$MODE" = misses ]; then
     echo "=== building recompiler"
     $CXX $CFLAGS -w "$ROOT/recomp/recomp.cpp" -o "$OUT/recomp"
     echo "=== recompiling game code from \"$DISC\""
     rm -f "$ROOT/generated/"*.cpp
     set --
     [ -f "$ROOT/extra_seeds.txt" ] && set -- "$@" "$ROOT/extra_seeds.txt"
-    [ -f "$OUT/misses.txt" ] && set -- "$@" "$OUT/misses.txt"
+    if [ -f "$OUT/misses.txt" ]; then
+        if [ "$MODE" = misses ]; then set -- "$@" "$OUT/misses.txt"
+        else echo "note: $OUT/misses.txt left out, \"./build.sh misses\" adds it"; fi
+    fi
     "$OUT/recomp" "$DISC" "$ROOT/generated" "$@"
     echo "=== compiling recompiled code (this takes a while)"
     rm -f "$OUT/gen/"*.o

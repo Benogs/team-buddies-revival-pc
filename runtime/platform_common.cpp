@@ -3,6 +3,7 @@
 #include "platform_common.h"
 #include "files.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <unordered_set>
@@ -23,7 +24,23 @@ void plog(const char* fmt, ...) {
     va_end(ap);
     static size_t written = 0;
     const size_t limit = 32u << 20; // keep the log file bounded
-    if (!s_log) s_log = fopen(getenv("TB_LOG") ? getenv("TB_LOG") : (g_base_dir + "teambuddies.log").c_str(), "w"); // TB_LOG: test harness
+    if (!s_log) { // a fresh log, always written at its end: the SDL hang watchdog's stack dump adds to it through its own fd
+        const std::string path = getenv("TB_LOG") ? getenv("TB_LOG") : g_base_dir + "teambuddies.log"; // TB_LOG: test harness
+        if (FILE* f = fopen(path.c_str(), "w")) fclose(f);
+        s_log = fopen(path.c_str(), "a");
+    }
+    // TB_LOG_TIME (test harness): netplay and watchdog lines start with the clock time (UTC), so the logs of
+    // several instances on one PC can be put in order
+    static const bool timed = getenv("TB_LOG_TIME") != nullptr;
+    if (timed && (!strncmp(buf, "netplay:", 8) || !strncmp(buf, "watchdog:", 9))) {
+        const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count() % 86400000;
+        char t[4096 + 16];
+        snprintf(t, sizeof t, "%02d:%02d:%02d.%03d %s", (int)(ms / 3600000), (int)(ms / 60000 % 60), (int)(ms / 1000 % 60),
+                 (int)(ms % 1000), buf);
+        memcpy(buf, t, sizeof buf);
+        buf[sizeof buf - 1] = 0;
+    }
     if (s_log && written < limit) {
         written += strlen(buf);
         fputs(written < limit ? buf : "log size limit reached, further output dropped\n", s_log);
@@ -226,6 +243,71 @@ static bool s_fast;
 
 bool platform_fast() { return s_fast; }
 
+// ---------------------------------------------------------------- fast loading
+// While the game reads the disc it runs unpaced, so a loading screen goes by in a second or two. Both of its loaders
+// (the file loader at 8001A39C and the level loader's CD wait at 8003C330) wait on bit 0 of 0x80010218: a file read
+// is under way. A level load is many reads with up to ~20 frames of unpacking between them, so the boost lasts until
+// the flag has been clear for LOAD_HOLD frames, or until the game shows a new frame with the flag clear (it does not
+// during a load, and does at once when the match or menu starts, so the first frame after a load is at normal pace).
+// Pacing, picture and sound only: the game itself runs exactly as at normal speed. Nothing audible is lost: a frame
+// with sound in it (music still playing over a short read, the first sound of a match) ends the boost until it is silent.
+// Online too: there the frames of a load (platform_loading_frame) are part of the protocol, see netplay_sync. They
+// follow from the game's own state alone, so they are the same frames on every machine; this machine's setting and
+// its sound only decide how fast it goes through them.
+static const int LOAD_HOLD = 24;
+static int s_load_quiet = LOAD_HOLD;
+static u64 s_load_flips;
+static bool s_loading;
+static bool s_load_sound; // the game made an audible sound since the last frame
+static const int LOAD_SILENT = 32; // a peak (of 32768) that counts as silence: about -60 dB, the end of a reverb tail
+static long long s_load_shown; // when the last frame of a fast load was shown
+
+static void loading_tick() {
+    const u64 flips = gpu_flips();
+    if (g_ram[0x10218] & 1) s_load_quiet = 0;
+    else if (s_load_quiet < LOAD_HOLD) s_load_quiet = flips != s_load_flips ? LOAD_HOLD : s_load_quiet + 1;
+    s_load_flips = flips;
+    const bool was = s_loading;
+    s_loading = g_settings.fast_loading && s_load_quiet < LOAD_HOLD && !s_load_sound;
+    s_load_sound = false;
+    extern u64 g_dbg_frames;
+    if (s_loading != was && g_settings.log_level >= 2)
+        plog("fast loading %s at vblank %llu (%lld ms)\n", s_loading ? "on" : "off", (unsigned long long)g_dbg_frames,
+             s_freq ? plat_ticks() * 1000 / s_freq : 0LL);
+}
+
+// Is the frame that begins now part of a load? The rule above without the setting and the sound: online every
+// machine must say the same of every frame. Changing it (or LOAD_HOLD) changes the online protocol (netplay.cpp PROTO).
+bool platform_loading_frame() { return s_load_quiet < LOAD_HOLD; }
+
+// an online session begins (the machine was just reset, on every player's side): no load is under way
+void platform_loading_reset() {
+    s_load_quiet = LOAD_HOLD;
+    s_load_flips = gpu_flips();
+}
+
+// the sound of this frame, as the game made it (spu.cpp)
+void platform_loading_sound(const s16* stereo, int frames) {
+    for (int i = 0; i < frames * 2 && !s_load_sound; i++) s_load_sound = stereo[i] > LOAD_SILENT || stereo[i] < -LOAD_SILENT;
+}
+
+// may a block of sound go to the device that has `queued` of at most `most` waiting? Not in fast-forward. A fast load
+// keeps the queue half full of its silence, so the first sound after it does not meet an empty one (a crackle).
+bool platform_audio_take(int queued, int most) {
+    if (!s_fast) return queued < most;
+    return s_loading && queued < (s_load_sound ? most : most / 2);
+}
+
+bool platform_loading_hold() {
+    if (!s_loading || !s_freq) return false;
+    // the loading screen is shown 30 times a second: a present never waits for the monitor (vsync), the rest of
+    // the time goes to the game
+    const long long now = plat_ticks();
+    if (now - s_load_shown < s_freq / 30) return true;
+    s_load_shown = now;
+    return false;
+}
+
 // netplay, a machine ahead of the others: the frames to come are due this much later
 void platform_pace_shift(int us) { if (s_freq) s_next += s_freq * us / 1000000; }
 
@@ -340,7 +422,7 @@ void platform_quit_if_requested() {
 }
 
 void poll_input() {
-    for (int p = 0; p < 4; p++) { g_pads[p].buttons = 0; g_pads[p].connected = false; g_pads[p].lx = g_pads[p].ly = g_pads[p].rx = g_pads[p].ry = 0x80; }
+    for (int p = 0; p < 8; p++) { g_pads[p].buttons = 0; g_pads[p].connected = false; g_pads[p].lx = g_pads[p].ly = g_pads[p].rx = g_pads[p].ry = 0x80; }
     g_pads[0].connected = true; // keyboard is always player 1
     const bool focus = plat_focused();
     if (focus && !online_menu_typing()) { // typing a host address: the letters are not buttons
@@ -374,8 +456,9 @@ void poll_input() {
     static long long turbo_until = getenv("TB_TURBO") ? std::max(1LL, atoll(getenv("TB_TURBO"))) : 0;
     extern u64 g_dbg_frames;
     const bool turbo = turbo_until == 1 || (long long)g_dbg_frames < turbo_until;
-    // online: everyone runs at real speed, but for a session's unseen first frames
-    s_fast = netplay_warping() || (!netplay_active() && (turbo || (focus && plat_key(PK_TAB))));
+    // online: everyone runs at real speed, but for a session's unseen first frames and its loads
+    loading_tick();
+    s_fast = netplay_warping() || s_loading || (!netplay_active() && (turbo || (focus && plat_key(PK_TAB))));
 
     // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2..4 (pads 2-4)
     static std::vector<std::pair<int, u16>> script[4];

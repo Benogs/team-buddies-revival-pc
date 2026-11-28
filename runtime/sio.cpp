@@ -1,5 +1,6 @@
 // sio.cpp - serial port 0: DualShock controllers (digital/analog, config mode, rumble), and with the
-// `multitap` setting a multitap in port 1 holding the pads of players 1-4 (port 2 is then empty).
+// `multitap` setting a multitap in port 1 holding the pads of players 1-4 (port 2 is then empty; with g_six, an
+// online session of 5 or 6, port 2 holds a second multitap with the pads of players 5-8).
 // Memory cards are handled by the HLE kernel, so card addresses get no answer here.
 //
 // Multitap (psx-spx "Multitap Controller Access", modelled like DuckStation's multitap, which libpad games
@@ -32,12 +33,12 @@ static u8 s_param[32];            // bytes received after 0x5A
 static int s_len;                 // number of data bytes
 static int s_tap_slot;            // multitap slot of the current packet (0 without one)
 
-static bool s_tap_req;            // the previous access through the multitap had REQ (third byte 01h)
+static bool s_tap_req[2];         // per port: the previous access through the multitap had REQ (third byte 01h)
 static bool s_tap_access;         // the current packet goes through the multitap
 static bool s_tap_all;            // ... and is a long one (all four slots)
 static u8 s_blk_cmd, s_blk_data[6], s_blk_param[6]; // long access: the packet of the slot being passed through
 static int s_blk_len;
-static struct TapBuf { u8 b[32]; TapBuf() { memset(b, 0xFF, sizeof b); } } s_tap_buf; // replies for the next long access
+static struct TapBuf { u8 b[32]; TapBuf() { memset(b, 0xFF, sizeof b); } } s_tap_buf[2]; // per port: replies for the next long access
 
 // power-on state (the soft reset that starts an online session; a fresh boot already has it)
 void sio_reset() {
@@ -53,18 +54,18 @@ void sio_reset() {
     memset(s_param, 0, sizeof s_param);
     s_len = 0;
     s_tap_slot = 0;
-    s_tap_req = s_tap_access = s_tap_all = false;
+    s_tap_req[0] = s_tap_req[1] = s_tap_access = s_tap_all = false;
     s_blk_cmd = 0;
     memset(s_blk_data, 0, sizeof s_blk_data);
     memset(s_blk_param, 0, sizeof s_blk_param);
     s_blk_len = 0;
-    s_tap_buf = TapBuf{};
+    for (TapBuf& t : s_tap_buf) t = TapBuf{};
 }
 
 static int port() { return (s_ctrl >> 13) & 1; }
 static bool selected() { return (s_ctrl & 2) != 0; }
-static bool tap() { return g_settings.multitap && port() == 0; }
-static int player() { return tap() ? s_tap_slot : port(); }
+static bool tap() { return g_settings.multitap && (port() == 0 || g_six); }
+static int player() { return tap() ? port() * 4 + s_tap_slot : port(); }
 
 static void buttons(int pl, u8* out) {
     const bool over = g_pad_override.frames > 0; // the online screens steer the menus
@@ -135,11 +136,12 @@ static void pad_end(DualShock& d, int pl, u8 cmd, const u8* param) {
 // long multitap access, data byte i (0-31): slot i / 8 gets byte i % 8 of its own packet; returns the byte
 // buffered from the previous long access and keeps this pad's reply for the next one
 static u8 tap_all_byte(int i, u8 tx) {
-    const u8 out = s_tap_buf.b[i];
-    s_tap_buf.b[i] = 0xFF;
-    const int k = i / 8, j = i % 8;
+    u8* const buf = s_tap_buf[port()].b;
+    const u8 out = buf[i];
+    buf[i] = 0xFF;
+    const int k = port() * 4 + i / 8, j = i % 8;   // k: the player
     if (!g_pads[k].connected) return out;
-    DualShock& d = s_ds[0][k];
+    DualShock& d = s_ds[port()][i / 8];
     u8 rx = 0xFF;
     if (j == 0) { // the command: the pad answers its id meanwhile
         s_blk_cmd = tx;
@@ -153,7 +155,7 @@ static u8 tap_all_byte(int i, u8 tx) {
         rx = j - 2 < s_blk_len ? s_blk_data[j - 2] : 0xFF; // a digital pad's 2 bytes, then FFh
         if (j == 7) pad_end(d, k, s_blk_cmd, s_blk_param);
     }
-    s_tap_buf.b[i] = rx;
+    buf[i] = rx;
     return out;
 }
 
@@ -198,16 +200,16 @@ static void transfer(u8 tx) {
         // address byte: 01h = controller (02h-04h: multitap slot B-D), 81h = memory card (not answered here)
         const bool addr = tx == 0x01 || (tap() && tx >= 0x02 && tx <= 0x04);
         s_tap_slot = tap() && addr ? tx - 1 : 0;
-        // with the multitap, player 2's pad is in slot B, not in port 2
-        const bool present = !(g_settings.multitap && port() == 1) && g_pads[player()].connected;
+        // with the multitap, player 2's pad is in slot B, not in port 2 (which is empty, or the second multitap)
+        const bool present = (tap() || !g_settings.multitap) && g_pads[player()].connected;
         s_tap_access = tap() && addr && present;
-        s_tap_all = s_tap_access && s_tap_req;
-        if (s_tap_access) s_tap_req = false; // until this access's third byte says otherwise
+        s_tap_all = s_tap_access && s_tap_req[port()];
+        if (s_tap_access) s_tap_req[port()] = false; // until this access's third byte says otherwise
         if (g_settings.log_level >= 2 && tx == 0x01) {
             static bool seen[2][2];
             if (!seen[port()][present]) { seen[port()][present] = true; plog("sio: port %d polled, controller %s\n", port() + 1, present ? "present" : "absent"); }
-            static bool once;
-            if (s_tap_all && !once) { once = true; plog("sio: multitap read (players 1-4)\n"); }
+            static bool once[2];
+            if (s_tap_all && !once[port()]) { once[port()] = true; plog("sio: multitap read (players %d-%d)\n", port() * 4 + 1, port() * 4 + 4); }
         }
         s_active = addr && present;
         ack = s_active;
@@ -218,7 +220,7 @@ static void transfer(u8 tx) {
             ack = true;
         } else if (s_pos == 2) {
             rx = 0x5A;
-            if (s_tap_access) s_tap_req = (tx & 1) != 0;
+            if (s_tap_access) s_tap_req[port()] = (tx & 1) != 0;
             ack = !(s_tap_all && s_cmd != 0x42); // a long access needs command 42h, else it ends here
             if (!ack) s_active = false;
         } else {

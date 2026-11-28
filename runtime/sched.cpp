@@ -137,10 +137,11 @@ static void ev_vblank(int id) {
         for (u32 i = 0; i < 0x200000; i += 8) { u64 w; memcpy(&w, g_ram + i, 8); h = (h ^ w) * 1099511628211ull; }
         plog("vb %llu cycles=%llu ram=%016llX\n", (unsigned long long)g_dbg_frames, (unsigned long long)g_cycles, (unsigned long long)h);
     }
-    static const char* poke = getenv("TB_POKE8"); // test harness: "hexaddr=value", a RAM byte forced every vblank
-    if (poke) {
+    static const char* poke = getenv("TB_POKE8"); // test harness: "hexaddr=value[@from[-to]];..", RAM bytes forced every vblank (of that range)
+    for (const char* p = poke; p && *p; p = strchr(p, ';'), p += p ? 1 : 0) {
         unsigned a = 0, v = 0;
-        if (sscanf(poke, "%x=%u", &a, &v) == 2) g_ram[a & 0x1FFFFF] = (u8)v;
+        unsigned long long from = 0, to = ~0ull;
+        if (sscanf(p, "%x=%u@%llu-%llu", &a, &v, &from, &to) >= 2 && g_dbg_frames >= from && g_dbg_frames <= to) g_ram[a & 0x1FFFFF] = (u8)v;
     }
     if (gpu_tracing()) { // the code the vblank interrupts: usually the game's VSync wait
         static int stacks = 0;

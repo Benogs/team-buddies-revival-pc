@@ -2,15 +2,17 @@
 
 ## Starting
 
-Run `TeamBuddiesLauncher.exe` to change settings, choose the disc image and play; it hides while the game
-runs. `TeamBuddies.exe` also runs on its own: it finds the `.cue` next to it (or in parent folders) or asks for
-it, then remembers the path in `teambuddies.ini`. Only the USA disc (SLUS-00869) is supported.
+Run `TeamBuddiesLauncher.exe` (Linux and macOS: `./TeamBuddiesLauncher`) to change settings, choose the disc image
+and play; it hides while the game runs. `TeamBuddies.exe` (`./TeamBuddies`) also runs on its own: it finds
+the `.cue` next to it (or in parent folders) or asks for it, then remembers the path in `teambuddies.ini`. Only the USA disc (SLUS-00869) is supported.
 
-On Linux (experimental) there is no launcher: run `./TeamBuddies` (optionally with the `.cue` as argument); settings are in
-`teambuddies.ini` and on the hotkeys. Without Vulkan drivers the game falls back to the software renderer.
+The Linux and macOS versions are experimental. On Linux without Vulkan drivers the game falls back to the software
+renderer. On macOS run `xattr -dr com.apple.quarantine .` once in Terminal in the game's folder after unpacking
+(the build isn't notarized).
 
 Everything the game writes stays in its folder: `teambuddies.ini`, `teambuddies.log`, `savedata\`,
-`screenshots\`. To update, unzip the new version over the old one; settings and saves are kept.
+`screenshots\`. The launcher offers new versions; you can also unpack one over the old one by hand.
+Settings and saves are kept.
 
 ## Saves
 
@@ -21,11 +23,11 @@ images are split into files on the first start and kept as `cardN.mcd.migrated`.
 
 ## Settings (`teambuddies.ini`)
 
-The launcher's Settings page (Windows) writes these; the file can also be edited by hand.
+The launcher's Settings page writes these; the file can also be edited by hand.
 
 | Key | Values |
 |---|---|
-| `renderer` | `hardware` (upscaled: Direct3D 11 on Windows, Vulkan on Linux) or `software` (original 1x) |
+| `renderer` | `hardware` (upscaled: Direct3D 11 on Windows, Vulkan on Linux and macOS) or `software` (original 1x) |
 | `resolution_scale` | 1–8 (internal resolution multiplier; above the window's size it is averaged down, like supersampling), or `screen`: the smallest that fills the picture on your screen (in a window, the window's, as it resizes) |
 | `anti_aliasing` | `off`, `fxaa`, `msaa2x`/`4x`/`8x` (polygon edges), `ssaa2x`/`4x`/`8x` (edges and textures) (hardware renderer, F1) |
 | `display` | `window`, `borderless`, `fullscreen` (exclusive) |
@@ -45,11 +47,12 @@ The launcher's Settings page (Windows) writes these; the file can also be edited
 | `volume` | 0–200 (percent): 100 is the original loudness; above it is louder, with the loudest peaks rounded off instead of crackling |
 | `vibration` | controller rumble |
 | `skip_intro` | tap Start through the logos, intro movies and title at boot |
-| `check_updates` | `true` / `false`: the Windows launcher asks GitHub for a newer release when it opens; "Update now" installs a signed one and keeps settings and saves |
+| `fast_loading` | `true` / `false`: loading screens run as fast as the PC allows, online too (default `true`) |
+| `check_updates` | `true` / `false`: the launcher asks GitHub for a newer release when it opens; "Update now" installs a signed one and keeps settings and saves |
 | `discord_presence` | `true` / `false`: Discord shows that you're playing and where (menus, story map, battle, a movie); needs the Discord app running on the same PC |
 | `button_icons` | `auto` (prompts follow the device used last), `playstation`, `xbox`, `keyboard` |
 | `online_address`, `online_port` | last host joined and UDP port (ONLINE menu, F9 dialog) |
-| `match_server` | matchmaking server (`host[:port]`, default port 7846) for Quick Match and room codes; default: the project's public server; empty = direct play only |
+| `match_server` | matchmaking server (`host[:port]`, default port 7847) for Quick Match and room codes; default: the project's public server; empty = direct play only |
 | `log_level` | 0 = errors only, 1 = warnings (default), 2 = live status log + console window |
 
 ## Controls
@@ -63,7 +66,7 @@ Hotkeys: F1 anti-aliasing, F2/F3 internal resolution, F4 widescreen hack, F5 smo
 F7 texture filtering, F8 true color, F9 online play, F10 frame rate (original / the configured rate),
 Shift+F10 FPS counter, F11 or Alt+Enter fullscreen, F12 screenshot (`screenshots\`), hold Tab to fast-forward.
 
-## Online play (2-4 players, work in progress)
+## Online play (2-6 players, work in progress)
 
 Online play is experimental and still being worked on: expect connection problems or desyncs, and report them
 with every player's `teambuddies.log`.
@@ -72,25 +75,29 @@ On the main menu pick *ONLINE* (right of *MULTI*), then *HOST GAME*, *JOIN GAME*
 host's address is typed on the keyboard (Enter connects, Esc goes back) or with a controller (up/down change the
 last character, right adds one, left deletes). F9 opens the same choice as a window (there the address is asked
 by a desktop dialog: `zenity` or `kdialog` on Linux). Or start it with `TeamBuddies.exe --host [port]` /
-`--join <address>[:port]` (`--delay N` overrides the input delay).
+`--join <address>[:port]` (`--delay N` overrides the input delay, up to 15 frames).
 Everyone then waits in the waiting room on the main menu, without leaving the game: it shows the room code or
-address, the four player slots with each player's ping and whether they are ready, and the progress while the
-host's memory cards are sent. The host is player 1; the others become players 2-4 in the order they join. When
+address, the player slots with each player's ping and whether they are ready, and the progress while the
+host's memory cards are sent. The host is player 1; the others become players 2-6 in the order they join. When
 everyone is ready the host presses the start button shown on screen. The waiting room says *STARTING* for a
 moment while every PC gets the game ready, then the session begins. The leave button shown on screen leaves the
 waiting room. During a session, *ONLINE* offers
 *LEAVE SESSION*.
 With a matchmaking server (`match_server`, by default the project's public one; you can run your own
-`server/tbmatch`), *QUICK MATCH* puts up to 4 players in one game and picks the host. *HOST GAME* then gets a
-5-letter room code (shown in the waiting room); the others type it in *JOIN GAME* instead of an address. No port
+`server/tbmatch`), *QUICK MATCH* puts up to 6 players in one game and picks the host. *HOST GAME* then gets a
+5-letter room code (shown in the waiting room) for up to 6 players; the others type it in *JOIN GAME* instead of an address. No port
 forwarding is needed: players find each other through the server, and those who still can't reach the host are
 passed along by the server. If the server can't be reached, *HOST GAME* hosts without a code. Command line:
 `--quick [port]`, `--room [port]`, `--code <CODE>`, `--server <host[:port]>` (overrides `match_server`).
 Everyone needs the same disc image and the same version. Once in the session the game opens *Battle Select* by
 itself: player 1 picks the battle type, map, limit and toys while the others watch, then presses *NEXT*. On
-*Team Select* everyone picks a colour (left/right) and presses the *READY* button shown on screen; every team
-gets five stars. When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select. With 3 or 4
-players the session turns the multitap on for everyone.
+*Team Select* everyone picks a colour (left/right) and presses the *READY* button shown on screen; there are no
+strength stars to set, every team plays at full strength (with 5 or 6 players the screen shows all six side by side).
+When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select. With 3 or more
+players the session turns the multitap on for everyone. With 5 or 6 players every battle type but Capture can be played,
+the last two teams have their own colours, and every map gets two more bases, each with its house and flag. Every team
+can have up to four buddies, as with four players. Six Death Match maps (Quarrelsome Quarry to Temple Tantrum) also
+get a new version with reshaped ground, moved bases and new crate drop zones.
 Default port: UDP 7845; each router is asked to forward it via UPnP. The host's port must be reachable (otherwise
 forward it manually and allow the game through the firewall); players who cannot reach each other directly are
 passed along by the host.
@@ -98,7 +105,8 @@ All PCs run the whole game in lockstep and exchange only pad input, so play feel
 with a small input delay chosen from the slowest connection; a RAM fingerprint every 2 s detects desyncs. Each
 PC shows only its own player, full screen, without the radar map (nobody can see where the others are). If a player leaves or loses the
 connection, a short message at the top of the screen says so ("Player 3 left", "Player 3 disconnected") and the
-others play on; that player's buddies stand still. If the host leaves, or only one player is left, the session
+others play on; that player's buddies stand still. If only the link between two players breaks, one of the two leaves.
+If the host leaves, or only one player is left, the session
 ends for everyone and the game continues offline. All players need the same version of the game.
 
 ## Problems

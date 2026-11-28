@@ -112,6 +112,12 @@ static void handle_event(const SDL_Event& e) {
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: platform_request_quit(); break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: s_focus = true; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: s_focus = false; break;
+    // full screen entered or left some other way (the title bar's button on macOS, a window manager's key)
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: // also when the system switched it (macOS: the green button, the menu)
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        s_fullscreen = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+        g_settings.display = s_fullscreen ? s_full_mode : DISPLAY_WINDOW; // saved at exit, like the game's own switch
+        break;
     case SDL_EVENT_KEYMAP_CHANGED: map_keys(); break;
     case SDL_EVENT_TEXT_INPUT: // the host address (online_menu.cpp); the letters themselves
         for (const char* p = e.text.text; p && *p; p++) if ((u8)*p < 128) online_menu_char((u8)*p, false);
@@ -161,6 +167,8 @@ void platform_present_image(const u32* rgba, int w, int h, int stride, bool enab
     platform_pump();
 }
 
+void platform_reshow(bool shot) { sdl_reshow(shot); }
+
 void platform_hold_frame() {
     sdl_submit(false); // the frame's drawing goes to the GPU as a present would send it
     platform_frame_pace();
@@ -203,7 +211,7 @@ void platform_audio_push(const s16* stereo, int frames) {
         s_abuf[s_afill * 2 + 1] = stereo[i * 2 + 1];
         if (++s_afill == AUDIO_FRAMES) {
             s_afill = 0;
-            if (platform_audio_queued() < AUDIO_MAX_QUEUED && !platform_fast()) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
+            if (platform_audio_take(platform_audio_queued(), AUDIO_MAX_QUEUED)) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
         }
     }
 }
@@ -232,12 +240,9 @@ int platform_private_mb() {
 }
 
 #if defined(__linux__) || defined(__APPLE__)
-static int log_fd() {
-    std::string p = getenv("TB_LOG") ? getenv("TB_LOG") : g_base_dir + "teambuddies.log";
-    static int fd = -1;
-    if (fd < 0) fd = open(p.c_str(), O_WRONLY | O_APPEND);
-    return fd;
-}
+// opened before the handlers are installed: a signal handler must not allocate or build a path
+static int s_log_fd = -1;
+static int log_fd() { return s_log_fd >= 0 ? s_log_fd : 2; }
 // the native frames name the recompiled functions (linked with -rdynamic)
 static void write_stack(int fd) {
     void* f[48];
@@ -275,16 +280,23 @@ void watch_hit(u32 a, u32 v, int size) {
     platform_log_stack_here();
 }
 
+static std::atomic<u32> s_alive; // platform_watchdog_alive
+void platform_watchdog_alive() { s_alive.fetch_add(1, std::memory_order_relaxed); }
+
 static void watchdog() {
     u64 last = 0, last_frames = 0;
+    u32 last_alive = 0;
     int stuck = 0;
     bool dumped = false;
     for (;;) {
         SDL_Delay(1000);
-        // progress = frames advance and interrupts keep being taken
-        bool moving = g_dbg_frames != last_frames && g_dbg_exceptions != last;
+        // progress = frames advance and interrupts keep being taken, or a wait on purpose goes round (netplay waiting
+        // for a player logs that itself; a wait that hangs stops going round, and then this still fires)
+        const u32 alive = s_alive.load(std::memory_order_relaxed);
+        bool moving = (g_dbg_frames != last_frames && g_dbg_exceptions != last) || alive != last_alive;
         last_frames = g_dbg_frames;
         last = g_dbg_exceptions;
+        last_alive = alive;
         if (moving) { stuck = 0; dumped = false; continue; }
         if (++stuck < 3 || dumped) continue;
         dumped = true;
@@ -305,7 +317,10 @@ void platform_start_watchdog() {
     }
 #if defined(__linux__) || defined(__APPLE__)
     s_main_thread = pthread_self();
-    signal(SIGPIPE, SIG_IGN); // sends use MSG_NOSIGNAL on Linux; macOS has no such flag
+    {
+        const std::string p = getenv("TB_LOG") ? getenv("TB_LOG") : g_base_dir + "teambuddies.log";
+        s_log_fd = open(p.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+    }
     signal(SIGUSR1, on_stack_request);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) signal(sig, on_crash);
 #endif

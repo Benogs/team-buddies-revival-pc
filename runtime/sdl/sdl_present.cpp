@@ -316,8 +316,13 @@ static void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int tw, int 
     SDL_EndGPURenderPass(rp);
 }
 
+// the last picture shown, for sdl_reshow (the texture keeps it while no frame runs)
+static struct { SDL_GPUTexture* tex; int w, h; float u0, v0, u1, v1; int native_h; bool enabled, set; } s_last;
+static bool s_reshow, s_reshow_shot;
+
 bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, float u1, float v1, int native_h, bool enabled) {
     if (!s_gpu) return false;
+    if (!s_reshow) s_last = {tex, tex_w, tex_h, u0, v0, u1, v1, native_h, enabled, true};
     int ww, wh;
     platform_get_window_size(ww, wh);
     g_present_wait = 0;
@@ -330,7 +335,7 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
     const FpsOverlay* ov[2] = {fps_overlay(wh), notice_overlay(ww, wh)};
     for (int i = 0; i < 2; i++)
         if (!overlay_upload(cmd, ov[i], s_ov[i])) ov[i] = nullptr;
-    const bool shot = shot_due() && shot_target(ww, wh);
+    const bool shot = (s_reshow ? s_reshow_shot : shot_due()) && shot_target(ww, wh);
     if (shot) {
         draw(cmd, s_shot, ww, wh, s_pipe_shot, tex, u0, v0, u1, v1, native_h, enabled, s_pipe_ov_shot, ov);
         SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
@@ -347,9 +352,19 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
         SDL_EndGPUCopyPass(cp);
     }
     bool shown = !s_claimed; // hidden runs show nothing, but the frame counts as presented
-    if (s_claimed) {
+    // minimised or fully covered: the acquire could wait for a frame nobody takes, and online the others with it
+    const bool unseen = s_claimed && (SDL_GetWindowFlags(sdl_window()) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED));
+    if (s_claimed && !unseen) {
         SDL_GPUTexture* swap = nullptr;
         Uint32 sw = 0, sh = 0;
+#ifdef __APPLE__
+        // MoltenVK waits for a free drawable in the submit that draws to the swapchain. With the whole frame in that
+        // submit the GPU idles meanwhile and macOS keeps its clock low, so the frame's drawing goes out first.
+        if (!shot) {
+            sdl_submit(false);
+            cmd = sdl_cmd();
+        }
+#endif
         const long long t0 = plat_ticks();
         // waits while the frame before is still queued (vsync), as DXGI's Present does
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, sdl_window(), &swap, &sw, &sh))
@@ -372,7 +387,7 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
              ms(g_present_wait), ms(now - t_sub));
         prev = now;
     }
-    if (shown) fps_frame_presented();
+    if (shown && !s_reshow) fps_frame_presented();
     if (shot) {
         if (const u8* p = (const u8*)SDL_MapGPUTransferBuffer(s_gpu, s_shot_dl, false)) {
             shot_save(p, ww, wh, ww * 4);
@@ -380,6 +395,17 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
         }
     }
     return shown;
+}
+
+void sdl_reshow(bool shot) {
+    if (!s_gpu || !s_last.set) return;
+    const long long wait = g_present_wait; // the pacing reads the real presents' only
+    s_reshow = true;
+    s_reshow_shot = shot;
+    sdl_show(s_last.tex, s_last.w, s_last.h, s_last.u0, s_last.v0, s_last.u1, s_last.v1, s_last.native_h,
+             s_last.enabled);
+    s_reshow = false;
+    g_present_wait = wait;
 }
 
 void sdl_present_texture(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, float u1, float v1, int native_h, bool enabled) {

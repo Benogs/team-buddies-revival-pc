@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <commdlg.h>
 #else
+#include <signal.h>
 #include <sys/resource.h>
 #include "platform_compat.h"
 #endif
@@ -123,6 +124,7 @@ static void machine_reset(const std::vector<u8>& exe) {
 
 int main(int argc, char** argv) {
 #ifndef _WIN32
+    signal(SIGPIPE, SIG_IGN); // before any thread sends (sends use MSG_NOSIGNAL on Linux; macOS has no such flag)
     raise_stack_limit();
 #endif
     g_base_dir = exe_dir();
@@ -137,7 +139,6 @@ int main(int argc, char** argv) {
     if (g_settings.disc.empty() || !file_exists(g_settings.disc)) g_settings.disc = find_cue(g_base_dir);
     if (g_settings.disc.empty() || !file_exists(g_settings.disc)) g_settings.disc = ask_cue();
     if (g_settings.disc.empty()) return 0;
-    settings_save(ini);
 
     mem_init();
     cpu_init();
@@ -157,6 +158,7 @@ int main(int argc, char** argv) {
     std::string cs(cnf.begin(), cnf.end());
     if (cs.find("SLUS_008.69") == std::string::npos)
         fatal("This disc is not Team Buddies (USA, SLUS-00869).\nPlease select the correct disc image.");
+    settings_save(ini); // the disc path is remembered only once it is known to be the game
     std::vector<u8> exe = cd_read_file("SLUS_008.69");
     if (exe.size() < 0x800) fatal("Cannot read SLUS_008.69 from the disc");
     // the recompiled code must match the executable on the disc

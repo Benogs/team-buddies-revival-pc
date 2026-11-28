@@ -297,7 +297,7 @@ static bool card_delete(const std::string& path) {
 }
 
 // ---------------------------------------------------------------- pads
-PadState g_pads[4];
+PadState g_pads[8];
 PadOverride g_pad_override;
 
 static void write_pad(u8* d, const PadState& p) {

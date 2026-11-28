@@ -14,8 +14,12 @@ bool update_newer(const std::wstring& a, const std::wstring& b);
 struct UpdateProgress {
     std::atomic<int> phase{0};
     std::atomic<long long> done{0}, total{0};
+    // UpdateGate: the install claims it before it replaces files, the window before it closes; whoever comes
+    // second gives way, so the launcher never exits in the middle of the swap
+    std::atomic<int> gate{0};
 };
 enum UpdatePhase { UPH_DOWNLOAD, UPH_CHECK, UPH_REPLACE };
+enum UpdateGate { UPG_IDLE, UPG_CLOSING, UPG_REPLACING };
 // downloads, checks and installs release `tag` over the files in dir (ending in a backslash): true when the new
 // files are in place (start the new launcher); false with the reason in err, and every file as it was
 bool update_install(const std::wstring& dir, const std::wstring& tag, UpdateProgress& progress, std::wstring& err);

@@ -7,7 +7,7 @@
 #include <cwctype>
 
 namespace upd {
-const wchar_t* const kRepo = L"LostInCodeBit/team-buddies-revival-pc";
+const wchar_t* const kRepo = L"LostTheCodeInside/team-buddies-revival-pc";
 
 std::vector<int> version_parts(const std::wstring& v) {
     std::vector<int> p;

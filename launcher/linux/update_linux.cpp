@@ -4,8 +4,8 @@
 // one, it holds only the files a release has (tools/package_linux.sh) and its CHANGELOG.md is the version the
 // tag names. HTTPS comes from the system's libcurl and the signature check from its libcrypto (OpenSSL 3 or
 // 1.1), both opened when needed: a system without them still runs the launcher, it just can't update. Files
-// are swapped by renaming inside the game folder (a running program can be renamed); a step that fails puts
-// every file back. The .old files and the update folder go at the next start.
+// are swapped inside the game folder: the old file is kept as <name>.old (a hard link, or a copy on FAT) and the new one is renamed
+// over it, so no file is ever missing; a step that fails puts every file back. The .old files and the update folder go at the next start.
 // macOS: the same, with TeamBuddies-<version>-macos-arm64.tar.gz (tools/package_mac.sh), the system's libcurl
 // (/usr/lib/libcurl.4.dylib) and, instead of libcrypto, CommonCrypto for SHA-256 and Security.framework for the
 // signature (both always there).
@@ -403,6 +403,9 @@ bool list_tree(const std::string& root, const std::string& rel, std::vector<std:
     while (struct dirent* e = ok ? readdir(d) : nullptr) {
         const std::string n = e->d_name;
         if (n == "." || n == "..") continue;
+#ifdef __APPLE__
+        if (n.compare(0, 2, "._") == 0) continue; // macOS keeps attributes in these on a disk without them (exFAT); never installed
+#endif
         struct stat st;
         if (lstat((root + rel + n).c_str(), &st) != 0) ok = false;
         else if (S_ISDIR(st.st_mode)) ok = rel.size() < 64 && list_tree(root, rel + n + "/", out);
@@ -452,35 +455,87 @@ void sync_file(const std::string& p) {
     if (fd >= 0) { fsync(fd); close(fd); }
 }
 
-// moves the staged files over the installed ones (the old ones to <name>.old); on any failure every file is put
-// back as it was
-bool swap_in(const std::string& dir, const std::string& staging, const std::vector<std::string>& files, std::wstring& err) {
-    struct Done { std::string target, staged; bool had; };
+// a second copy of a file, flushed to the disk; on failure nothing is left of it and errno says why
+bool copy_file(const std::string& from, const std::string& to) {
+    const int in = open(from.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (in < 0) return false;
+    struct stat st = {};
+    const int out = fstat(in, &st) == 0 ? open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+    bool ok = out >= 0;
+    std::vector<char> buf(1 << 16);
+    while (ok) {
+        const ssize_t n = read(in, buf.data(), buf.size());
+        if (n == 0) break;
+        if (n < 0) { ok = errno == EINTR; continue; }
+        for (ssize_t at = 0; ok && at < n;) {
+            const ssize_t w = write(out, buf.data() + at, (size_t)(n - at));
+            if (w > 0) at += w;
+            else ok = w < 0 && errno == EINTR;
+        }
+    }
+    if (ok) {
+        fchmod(out, st.st_mode & 07777); // FAT keeps no mode
+        ok = fsync(out) == 0;
+    }
+    int e = errno;
+    close(in);
+    if (out >= 0) {
+        if (close(out) != 0 && ok) { ok = false; e = errno; }
+        if (!ok) unlink(to.c_str());
+    }
+    errno = e;
+    return ok;
+}
+
+// the old file gets a second name and the new one is renamed over it, so no file is missing at any moment: without
+// libSDL3 neither the launcher nor the game starts, and nothing could put it back. On a file system without hard links
+// (FAT, exFAT) the old file is copied to that name instead. Anything but a plain file is only renamed
+bool keep_old(const std::string& target, const std::string& old) {
+    unlink(old.c_str());
+    if (linkat(AT_FDCWD, target.c_str(), AT_FDCWD, old.c_str(), 0) == 0) return true;
+    struct stat st;
+    if (lstat(target.c_str(), &st) == 0 && S_ISREG(st.st_mode)) return copy_file(target, old);
+    return rename(target.c_str(), old.c_str()) == 0;
+}
+void put_back(const std::string& target, const std::string& old) {
+    rename(old.c_str(), target.c_str()); // does nothing when both are still names of the same file
+    if (lexists(target)) unlink(old.c_str());
+}
+
+// moves the staged files over the installed ones (the old ones kept as <name>.old until the next start); on any
+// failure every file is put back as it was. The launcher goes last: if the swap is cut short (power loss), the old
+// launcher is still there and offers the update again, which replaces every file
+bool swap_in(const std::string& dir, const std::string& staging, std::vector<std::string> files, std::wstring& err) {
+    std::stable_partition(files.begin(), files.end(), [](const std::string& rel) { return rel != "TeamBuddiesLauncher"; });
+    struct Done { std::string target; bool had; };
     std::vector<Done> done;
     auto undo = [&] {
         for (auto it = done.rbegin(); it != done.rend(); ++it) {
-            rename(it->target.c_str(), it->staged.c_str());
-            if (it->had) rename((it->target + ".old").c_str(), it->target.c_str());
+            if (it->had) put_back(it->target, it->target + ".old");
+            else unlink(it->target.c_str());
         }
     };
     for (const std::string& rel : files) {
         const std::string target = dir + rel, staged = staging + rel, old = target + ".old";
         const size_t sub = rel.find('/');
         if (sub != std::string::npos) mkdir((dir + rel.substr(0, sub)).c_str(), 0755);
-        const bool had = lexists(target);
-        if (had && rename(target.c_str(), old.c_str()) != 0) {
-            undo();
-            err = L"couldn't replace " + from_utf8(rel) + L" (" + from_utf8(strerror(errno)) + L")";
-            return false;
-        }
-        if (rename(staged.c_str(), target.c_str()) != 0) {
+        // the launcher (the last one, nothing after it can fail) is renamed straight over the old one: that is atomic,
+        // so there is never a moment without a launcher to start
+        const bool had = lexists(target) && rel != "TeamBuddiesLauncher";
+        if (had && !keep_old(target, old)) {
             const int e = errno;
-            if (had) rename(old.c_str(), target.c_str());
             undo();
             err = L"couldn't replace " + from_utf8(rel) + L" (" + from_utf8(strerror(e)) + L")";
             return false;
         }
-        done.push_back({target, staged, had});
+        if (rename(staged.c_str(), target.c_str()) != 0) {
+            const int e = errno;
+            if (had) put_back(target, old);
+            undo();
+            err = L"couldn't replace " + from_utf8(rel) + L" (" + from_utf8(strerror(e)) + L")";
+            return false;
+        }
+        done.push_back({target, had});
     }
     const int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd >= 0) { fsync(dfd); close(dfd); }
@@ -577,8 +632,12 @@ bool update_install(const std::wstring& wdir, const std::wstring& wtag, UpdatePr
         sync_file(staging + rel);
     }
 
+    int gate = UPG_IDLE;
+    if (!progress.gate.compare_exchange_strong(gate, UPG_REPLACING)) { err = L"the launcher was closed"; return false; }
     progress.phase = UPH_REPLACE;
-    if (!swap_in(dir, staging, files, err)) return false;
+    const bool swapped = swap_in(dir, staging, files, err);
+    progress.gate = UPG_IDLE;
+    if (!swapped) return false;
     update_log(L"installed %ls (%d files)", from_utf8(ver).c_str(), (int)files.size());
     return true;
 }
@@ -597,8 +656,12 @@ bool update_cleanup(const std::wstring& wdir) {
         closedir(d);
         for (const std::string& n : old) {
             struct stat st;
-            const std::string p = dir + sub + n;
-            if (lstat(p.c_str(), &st) == 0 && (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) && unlink(p.c_str()) != 0) clean = false;
+            const std::string p = dir + sub + n, target = p.substr(0, p.size() - 4);
+            if (lstat(p.c_str(), &st) != 0 || !(S_ISREG(st.st_mode) || S_ISLNK(st.st_mode))) continue;
+            // an install cut off between its two renames: the .old file is the only copy, so it goes back
+            if (!lexists(target)) {
+                if (rename(p.c_str(), target.c_str()) != 0) clean = false;
+            } else if (unlink(p.c_str()) != 0) clean = false;
         }
     }
     if (!remove_tree(dir + "update")) clean = false;
@@ -608,7 +671,7 @@ bool update_cleanup(const std::wstring& wdir) {
 void update_log(const wchar_t* fmt, ...) {
     const char* path = getenv("TB_UPDATE_LOG");
     if (!path) return;
-    wchar_t buf[1024];
+    wchar_t buf[1024] = {};
     va_list ap;
     va_start(ap, fmt);
     const int n = vswprintf(buf, sizeof buf / sizeof buf[0], fmt, ap);

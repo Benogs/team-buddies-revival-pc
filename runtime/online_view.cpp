@@ -10,25 +10,36 @@
 //      from where the game put them: the primitive buffer's write position before and after the view's two build
 //      functions. This never touches emulated memory; the machines differ only in what they draw.
 //   3. The radar is left out as well (radar_part), so nobody sees where the others are. Also drawing only.
-// Offline nothing changes: without a session the layout is left alone and no primitive is left out.
+//   4. Building views 3 and 4 takes no emulated time (view_build_begin): with them a step of the match took longer
+//      than its 2 vblanks, so matches of 4 ran in slow motion. No event runs inside such a build; when it is done the
+//      clock is put back. Every machine does this alike (part of the online protocol, netplay.cpp PROTO).
+// Offline nothing changes: without a session the layout and the clock are left alone and no primitive is left out.
 #include "psx.h"
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 bool g_view_filter;
 bool g_gpu_skip_draw;
+extern u64 g_dbg_frames;
 
 namespace {
 
 const u32 CFG = 0x8004B394;       // match setup: u16 +0 views, u16 +2 human players, u32 +8 split layout (0 = full screen)
-const u32 LINKS = 0x800BB37C;     // per view 12 bytes: view, camera, player
+inline u32 links() { return g_six ? 0x8000B000u : 0x800BB37Cu; }   // per view 12 bytes: view, camera, player
 const u32 DRAW_BUF = 0x80042F50;  // -> frame buffer record in use; its first word = where the next primitive goes
 const u32 SCREEN_W = 0x80046B2C, SCREEN_H = 0x80046B2E; // u16 each
-const u32 MAX_VIEWS = 4;
+const u32 MAX_VIEWS = 6;   // four in the game; six with g_six (six.cpp)
 
 struct Range { u32 lo, hi, view; };
-Range s_range[8];   // primitives built since the last list that drew some of them
+Range s_range[16];  // primitives built since the last list that drew some of them
 int s_ranges;
 u32 s_open_lo, s_open_view;
+const u32 FREE_VIEWS = 2;        // from this view on building one takes no time
+const u64 FREE_MAX = 1000000;    // instructions; the longest builds take about 220000. One that waits for something
+                                 // runs into this: then events go on and it costs its time
+u64 s_open_at, s_open_next;      // clock and next event when the build began
+bool s_free;                     // the open build takes no time
 bool s_drawn;       // the list being sent holds primitives of these ranges
 u32 s_local;        // view of this machine's player
 u32 s_first;        // lowest primitive of a view in this list: what lies below was built before it, for everyone
@@ -74,8 +85,8 @@ bool quad_box(const u32* w, int i, int step, Box& b) {
     return true;
 }
 
-bool on_radar(u32 xy) {
-    const int x = (s16)xy, y = (s16)(xy >> 16), m = 8;
+bool on_radar(u32 xy, int m = 8) {
+    const int x = (s16)xy, y = (s16)(xy >> 16);
     return x >= s_radar.x0 - m && x < s_radar.x1 + m && y >= s_radar.y0 - m && y < s_radar.y1 + m;
 }
 
@@ -93,7 +104,8 @@ bool mark_follows(u32 a) {
 
 // Is this packet part of the radar? Its background: with 3-4 players one dark see-through rectangle (after a
 // texture page) with the marks right after it, with 2 a grey circle in four 64x32 quarters. On it: small sprites
-// from the HUD texture's corner (bases, players), dots, and the player's direction arrow.
+// from the HUD texture's corner (bases, players) and dots. Around the circle: the arrows to what lies outside it, whose
+// tips are 76 x 38 from the middle of the 128 x 64 circle (ENG 80088E24).
 bool radar_part(u32 addr, const u32* w, u32 n) {
     Box b;
     const bool bg = (n == 6 && w[0] >> 24 == 0xE1 && w[1] >> 24 == 0x2A && quad_box(w, 2, 1, b) && b.x1 - b.x0 >= 96 &&
@@ -115,14 +127,37 @@ bool radar_part(u32 addr, const u32* w, u32 n) {
     if (o) return false;
     if (cmd == 0x60 && n >= 3) return on_radar(w[1]) && (w[2] & 0xFFFF) <= 8 && (w[2] >> 16) <= 4; // dot
     if (cmd == 0x68 && n >= 2) return on_radar(w[1]);                                                // 1x1 dot
-    if (cmd == 0x20 && n == 4) return on_radar(w[1]) && on_radar(w[2]) && on_radar(w[3]);             // arrow
+    if (cmd == 0x20 && n == 4) return on_radar(w[1], 13) && on_radar(w[2], 13) && on_radar(w[3], 13); // arrow
     return false;
+}
+
+// test harness: TB_STEP_LOG=1 logs, every 300 vblanks of a match, its steps (150 = full speed) and the longest build
+// of each view in instructions
+u64 s_cost_max[MAX_VIEWS];
+bool step_log() {
+    static const bool on = getenv("TB_STEP_LOG") != nullptr;
+    return on;
+}
+void log_step() {
+    static u64 from;
+    static u32 steps;
+    if (g_dbg_frames < from || g_dbg_frames - from > 400) from = g_dbg_frames, steps = 0; // another match
+    if (g_dbg_frames - from >= 300) {
+        plog("match: %u steps in %u vblanks, %u views, longest builds %u %u %u %u\n", steps, (u32)(g_dbg_frames - from),
+             rd16(CFG), (u32)s_cost_max[0], (u32)s_cost_max[1], (u32)s_cost_max[2], (u32)s_cost_max[3]);
+        memset(s_cost_max, 0, sizeof s_cost_max);
+        from = g_dbg_frames, steps = 0;
+    }
+    steps++;
 }
 
 } // namespace
 
 void view_match_step() {
-    if (netplay_active()) {
+    if (step_log()) log_step();
+    // six players without a session (six.cpp's test harness): one view on screen as online
+    const bool test = g_six && six_match_step() && !netplay_active();
+    if (netplay_active() || netplay_ghosts() || test) {
         if (rd32(CFG + 8) != 0) { u32 zero = 0; memcpy(g_ram + ((CFG + 8) & 0x1FFFFC), &zero, 4); }
         g_view_filter = true;
     } else if (g_view_filter && (rd32(CFG + 8) != 0 || rd16(CFG) < 2)) {
@@ -130,8 +165,8 @@ void view_match_step() {
         g_view_filter = false;
         s_ranges = 0;
     }
-    // offline again in mid-match: this machine's pad is player 1 now, so that is the view to show
-    s_local = (u32)netplay_local_slot();
+    // also after a session that ended in mid-match: this machine keeps its own team until the menus
+    s_local = test ? six_view() : (u32)netplay_local_slot();
 }
 
 void view_build_begin(u32 view) {
@@ -139,10 +174,25 @@ void view_build_begin(u32 view) {
     s_open_view = MAX_VIEWS;
     const u32 n = rd16(CFG);
     for (u32 i = 0; i < n && i < MAX_VIEWS; i++)
-        if (rd32(LINKS + 12 * i) == view) s_open_view = i;
+        if (rd32(links() + 12 * i) == view) s_open_view = i;
+    s_open_at = g_cycles;
+    s_open_next = g_next_event;
+    s_free = s_open_view >= FREE_VIEWS && s_open_view < MAX_VIEWS;
+    if (s_free) g_next_event = g_cycles + FREE_MAX;
 }
 
 void view_build_end() {
+    const u64 cost = g_cycles - s_open_at;
+    if (s_open_view < MAX_VIEWS) s_cost_max[s_open_view] = std::max(s_cost_max[s_open_view], cost);
+    if (s_free && cost < FREE_MAX) {
+        g_cycles = s_open_at;
+        g_next_event = std::min(s_open_next, g_next_event); // what the build scheduled may come first
+    } else if (s_free) {
+        static bool told;
+        if (!told) plog("view %u: a build took %llu instructions, its time counts\n", s_open_view, (unsigned long long)cost);
+        told = true;
+    }
+    s_free = false;
     const u32 hi = prim_pos();
     if (s_open_view >= MAX_VIEWS || hi <= s_open_lo) return;
     if (s_ranges && s_range[s_ranges - 1].view == s_open_view && s_range[s_ranges - 1].hi == s_open_lo) {
@@ -160,9 +210,9 @@ bool view_list_begin() {
     // only when the views really lie on top of each other, and this machine's player has one
     const u32 n = rd16(CFG);
     bool same = n >= 2 && n <= MAX_VIEWS && s_local < n;
-    const u32 v0 = rd32(LINKS);
+    const u32 v0 = rd32(links());
     for (u32 i = 1; same && i < n; i++) {
-        const u32 v = rd32(LINKS + 12 * i);
+        const u32 v = rd32(links() + 12 * i);
         same = rd32(v) == rd32(v0) && rd32(v + 4) == rd32(v0 + 4);
     }
     if (!same) { s_ranges = 0; return false; }
@@ -205,6 +255,7 @@ void online_view_reset() {
     g_gpu_skip_draw = false;
     s_ranges = 0;
     s_open_lo = s_open_view = 0;
+    s_free = false;
     s_drawn = false;
     s_local = s_first = 0;
     s_timer_from = s_timer_x = 0;

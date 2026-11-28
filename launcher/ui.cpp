@@ -17,6 +17,7 @@ static std::unordered_map<int, float> s_anim;
 
 struct Popup {
     bool open = false, drawing = false;
+    bool fresh = false;             // opened in this frame: the press that opened it is not a press outside it
     int id = 0;
     Rc anchor;
     std::vector<std::wstring> items;
@@ -191,7 +192,7 @@ bool dropdown(int id, Rc r, const std::vector<std::wstring>& items, int& v, bool
     if (k > 0.5f) icon(ic::chevron_up, cv, col::alpha(col::on_surface_variant, alpha));
     else icon(ic::chevron, cv, col::alpha(col::on_surface_variant, alpha));
     if (enabled && clicked(id, r)) {
-        s_pop.open = true;
+        s_pop.open = s_pop.fresh = true;
         s_pop.id = id;
         s_pop.anchor = r;
         s_pop.items = items;
@@ -205,6 +206,10 @@ bool dropdown(int id, Rc r, const std::vector<std::wstring>& items, int& v, bool
 void popups() {
     if (!s_pop.open) return;
     s_pop.drawing = true;
+    // a tap is press and release in one frame: the one that opened the menu neither picks the item that appears
+    // under the pointer nor closes the menu again
+    const bool fresh = s_pop.fresh;
+    s_pop.fresh = false;
     const float ih = 40;
     float mw = s_pop.anchor.w;
     for (auto& s : s_pop.items) mw = std::max(mw, text_width(s, F_BODY) + 64);
@@ -232,7 +237,7 @@ void popups() {
         if (sel) icon(ic::check, {it.x + 12, it.y, 20, ih}, col::on_secondary_container);
         text(s_pop.items[i], {it.x + 44, it.y, it.w - 56, ih}, F_BODY, sel ? col::on_secondary_container : col::on_surface);
         const float hy = std::max(it.y, m.y);
-        if (clicked(0x7FFE0000 + i, {it.x, hy, it.w, std::min(it.b(), m.b()) - hy})) { // only its visible part
+        if (!fresh && clicked(0x7FFE0000 + i, {it.x, hy, it.w, std::min(it.b(), m.b()) - hy})) { // only its visible part
             s_pop.result_id = s_pop.id;
             s_pop.result = i;
             s_pop.open = false;
@@ -246,7 +251,7 @@ void popups() {
     }
     s_pop.drawing = false;
     // a press outside the menu closes it without reaching what is underneath
-    if (s_pop.open && in.pressed && !m.in(in.mx, in.my)) { s_pop.open = false; s_anim.erase(0x7FFF0000 + s_pop.id); request_frame(); }
+    if (s_pop.open && in.pressed && !fresh && !m.in(in.mx, in.my)) { s_pop.open = false; s_anim.erase(0x7FFF0000 + s_pop.id); request_frame(); }
     if (!s_pop.open) s_anim.erase(0x7FFF0000 + s_pop.id);
 }
 

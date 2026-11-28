@@ -344,7 +344,12 @@ void d3d_present_texture(ID3D11ShaderResourceView* srv, float u0, float v0, floa
     platform_pump();
 }
 
+// the last picture shown, for platform_reshow (the texture keeps it while no frame runs)
+static struct { ID3D11ShaderResourceView* srv; float u0, v0, u1, v1; int w, h, native_h; bool enabled, set; } s_last;
+static bool s_reshow, s_reshow_shot;
+
 bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float v1, int src_w, int src_h, int native_h, bool enabled) {
+    if (!s_reshow) s_last = {srv, u0, v0, u1, v1, src_w, src_h, native_h, enabled, true};
     if (s_reenter_exclusive && s_focus) {
         s_reenter_exclusive = false;
         BOOL fs = FALSE;
@@ -382,7 +387,7 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     }
     draw_overlay(fps_overlay(wh), s_ov[0]);
     draw_overlay(notice_overlay(ww, wh), s_ov[1]);
-    if (shot_due()) capture_backbuffer();
+    if (s_reshow ? s_reshow_shot : shot_due()) capture_backbuffer();
     LARGE_INTEGER p0, p1;
     QueryPerformanceCounter(&p0);
     HRESULT pr = s_swap->Present(g_settings.vsync ? g_sync_interval : 0, 0);
@@ -391,8 +396,19 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) // driver crash/update: tell the user instead of freezing
         fatal("The graphics device was lost (driver reset or GPU removed, reason %08lX).\nPlease restart the game.",
               (unsigned long)s_dev->GetDeviceRemovedReason());
-    fps_frame_presented();
+    if (!s_reshow) fps_frame_presented();
     return true;
+}
+
+void platform_reshow(bool shot) {
+    if (!s_last.set) return;
+    const long long wait = g_present_wait; // the pacing reads the real presents' only
+    s_reshow = true;
+    s_reshow_shot = shot;
+    d3d_show(s_last.srv, s_last.u0, s_last.v0, s_last.u1, s_last.v1, s_last.w, s_last.h, s_last.native_h,
+             s_last.enabled);
+    s_reshow = false;
+    g_present_wait = wait;
 }
 
 void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled) {
@@ -565,7 +581,7 @@ void platform_audio_push(const s16* stereo, int frames) {
             s_afill = 0;
             XAUDIO2_VOICE_STATE vs;
             s_src->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-            if (vs.BuffersQueued < 8 && !platform_fast()) {
+            if (platform_audio_take((int)vs.BuffersQueued, 8)) {
                 XAUDIO2_BUFFER b = {};
                 b.AudioBytes = AUDIO_FRAMES * 4;
                 b.pAudioData = (const BYTE*)s_abuf[s_abuf_i];
@@ -627,17 +643,24 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
+static std::atomic<u32> s_alive; // platform_watchdog_alive
+void platform_watchdog_alive() { s_alive.fetch_add(1, std::memory_order_relaxed); }
+
 static DWORD WINAPI watchdog(void*) {
     u64 last = 0;
+    u32 last_alive = 0;
     int stuck = 0;
     bool dumped = false;
     for (;;) {
         Sleep(1000);
-        // progress = frames advance and interrupts keep being taken
+        // progress = frames advance and interrupts keep being taken, or a wait on purpose goes round (netplay waiting
+        // for a player logs that itself; a wait that hangs stops going round, and then this still fires)
         static u64 last_frames;
-        bool moving = g_dbg_frames != last_frames && g_dbg_exceptions != last;
+        const u32 alive = s_alive.load(std::memory_order_relaxed);
+        bool moving = (g_dbg_frames != last_frames && g_dbg_exceptions != last) || alive != last_alive;
         last_frames = g_dbg_frames;
         last = g_dbg_exceptions;
+        last_alive = alive;
         if (moving) { stuck = 0; dumped = false; continue; }
         if (++stuck < 3 || dumped) continue;
         dumped = true;

@@ -43,13 +43,14 @@ struct Settings {
     bool multitap = false;     // emulate a multitap in port 1 (4 players)
     bool vibration = true;     // controller rumble
     bool skip_intro = true;    // press Start through the logo and intro movies at boot
+    bool fast_loading = true;  // while the game reads the disc it runs unpaced (the loading screens go by quickly)
     bool check_updates = true; // the launcher looks for a newer release on GitHub when it opens
     bool discord = true;       // Discord Rich Presence: what you're playing shows on your Discord profile
     int log_level = 1;
     int button_icons = 0;      // 0 = follow the input device, 1 = PlayStation, 2 = Xbox, 3 = keyboard
     std::string online_address;  // last host joined (F9 dialog)
     int online_port = 7845;
-    // matchmaking server for Quick Match and room codes (host[:port], port 7846 by default; empty = none):
+    // matchmaking server for Quick Match and room codes (host[:port], port 7847 by default; empty = none):
     // the project's public tbmatch (server/)
     std::string match_server = "185.128.227.91";
 };

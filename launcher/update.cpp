@@ -4,10 +4,10 @@
 // and puts the new files in place only when the signature is good for the public key compiled in
 // (release_key.inc; tools/release_key.ps1 and tools/sign_release.ps1), the zip's SHA-256 is the signed one, the
 // zip holds only the files a release has (tools/package_release.ps1), and its CHANGELOG.md is the version the
-// tag names (an old signed release under a newer tag is refused). Files are swapped by renaming inside the game
-// folder (a running exe or a loaded DLL can be renamed, though not overwritten); a step that fails puts every
-// file back. The .old files and the update folder go at the next start. Settings, saves and screenshots are
-// never touched. Every network step has timeouts and a size limit, and goes to GitHub over HTTPS only.
+// tag names (an old signed release under a newer tag is refused). Files are swapped inside the game folder: the
+// old file is kept as <name>.old (a hard link, or a copy on FAT) and the new one is renamed over it, so no file is
+// missing meanwhile; a step that fails puts every file back. The .old files and the update folder go at the next
+// start. Settings, saves and screenshots are never touched. Every network step has timeouts and a size limit, and goes to GitHub over HTTPS only.
 #include "update.h"
 #include "update_impl.h"
 #define WIN32_LEAN_AND_MEAN
@@ -212,15 +212,41 @@ bool unzip(const std::wstring& zip, const std::wstring& dest, std::wstring& err)
     return code == 0;
 }
 
-// moves the staged files over the installed ones (the old ones to <name>.old); on any failure every file is put
-// back as it was
-bool swap_in(const std::wstring& dir, const std::wstring& staging, const std::vector<std::wstring>& files, std::wstring& err) {
-    struct Done { std::wstring target, staged; bool had; };
+// a read-only file can't be replaced or deleted
+void writable(const std::wstring& path) {
+    const DWORD a = GetFileAttributesW(path.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY)) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+}
+
+// the old file gets a second name and the new one is moved over it, so no file is missing at any moment: without
+// SDL3.dll neither the launcher nor the game starts, and nothing could put it back. With that second name Windows
+// also lets a file in use (the running launcher, its SDL3.dll) be replaced. On a disk without hard links (FAT, exFAT)
+// the old file is copied to that name instead; a file in use then still needs move_in's two renames
+bool keep_old(const std::wstring& target, const std::wstring& old) {
+    writable(target);
+    writable(old);
+    DeleteFileW(old.c_str());
+    return CreateHardLinkW(old.c_str(), target.c_str(), nullptr) || CopyFileW(target.c_str(), old.c_str(), TRUE);
+}
+// the new file into place; where a file in use can't be replaced even so, the two renames as a last resort
+bool move_in(const std::wstring& staged, const std::wstring& target, const std::wstring& old) {
+    if (MoveFileExW(staged.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    if (!exists(target) || !exists(old)) return false;
+    DeleteFileW(old.c_str()); // only the second name or the copy: the file stays
+    return MoveFileExW(target.c_str(), old.c_str(), 0) && MoveFileExW(staged.c_str(), target.c_str(), 0);
+}
+
+// moves the staged files over the installed ones (the old ones kept as <name>.old until the next start); on any
+// failure every file is put back as it was. The launcher goes last: if the swap is cut short (power loss), the old
+// launcher is still there and offers the update again, which replaces every file
+bool swap_in(const std::wstring& dir, const std::wstring& staging, std::vector<std::wstring> files, std::wstring& err) {
+    std::stable_partition(files.begin(), files.end(), [](const std::wstring& rel) { return rel != L"TeamBuddiesLauncher.exe"; });
+    struct Done { std::wstring target; bool had; };
     std::vector<Done> done;
     auto undo = [&] {
         for (auto it = done.rbegin(); it != done.rend(); ++it) {
-            MoveFileExW(it->target.c_str(), it->staged.c_str(), MOVEFILE_REPLACE_EXISTING);
-            if (it->had) MoveFileExW((it->target + L".old").c_str(), it->target.c_str(), 0);
+            if (it->had) MoveFileExW((it->target + L".old").c_str(), it->target.c_str(), MOVEFILE_REPLACE_EXISTING);
+            else DeleteFileW(it->target.c_str());
         }
     };
     for (const std::wstring& rel : files) {
@@ -228,18 +254,21 @@ bool swap_in(const std::wstring& dir, const std::wstring& staging, const std::ve
         size_t sub = rel.find(L'\\');
         if (sub != std::wstring::npos) CreateDirectoryW((dir + rel.substr(0, sub)).c_str(), nullptr);
         const bool had = exists(target);
-        if (had && !MoveFileExW(target.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        if (had && !keep_old(target, old)) {
+            const bool full = GetLastError() == ERROR_DISK_FULL;
             undo();
-            err = L"couldn't replace " + rel + L" (is it open?)";
+            err = full ? std::wstring(L"the disk is full") : L"couldn't replace " + rel + L" (is it open?)";
             return false;
         }
-        if (!MoveFileExW(staged.c_str(), target.c_str(), 0)) {
-            if (had) MoveFileExW(old.c_str(), target.c_str(), 0);
+        if (!move_in(staged, target, old)) {
+            // the old file is still there under its own name (then .old is only its second name or copy) or as .old
+            if (had && exists(target)) DeleteFileW(old.c_str());
+            else if (had) MoveFileExW(old.c_str(), target.c_str(), 0);
             undo();
             err = L"couldn't replace " + rel;
             return false;
         }
-        done.push_back({target, staged, had});
+        done.push_back({target, had});
     }
     return true;
 }
@@ -336,8 +365,12 @@ bool update_install(const std::wstring& dir, const std::wstring& tag, UpdateProg
     const std::wstring packaged = widen_utf8(changelog_version(notes));
     if (packaged != ver) { err = L"the package is version " + (packaged.empty() ? L"?" : packaged) + L", not " + ver; return false; }
 
+    int gate = UPG_IDLE;
+    if (!progress.gate.compare_exchange_strong(gate, UPG_REPLACING)) { err = L"the launcher was closed"; return false; }
     progress.phase = UPH_REPLACE;
-    if (!swap_in(dir, staging, files, err)) return false;
+    const bool swapped = swap_in(dir, staging, files, err);
+    progress.gate = UPG_IDLE;
+    if (!swapped) return false;
     update_log(L"installed %ls (%d files)", ver.c_str(), (int)files.size());
     return true;
 }
@@ -354,7 +387,14 @@ bool update_cleanup(const std::wstring& dir) {
             if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || n.size() <= 4 ||
                 _wcsicmp(n.c_str() + n.size() - 4, L".old") != 0 || !allowed(sub + n.substr(0, n.size() - 4)))
                 continue;
-            if (!DeleteFileW((dir + sub + n).c_str())) clean = false;
+            // an install cut off between its two renames: the .old file is the only copy, so it goes back
+            const std::wstring p = dir + sub + n, target = p.substr(0, p.size() - 4);
+            if (!exists(target)) {
+                if (!MoveFileExW(p.c_str(), target.c_str(), 0)) clean = false;
+            } else {
+                writable(p);
+                if (!DeleteFileW(p.c_str())) clean = false;
+            }
         } while (FindNextFileW(f, &fd));
         FindClose(f);
     }

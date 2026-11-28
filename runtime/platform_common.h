@@ -25,6 +25,7 @@ void platform_request_quit();
 bool platform_quit_requested();
 void platform_quit_if_requested();    // after a pump: saves and exits once the window was closed (or TB_FRAMES)
 bool platform_fast();                 // fast-forward (Tab) or a turbo test run: no pacing
+bool platform_audio_take(int queued, int most); // may a block of sound be queued to the device
 bool shot_due();                      // a screenshot of the frame being presented is wanted (F12, TB_SHOT_*)
 void shot_save(const u8* rgba, int w, int h, int pitch); // RGBA rows, to screenshots/ (or TB_SHOT_DIR)
 void picture_size(int ww, int wh, int native_h, double& vw, double& vh); // size inside the window (aspect)
@@ -42,4 +43,7 @@ const FpsOverlay* fps_overlay(int window_h); // nullptr while the counter is off
 // --- notice.cpp: short messages over the picture (a chip at the top of the window, a few seconds) ---
 // The text before the first '\n' is the message, the rest its explanation. Any thread.
 void notice_show(const char* text, int seconds = 6);
+// one chip that changes in place (a wait's countdown), text as in notice_show: shown while it is set again (it goes
+// by itself 2 s after the last time); nullptr or "" takes it away (it fades out)
+void notice_status(const char* text);
 const FpsOverlay* notice_overlay(int window_w, int window_h); // nullptr while there is none

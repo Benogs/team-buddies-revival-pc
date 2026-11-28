@@ -1,6 +1,8 @@
 #!/bin/sh
 # Builds the Team Buddies native port on macOS (Apple Silicon or Intel, Apple clang, SDL3 3.4).
 #   ./build_mac.sh            recompile the game from the disc image and build everything
+#   ./build_mac.sh misses     the same, and also turn the code logged in $OUT/misses.txt into native code (development
+#                             only: such a build may differ from the other platforms' and then cannot play online with them)
 #   ./build_mac.sh runtime    rebuild only the runtime (reuses the recompiled game code), and the launcher
 #   ./build_mac.sh launcher   build only the launcher (needs the bundled libSDL3.0.dylib of an earlier build)
 # The disc image is looked up next to this folder ("../Team Buddies.cue") unless DISC is set. SDL3 comes from
@@ -41,7 +43,10 @@ if [ "$MODE" != runtime ] && [ "$MODE" != launcher ]; then
     rm -f "$ROOT/generated/"*.cpp
     set --
     [ -f "$ROOT/extra_seeds.txt" ] && set -- "$@" "$ROOT/extra_seeds.txt"
-    [ -f "$OUT/misses.txt" ] && set -- "$@" "$OUT/misses.txt"
+    if [ -f "$OUT/misses.txt" ]; then
+        if [ "$MODE" = misses ]; then set -- "$@" "$OUT/misses.txt"
+        else echo "note: $OUT/misses.txt left out, \"./build_mac.sh misses\" adds it"; fi
+    fi
     "$OUT/recomp" "$DISC" "$ROOT/generated" "$@"
     echo "=== compiling recompiled code (this takes a while)"
     rm -f "$OUT/gen/"*.o

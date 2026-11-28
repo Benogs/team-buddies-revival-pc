@@ -60,7 +60,7 @@ are committed, so building needs no shader compiler.
 | `runtime/shaders/` | The renderers' HLSL (`gpu.hlsl`, `present.hlsl`) and what `tools/build_shaders.py` makes of it |
 | `launcher/` | `TeamBuddiesLauncher.exe`: settings, disc choice, patch notes and Play (Direct2D) |
 | `server/` | `tbmatch`, the matchmaking and relay server for online play (Linux: `g++ -std=c++17 -O2 -static -o tbmatch tbmatch.cpp`) |
-| `tools/` | Small helpers (disc file lister/extractor, icon, HD text catalogue, release package) |
+| `tools/` | Small helpers (disc file lister/extractor, icon, README pictures, HD text catalogue, release package) |
 | `generated/` | Output of the recompiler: the game's code, never committed or published on its own |
 | `build/` | Build output |
 
@@ -71,9 +71,11 @@ are committed, so building needs no shader compiler.
    tables) and emits one C++ function per MIPS function.
 2. Overlays that share an address (GAME/MNU/ROT/MPLR) are told apart at run time by checking which one is
    currently in memory.
-3. Code the recompiler missed runs in a fallback interpreter and is logged to `misses.txt`; `build.bat`
-   feeds `build\misses.txt` (and an optional hand-written `extra_seeds.txt`) back into the recompiler, so a
-   rebuild turns them into native code.
+3. Code the recompiler missed runs in a fallback interpreter and is logged to `misses.txt`. Every build feeds
+   the hand-written `extra_seeds.txt` back into the recompiler; `build.bat misses` (`./build.sh misses`,
+   `./build_mac.sh misses`) feeds `misses.txt` in as well, so a rebuild turns that code into native code. A
+   plain build leaves `misses.txt` out on purpose: online play needs the same game build on every platform, so
+   move a real find into `extra_seeds.txt` instead.
 
 ## Testing
 

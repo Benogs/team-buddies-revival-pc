@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.5.0 - 2026-11-28
+
+### Added
+- Online: up to 6 players in one battle, by room code or Quick Match (Capture stays at 4). Players 5 and 6 have
+  their own colours, and every map gets two more full bases for them, each with its house and flag.
+  With 5 or 6 players every team can have up to 4 buddies, as with four players.
+- Online, 5 or 6 players: on Chocks Wahay! the band of high cliffs along the edge of the map is now level
+  ground, so the four islands reach the edge. The rims between the islands and the middle stay as they were.
+- Online, 5 or 6 players: on the Bomb-Ball and Domination maps (Flog Raw, Slippery Pop Shot, Virtual Brutality,
+  A Nile-ation) the bases of players 5 and 6, with their houses and flags, are now in chosen places.
+- Online, 5 or 6 players: new versions of six Death Match maps (Quarrelsome Quarry to Temple Tantrum), with
+  reshaped ground, repainted ground and water, moved bases, houses and flags, and new crate drop zones.
+  Space City and every other mode stay as they were. Online games need both copies updated (protocol 10).
+- Faster loading: loading screens now go by in about a second instead of up to 12 seconds.
+  It works online too: there the load takes as long as the slowest player's PC needs.
+  You can switch it off with `fast_loading = false` in the settings file.
+
+### Changed
+- Online: every battle now starts with the teams' bases shuffled.
+- Online: in a game made with a room code or Quick Match, two players whose connection to each other breaks now
+  both stay in the match: the host passes their moves on. In a game joined by address one of them still leaves.
+- Online: when the game waits over a second for a player, the screen now says who it waits for and about how
+  many seconds are left before the game goes on without them, instead of showing a still picture.
+- Online: every map, battle type, battle toy and option is open to pick, whatever your story progress. Your save is not changed, and offline play still follows your story.
+- The launcher now looks for updates at the project's new GitHub address (the project account was renamed).
+- Online, 5 or 6 players: Bomb-Ball no longer slows down in its busiest moments; the game now gets more CPU time
+  in these battles, whatever the CPU speed setting.
+- Online: everyone needs this version to play together. An older version cannot join a newer one.
+- Online: when HOST GAME cannot get a room code (for example when the matchmaking server is down), the waiting room now says why.
+- Online: TEAM SELECT no longer shows strength stars, since every team always plays at full strength. With 5 or 6
+  players the screen shows all six players side by side.
+- Building from source: `build.bat`, `build.sh` and `build_mac.sh` use `misses.txt` only when you add `misses`, so
+  every platform builds the same game, which online play needs.
+
+### Fixed
+- Online: some matches (seen in Bomb-Ball) could stop partway with "the games diverged".
+- Online: battles with 4 players no longer run in slow motion.
+- Online: if the host leaves in the middle of a battle, you keep your own team and camera until that battle is over.
+- Online: with 2 players, small arrows could still show where the other player was, next to the hidden radar map.
+- Online: joining a room or a Quick Match could fail right away with "No answer from the host".
+- Online: while the game waits for a player whose connection dropped, the log file no longer says the game froze.
+- Online: when one player lost the connection to several others, a second player could be dropped from the match too.
+  Now only that one player drops out.
+- Online, 5 or 6 players: in the second and later battles of a session, players 5 and 6 kept the end-of-battle
+  camera (black bars at the top and bottom, most of the on-screen info gone) for the whole battle.
+- Linux, Mac: when the game freezes, the details it writes to the log file are no longer partly lost.
+- Launcher (Mac): the card shown after an update said a few random characters instead of "Restarting…".
+- Launcher: a quick tap on a settings menu could pick an option by itself instead of opening the menu.
+- Launcher: the game can no longer be started while an update is being installed, and closing the launcher at that moment no longer leaves files missing. If an update was cut off, the launcher repairs it the next time it starts.
+- Launcher: after an update that was cut off (power loss, for example), the launcher and the game still start. Only on Windows with the game on a FAT or exFAT disk there is a very small chance they don't: then unpack the new version over the game folder.
+- Launcher (Windows): updates also work when the game's files are marked read-only.
+- Launcher (Mac): updating now works when the game is on an exFAT or FAT disk.
+- Launcher: after "disc image not found", putting the missing file back is now noticed right away.
+- Launcher (Linux, Mac): scrolling with the mouse wheel or trackpad went the wrong way with "natural scrolling" on.
+- Launcher (Mac): the Display page now names the right key for fullscreen (Option+Return).
+- A wrong disc image given to the game directly is no longer saved as your disc.
+- Linux, Mac: the game now remembers fullscreen when you switch it with the window's own button or shortcut.
+- Linux, Mac: the game no longer keeps drawing while its window is minimised.
+- Linux, Mac: with two or more controllers, unplugging one could mix up the buttons and rumble of the others.
+- Mac: busy battles could stay in slow motion, at about 45 frames per second.
+- Mac: the online message boxes now come to the front, and names with quotes in them show correctly.
+- Online: hosting a second game without restarting could show the router setup result of the first one.
+- Online: if a player joined or left just as the host pressed Start, the match could begin with players who could not
+  reach each other.
+- Online: when only the connection between two players breaks, one of them now leaves the match instead of both.
+- Online: a damaged or repeated start message can no longer crash the game.
+- Online: a very large input delay could freeze the game. It now stops at 15 frames.
+- Online: with 5 or 6 players, a Death Match with GHOSTS on could break the game.
+- Online: your GHOSTS pick on BATTLE SELECT was lost after TEAM SELECT.
+
 ## 0.4.0 - 2026-11-23
 
 ### Added

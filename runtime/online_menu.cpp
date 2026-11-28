@@ -184,9 +184,9 @@ struct Prims {
         const u32 head = OT + 8 * depth;
         if (!r32(head + 4)) { flush(depth); return; }
         for (auto& it : list) {
-            const u32 last = r32(head);
+            const u32 last = r32(head), after = r32(last) & 0xFFFFFF; // the list goes on behind it, as it did
             w32(last, (r32(last) & 0xFF000000) | (it.first & 0xFFFFFF));
-            w32(it.first, it.second << 24);
+            w32(it.first, it.second << 24 | after);
             w32(head, it.first);
         }
         list.clear();
@@ -322,10 +322,10 @@ bool portrait(const Sprite& s) { return s.w == 56 && s.h == 36 && ((s.tpage >> 7
 // the game's grey pictures are (their grey is 0.35 R + 0.61 G + 0.05 B of the colour ones), goes to the last VRAM row
 // (below the 480 lines a screen can use, left of the textures at x 640: empty in the menus and in a match). It is
 // sent once, while that part of the row is empty, and used while it holds the copy; 0 when it holds anything else.
-// VRAM follows from emulated memory, so this is the same on every machine.
+// It is decided on the VRAM that follows from emulated memory alone, so it is the same on every machine.
 const int GREY_ROW = 511;
 u16 grey_clut(Prims& p, u16 clut, int slot) {
-    const u16* vram = gpu_vram();
+    const u16* vram = gpu_vram_shared();
     const int cx = (clut & 63) * 16, cy = clut >> 6, gx = 256 * slot;
     if (!vram || cx + 256 > 1024 || gx + 256 > 640) return 0;
     u16 want[256];
@@ -532,31 +532,44 @@ void draw_room(Prims& p, Game& g, const LobbyInfo& L) {
     // next column); columns: name, tag, ping (right-aligned so it never runs into the state), state; rules between
     static const char* const state_text[] = {"OPEN", "JOINING", "IN ROOM", "READY"};
     const u32 GREY = rgb(72, 72, 72), ORANGE = rgb(224, 112, 24), GREEN = rgb(112, 208, 96);
-    for (int i = 0; i < 4; i++) {
-        const int y = 66 + 18 * i;
-        p.tile(148, y + 15, 344, 1, rgb(40, 40, 40));
+    // a room of more than four: the rows closer together, the lines under them further down
+    const int rows = std::min(std::max(L.slots, 4), 6), more = rows > 4;
+    const int y0 = more ? 60 : 66, dy = more ? 16 : 18, rule = more ? 14 : 15, low = more ? 16 : 0;
+    for (int i = 0; i < rows; i++) {
+        const int y = y0 + dy * i;
+        p.tile(148, y + rule, 344, 1, rgb(40, 40, 40));
         const int st = L.slot[i] >= LOBBY_SLOT_EMPTY && L.slot[i] <= LOBBY_SLOT_READY ? L.slot[i] : LOBBY_SLOT_EMPTY;
         const bool empty = st == LOBBY_SLOT_EMPTY, mine = i == L.me && L.me >= 0;
         const u32 col = empty ? GREY : WHITE;
-        char name[16];
-        snprintf(name, sizeof name, "PLAYER %d", i + 1);
-        g.text(FONT12, 156, y, name, 0, mine ? ORANGE : col);
+        // the number is drawn by itself: the font's own space would put it where the tag starts
+        const char num[2] = {(char)('1' + i), 0};
+        g.text(FONT12, 156, y, "PLAYER", 0, mine ? ORANGE : col);
+        g.text(FONT12, 264, y, num, 0, mine ? ORANGE : col);
         // the host's own row needs no YOU: the title says HOSTING
-        if (i == 0) g.text(FONT8, 276, y + 3, "HOST", 0, col);
-        else if (mine) g.text(FONT8, 276, y + 3, "YOU", 0, ORANGE);
+        const char* const tag = i == 0 ? "HOST" : mine ? "YOU" : "";
+        if (*tag) g.text(FONT8, 286, y + 3, tag, 0, i == 0 ? col : ORANGE);
+        const int tag_end = 286 + text_width(f8, tag, 2);
         if (L.ping[i] >= 0) {
             char ms[16];
             snprintf(ms, sizeof ms, "%d MS", L.ping[i] > 999 ? 999 : L.ping[i]);
-            g.text(FONT8, 400 - text_width(f8, ms, 2), y + 3, ms, 0, col);
+            // a ping of three digits next to a tag starts after the tag
+            g.text(FONT8, std::max(402 - text_width(f8, ms, 2), tag_end + 4), y + 3, ms, 0, col);
         }
         g.text(FONT8, 410, y + 3, state_text[st], 0, st == LOBBY_SLOT_READY ? GREEN : col);
     }
     const std::string status = printable(f8, room_status(L));
-    if (!status.empty()) g.text(FONT8, 320, 144, status.c_str(), F_CENTRED);
+    if (!status.empty()) g.text(FONT8, 320, 144 + low, status.c_str(), F_CENTRED);
+    // HOST GAME without the matchmaking server: an ordinary host, so say why there is no room code (the window
+    // title says it too, but a full screen hides the title)
+    if (L.host && !L.note.empty() && L.stage == LOBBY_WAITING) {
+        const std::vector<std::string> lines = wrap(f8, printable(f8, "No room code: " + L.note), 400, 2);
+        for (size_t i = 0; i < lines.size(); i++)
+            g.text(FONT8, 320, 158 + low + 12 * (int)i, lines[i].c_str(), F_CENTRED, ORANGE);
+    }
     if (L.stage == LOBBY_CARDS) { // how much of the host's cards came
         const int w = 200 * std::min(std::max(L.percent, 0), 100) / 100;
-        p.tile(220, 156, 200, 4, rgb(40, 40, 40));
-        if (w) p.tile(220, 156, w, 4, rgb(224, 112, 24));
+        p.tile(220, 156 + low, 200, 4, rgb(40, 40, 40));
+        if (w) p.tile(220, 156 + low, w, 4, rgb(224, 112, 24));
     }
     if (L.host && L.can_start && L.stage == LOBBY_WAITING) {
         g.sprite(SPR_CROSS, 64, 160);
@@ -704,39 +717,93 @@ void act(Action a) { // after the frame's work, the CPU state given back
 const u32 MNU_RUN = 0x800CF3BC;       // 1 = the menus run (0 start, 2 leaving)
 const u32 SETTINGS = 0x8004B394;      // s8 +120.. pad of player 1..4 (8 and up: none); the battle at +76, +100..+108
 const u32 TS_FN = 0x800C76A0;         // TEAM SELECT (1 = open)
-const u32 TS_SLOTS = 0x800CF320;      // 24 bytes a team: +0 x, +2 y, +4 row (1 colour), +14 0 off 1 CPU 2 player, +18 strength
+const u32 TS_SLOTS = 0x800CF320;      // 24 bytes a team: +0 x, +2 y, +4 row (1 colour), +12 colour, +14 0 off 1 CPU 2 player,
+                                      // +18 strength
+const int TS_TEAMS = 4;               // the teams the screen has; players 5 and 6 (g_six) are the port's own, beside it
+const int FLOW_MAX = 6;
 const u32 TS_CURSOR = 0x800CF380, TS_EDIT = 0x800CF384;
 const u32 BS_TYPE = 0x800CD1D8, BS_MAP = 0x800CF392, BS_LIMIT = 0x800CF394, BS_TOYS = 0x800CF398, BS_OPT = 0x800CF39A;
+const u32 BS_ROW = 0x800CF390;        // the row the cursor is on, 0 the battle type
 const u32 BS_COUNTDOWN = 0x800CD558;  // s16, -1 until the battle is started
+const u32 BS_GHOSTS = 0x800CF396;     // s16, the GHOSTS row (Death Match)
+const u32 GHOSTS = 0x8004AA6C;        // the battle's GHOSTS: the game's START sets it from the row, BATTLE SELECT opens with it
 const u32 STR_START = 780, STR_CONTINUE = 868; // with STR_SELECT: the screens' button lines, byte offsets into the game's text
 const u32 TEXT_AT = HOME_FN + 0x40;   // other words for them for the frame, in code the port does not run from memory
 const u32 PAD_RAW = 0x8004A7AC;       // what the pad library read: 34 bytes a port (a multitap: 8 a pad, from +2),
                                       // +1 kind (high half: 4 digital, 7 analog, 8 multitap), +2 buttons (0 = held), +6 left stick
+const u32 OPEN_FN = 0x800CC3A0;       // makes the lists of the battles, toys and options the players' story has opened
+const u32 OPEN_SIG0 = 0x27BDFFC0, OPEN_SIG1 = 0x26E4D378, OPEN_SIG2 = 0x2443B394; // its words at +0, +0x18, +0xA0
+const u32 PROFILES = 0x8004AA70, PROFILE_SIZE = 780; // the 3 players' progress, each starting with 8 bytes of flags
 const int MAX_STRENGTH = 5;
 const int OVERRIDE_FRAMES = 4;        // the game's pad reads keep the flow's buttons this long without a menu frame
+const int QUIET_FRAMES = 20;          // after a session ended in these screens the game sees no button for this long
 
 const int FLOW_HINT_X = 320, FLOW_HINT_Y = 222; // the line under the battle screen
-const int FLOW_TEAMS_HINT_Y = 229;                // under the team screen: its lower stars end at 227
+const int FLOW_TEAMS_HINT_Y = 229;                // under the team screen (where its lower stars ended at 227)
 const int FLOW_TAG_DX = 123, FLOW_TAG_DY = -13; // HOST / READY, from a team's corner: behind its PLAYER n (the pictures
                                                 // are drawn after the frame's list, over anything put on them)
+// 5 or 6 players: the screen's four panels make way (online_ts_hide) for six of the port's, three to a row (a row of
+// two between them), each the screen's panel at three quarters: name, picture, the arrows while the colour can still
+// change, HOST / READY / LEFT under it. No stars online (online_no_stars): everybody plays at full strength.
+const u32 TS_NAMES = 0x8004AA32;      // the names of the screen's teams, 13 bytes each
+const int SPR_PICTURE = 47;           // + the colour: a team's picture on the screen, 112 x 72
+const int SPR_LEFT = 254, SPR_RIGHT = 255;
+const int SIX_X = 204, SIX_DX = 173;  // middle of the first column, columns apart (the screen's left column ends at 113)
+const int SIX_Y[2] = {18, 120};       // a row's names
+const int SIX_PIC_DY = 14, SIX_PIC_W = 84, SIX_PIC_H = 54, SIX_ARROW_GAP = 6, SIX_TAG_DY = 5;
+const u32 FLASH = 0xFFFFFF, FLASH_STEP = 0x0A0A0A, FLASH_END = 0x80807F; // a new colour lights the picture up, as the screen's
 
 enum Phase { P_NONE, P_ENTER, P_BATTLE, P_TEAMS, P_GO };
 enum { DRAW_NONE, DRAW_BATTLE, DRAW_TEAMS };
 struct Keys { u16 held = 0, edge = 0; }; // PAD_* bits: down now, and went down this menu frame
 struct Flow {
     Phase phase = P_NONE;
-    bool ready[4] = {};
-    bool gone[4] = {};       // out of the online session: counts as ready
+    bool ready[FLOW_MAX] = {};
+    bool gone[FLOW_MAX] = {}; // out of the online session: counts as ready
     bool go = false;         // TEAM SELECT was left to start the battle (not back to BATTLE SELECT)
     struct Swap { u32 at = 0, old = 0; u8 code[8] = {}; } swaps[2]; // lines that read something else until the menus' frame is over
     int nswaps = 0;
     int players = 0;
     int draw = DRAW_NONE;    // what online_menu_frame adds to this frame
     bool tracking = false;   // held[] is the menu frame before this one
-    u16 held[4] = {};
+    u16 held[FLOW_MAX] = {};
+    bool opened = false;     // the game's lists say every battle is open
+    int quiet = 0;           // menu frames left without any button (QUIET_FRAMES)
+    int shown[2] = {-1, -1}; // players 5 and 6: the colour their picture shows, and its light (FLASH)
+    u32 flash[2] = {WHITE, WHITE};
 } f;
 
-void flow_off() { f.phase = P_NONE; f.tracking = false; g_pad_override.frames = 0; }
+// Online every battle, toy and option is open, whatever the story: the game makes its lists as if every player had
+// finished it (all progress flags set for the call, then back as they were, so no save changes). all = false: the
+// lists as the story has them again. The progress words the call changes on the way are put back too.
+void flow_open(CPU* c, bool all) {
+    if (r32(OPEN_FN) != OPEN_SIG0 || r32(OPEN_FN + 0x18) != OPEN_SIG1 || r32(OPEN_FN + 0xA0) != OPEN_SIG2) {
+        if (all) log_once("onlmenu_open", "online menu: the battle lists are not where they should be\n");
+        f.opened = false;
+        return;
+    }
+    u8 flags[3][8];
+    u8* p[3];
+    for (int i = 0; i < 3; i++) {
+        p[i] = g_ram + ((PROFILES + PROFILE_SIZE * i) & 0x1FFFFF);
+        memcpy(flags[i], p[i], 8);
+        if (all) memset(p[i], 0xFF, 8);
+    }
+    const u32 s60 = r32(SETTINGS + 60), s64 = r32(SETTINGS + 64);
+    { Game g(c); g.call(OPEN_FN, 0, 0, 0, 0); }
+    for (int i = 0; i < 3; i++) memcpy(p[i], flags[i], 8);
+    w32(SETTINGS + 60, s60);
+    w32(SETTINGS + 64, s64);
+    if (all && !f.opened) plog("online menu: every battle, toy and option open\n");
+    if (!all && f.opened) plog("online menu: battles, toys and options as the story has them\n");
+    f.opened = all;
+}
+
+void flow_off(CPU* c) {
+    if (f.phase != P_NONE && !netplay_active()) f.quiet = QUIET_FRAMES;
+    f.phase = P_NONE; f.tracking = false; g_pad_override.frames = 0;
+    if (f.opened && !netplay_active() && !netplay_ghosts()) flow_open(c, false); // they stay open into the battle
+}
 void flow_reset() { f = Flow(); g_pad_override = PadOverride{}; }
 
 // What every player holds and pressed since the last menu frame, as the game reads a pad (the stick is the arrows).
@@ -759,11 +826,15 @@ void flow_read(int n, Keys* in) {
 void flow_apply(int n, const Keys* out) {
     const bool tap = (r8(PAD_RAW + 1) >> 4) == 8;
     for (int p = 0; p < n; p++) {
-        const u32 raw = tap ? PAD_RAW + 2 + 8 * p : PAD_RAW + 34 * p;
+        g_pad_override.buttons[p] = out[p].held;
+        u32 raw = tap ? PAD_RAW + 2 + 8 * p : PAD_RAW + 34 * p;
+        if (p >= 4) { // players 5 and 6: the multitap in port 2
+            if (!tap || (r8(PAD_RAW + 34 + 1) >> 4) != 8) continue;
+            raw = PAD_RAW + 34 + 2 + 8 * (p - 4);
+        }
         w16(raw + 2, (u16)~out[p].held);
         if ((r8(raw + 1) >> 4) == 7) { g_ram[(raw + 6) & 0x1FFFFF] = 0x80; g_ram[(raw + 7) & 0x1FFFFF] = 0x80; }
         w16(PAD_EDGE + 16 * (tap ? p : 4 * p), (u16)(out[p].held & ~out[p].edge));
-        g_pad_override.buttons[p] = out[p].held;
     }
     g_pad_override.frames = OVERRIDE_FRAMES;
 }
@@ -784,6 +855,8 @@ void flow_keep_battle() { // as the game keeps the battle when it starts one: BA
     w16(SETTINGS + 104, r16(BS_TOYS));
     w16(SETTINGS + 106, r16(BS_LIMIT));
     w32(SETTINGS + 108, 1);
+    // as the game's START (MNU 800C9540): else the BATTLE SELECT after TEAM SELECT opens with the GHOSTS from before
+    w32(GHOSTS, r16(BS_TYPE) == 0 ? (u32)(s32)(s16)r16(BS_GHOSTS) : 0);
 }
 
 // A line of the game's text reads something else (7 letters at most) until flow_post
@@ -805,12 +878,19 @@ void flow_pre(CPU* c) {
     f.nswaps = 0;
     f.draw = DRAW_NONE;
     if (r32(HOME_FN) != HOME_SIG0 || r32(HOME_FN + 4) != HOME_SIG1 || r32(MNU_RUN) != 1 || !netplay_active()) {
-        flow_off();
+        flow_off(c);
+        if (f.quiet > 0) { // a press of the session (its START) may still be on the way: the pads are found again first
+            f.quiet--;
+            const Keys none[TS_TEAMS] = {};
+            flow_apply((r8(PAD_RAW + 1) >> 4) == 8 ? TS_TEAMS : 1, none);
+            g_pad_override.frames = 0;
+        }
         return;
     }
     int n = 0;
-    while (n < 4 && g_pads[n].connected) n++;
-    if (n < 2) { flow_off(); return; }
+    while (n < (g_six ? FLOW_MAX : TS_TEAMS) && g_pads[n].connected) n++;
+    if (n < 2) { flow_off(c); return; }
+    const int nt = std::min(n, TS_TEAMS); // the teams on the game's screen: the first four players
     f.players = n;
     const int state = (int)r32(MNU_STATE);
     const Phase was = f.phase;
@@ -825,11 +905,11 @@ void flow_pre(CPU* c) {
         if (state == 0) f.phase = P_ENTER;
         else if (state == 2) f.phase = P_BATTLE;
         else if (state == 1) { f.phase = P_TEAMS; memset(f.ready, 0, sizeof f.ready); memset(f.gone, 0, sizeof f.gone); }
-        else { flow_off(); return; } // a screen that is not part of this: the players' own buttons
+        else { flow_off(c); return; } // a screen that is not part of this: the players' own buttons
     }
     if (f.phase != was) plog("online menu: flow %d (screen %d, %d players)\n", (int)f.phase, state, n);
 
-    Keys in[4], out[4];
+    Keys in[FLOW_MAX], out[FLOW_MAX];
     flow_read(n, in);
     const Keys press_start{PAD_START, PAD_START};
     if (state == 0) { // HOME: on to MULTIPLAYER
@@ -839,27 +919,41 @@ void flow_pre(CPU* c) {
         return;
     }
     if (state == 1) { // TEAM SELECT
-        for (int i = 0; i < 4; i++) {
+        if (g_six) f.draw = DRAW_TEAMS; // the screen's panels are not there (online_ts_hide): the port's from the start
+        for (int i = 0; i < TS_TEAMS; i++) {
             const u32 t = TS_SLOTS + 24 * i;
-            if (i >= n) { w16(t + 14, 0); w16(t + 16, 0); continue; } // no computer teams
+            if (i >= nt) { w16(t + 14, 0); w16(t + 16, 0); continue; } // no computer teams
             if (i == 0 && r16(t + 14) != 2) w16(t + 14, 2);
             w16(t + 18, MAX_STRENGTH);
         }
         w16(TS_CURSOR, 0);
         w32(TS_EDIT, 1);
-        int who[4] = {0, -1, -1, -1};
-        for (int i = 1; i < n; i++) {
+        int who[FLOW_MAX] = {0, -1, -1, -1, -1, -1}; // the pad of player i + 1
+        for (int i = 1; i < nt; i++) {
             who[i] = flow_player(i, n);
             if (who[i] < 0) { flow_apply(n, out); return; } // the menus have not seen every pad yet
         }
-        for (int i = 1; i < n; i++) {
+        for (int i = nt, pad = 0; i < n; i++, pad++) { // players 5 and 6: the pads the screen gave no team
+            for (int k = 0; k < nt; k++) if (who[k] == pad) { pad++; k = -1; }
+            who[i] = pad < n ? pad : -1;
+            if (who[i] < 0) { flow_apply(n, out); return; }
+        }
+        for (int i = 1; i < nt; i++) {
             if (r16(TS_SLOTS + 24 * i + 14) != 2) { // the game lets one team in a frame
                 out[who[i]] = Keys{PAD_CIRCLE, PAD_CIRCLE};
                 flow_apply(n, out);
                 return;
             }
         }
-        for (int i = 0; i < n; i++) w16(TS_SLOTS + 24 * i + 4, 1); // everyone on the colour row
+        for (int i = 0; i < nt; i++) w16(TS_SLOTS + 24 * i + 4, 1); // everyone on the colour row
+        // players 5 and 6 keep a colour none of the screen's teams has, 5 before 6 (their pads reach the game as
+        // nothing held: out[] of them stays empty)
+        u32 taken = 0;
+        for (int i = 0; i < nt; i++) taken |= 1u << (r16(TS_SLOTS + 24 * i + 12) & 15);
+        for (int i = nt; i < n; i++) {
+            int& pick = g_six_pick[i - nt];
+            pick = six_colour(taken | (i > nt && g_six_pick[0] >= 0 ? 1u << g_six_pick[0] : 0), pick, 1);
+        }
         if (f.phase == P_ENTER) { // straight on to the battle
             f.go = false;
             out[0] = press_start;
@@ -875,7 +969,19 @@ void flow_pre(CPU* c) {
             const Keys k = in[who[i]];
             if (k.edge & PAD_CROSS) { f.ready[i] = !f.ready[i]; sound = true; }
             else if ((k.edge & PAD_TRIANGLE) && f.ready[i]) { f.ready[i] = false; sound = true; }
-            if (!f.ready[i]) { out[who[i]] = Keys{(u16)(k.held & arrows), (u16)(k.edge & arrows)}; all = false; }
+            if (f.ready[i]) continue;
+            all = false;
+            if (i < nt) out[who[i]] = Keys{(u16)(k.held & arrows), (u16)(k.edge & arrows)};
+            else if (k.edge & arrows) { // the next colour that way nobody has
+                const int other = n > nt + 1 ? g_six_pick[i == nt ? 1 : 0] : -1, dir = k.edge & PAD_LEFT ? -1 : 1;
+                int& pick = g_six_pick[i - nt];
+                const int to = six_colour(taken | (other >= 0 ? 1u << other : 0), (pick + dir + 9) % 9, dir);
+                if (to >= 0 && to != pick) { pick = to; sound = true; }
+            }
+        }
+        for (int j = 0; j < 2; j++) { // players 5 and 6: a new colour lights the picture up, then it fades as the screen's
+            if (g_six_pick[j] != f.shown[j]) { f.flash[j] = f.shown[j] < 0 ? WHITE : FLASH; f.shown[j] = g_six_pick[j]; }
+            else if (f.flash[j] > FLASH_END && (f.flash[j] -= FLASH_STEP) <= FLASH_END) f.flash[j] = WHITE;
         }
         if (in[0].edge & PAD_TRIANGLE) { f.go = false; out[0] = press_start; }                          // back to the battle
         else if ((in[0].edge & (PAD_START | PAD_CROSS)) && all) { f.go = true; out[0] = press_start; } // the battle starts
@@ -890,6 +996,7 @@ void flow_pre(CPU* c) {
         flow_apply(n, out);
         return;
     }
+    flow_open(c, true); // every frame: the game may make its lists again
     if (in[0].edge & (PAD_CROSS | PAD_START)) { // NEXT
         flow_keep_battle();
         flow_apply(n, out);
@@ -900,7 +1007,7 @@ void flow_pre(CPU* c) {
         g.call(TS_FN, 1, 0, 0, 0);
         return;
     }
-    const u16 own = (u16)~(PAD_TRIANGLE | PAD_CROSS | PAD_START | PAD_CIRCLE);
+    u16 own = (u16)~(PAD_TRIANGLE | PAD_CROSS | PAD_START | PAD_CIRCLE);
     out[0] = Keys{(u16)(in[0].held & own), (u16)(in[0].edge & own)};
     flow_apply(n, out);
     f.draw = DRAW_BATTLE;
@@ -915,6 +1022,34 @@ void flow_post() {
     }
 }
 
+// A player's panel of the six: name, picture, the arrows while its colour can still change, HOST / READY / LEFT
+void six_panel(Prims& p, Game& g, int i, int cx, int ty) {
+    const u32 t = TS_SLOTS + 24 * i;
+    const bool screen = i < TS_TEAMS; // one of the screen's teams: its name, colour and light are the game's
+    const int k = screen ? (s16)r16(t + 12) : g_six_pick[i - TS_TEAMS];
+    if (screen) g.text(FONT12, cx, ty, TS_NAMES + 13 * i, F_CENTRED);
+    else {
+        char name[16];
+        snprintf(name, sizeof name, "PLAYER %d", i + 1);
+        g.text(FONT12, cx, ty, name, F_CENTRED);
+    }
+    const int px = cx - SIX_PIC_W / 2, py = ty + SIX_PIC_DY;
+    if (k >= 0 && k < 9) {
+        const Sprite s = sprite(SPR_PICTURE + k);
+        p.quad(s.tpage, s.clut, s.u, s.v, s.w, s.h, px, py, SIX_PIC_W, SIX_PIC_H,
+               screen ? r32(t + 8) & 0xFFFFFF : f.flash[i - TS_TEAMS]);
+    }
+    const int ty2 = py + SIX_PIC_H + SIX_TAG_DY;
+    if (i == 0) g.text(FONT8, cx, ty2, "HOST", F_CENTRED, rgb(224, 112, 24));
+    else if (f.gone[i]) g.text(FONT8, cx, ty2, "LEFT", F_CENTRED, rgb(160, 160, 160));
+    else if (f.ready[i]) g.text(FONT8, cx, ty2, "READY", F_CENTRED, rgb(112, 208, 96));
+    if (f.gone[i] || (i > 0 && f.ready[i])) return;
+    const Sprite l = sprite(SPR_LEFT), r = sprite(SPR_RIGHT);
+    const int ay = py + (SIX_PIC_H - l.h) / 2;
+    p.sprite(l.tpage, l.clut, l.u, l.v, l.w, l.h, px - SIX_ARROW_GAP - l.w, ay);
+    p.sprite(r.tpage, r.clut, r.u, r.v, r.w, r.h, px + SIX_PIC_W + SIX_ARROW_GAP, ay);
+}
+
 // DrawOTag of a frame of the two screens: who is ready, and what to do
 void flow_draw(CPU* c) {
     const int what = f.draw;
@@ -926,8 +1061,19 @@ void flow_draw(CPU* c) {
     if ((r32(c->r[5]) & 0xFFFFFF) != (env & 0xFFFFFF)) return;
     {
         Game g(c);
-        if (what == DRAW_BATTLE) g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y, "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
-        else {
+        if (what == DRAW_BATTLE)
+            g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y,
+                   g_six && r16(BS_ROW) == 0 ? "5 OR 6 PLAYERS: NO CAPTURE" : "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
+        else if (g_six) { // five or six: the port's panels
+            bool all = true;
+            const int n = f.players;
+            for (int i = 0; i < n; i++) {
+                const int row = i / 3, in_row = row == 0 ? std::min(n, 3) : n - 3;
+                six_panel(p, g, i, SIX_X + SIX_DX * (i % 3) + (in_row == 2 ? SIX_DX / 2 : 0), SIX_Y[row]);
+                if (i > 0 && !f.ready[i]) all = false;
+            }
+            g.text(FONT8, FLOW_HINT_X, FLOW_TEAMS_HINT_Y, all ? "PLAYER 1 CAN START THE BATTLE" : "PICK A COLOUR AND GET READY", F_CENTRED);
+        } else {
             bool all = true;
             for (int i = 0; i < f.players; i++) {
                 const u32 t = TS_SLOTS + 24 * i;
@@ -989,6 +1135,11 @@ void online_flow_pre(CPU* c) { flow_pre(c); }
 void online_flow_post(CPU*) { flow_post(); }
 void online_flow_reset() { flow_reset(); }
 bool online_flow_idle() { return f.phase == P_NONE; }
+// The recompiler's entry hooks (recomp.cpp) on TEAM SELECT: in a session nobody picks a strength (full for all), so
+// no stars; with 5 or 6 players the screen's panels and arrows (the calls from its team loop and its panel loop, by
+// their return address) are not drawn, flow_draw has all six.
+bool online_no_stars() { return netplay_active(); }
+bool online_ts_hide(u32 ra) { return g_six && ((ra >= 0x800C7FA4u && ra <= 0x800C8660u) || (ra >= 0x800C877Cu && ra <= 0x800C89D0u)); }
 bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
 
 void online_menu_frame(CPU* c) {

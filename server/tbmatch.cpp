@@ -1,4 +1,4 @@
-// tbmatch - matchmaking, introducer and relay server for Team Buddies online play (2-4 players).
+// tbmatch - matchmaking, introducer and relay server for Team Buddies online play (2-6 players).
 //
 // One UDP port. A game asks for a quick match (fullest open public room with the same build and
 // disc, or a new one it hosts), a private room (short code to share) or a room by code. Members
@@ -14,8 +14,8 @@
 // Logs carry counts only, never addresses, tickets or keys.
 //
 // Build (Linux): g++ -std=c++17 -O2 -Wall -Wextra -static -o tbmatch tbmatch.cpp
-// Run:           TBMATCH_KEY_FILE=/data/tbmatch.key tbmatch [--port 7846]
-// Health:        tbmatch --health [--port 7846]      (exit 0 = a local PING got its PONG)
+// Run:           TBMATCH_KEY_FILE=/data/tbmatch.key tbmatch [--port 7847]
+// Health:        tbmatch --health [--port 7847]      (exit 0 = a local PING got its PONG)
 #include "tbmatch_proto.h"
 
 #include <algorithm>
@@ -61,8 +61,10 @@ const size_t MAX_ROOMS = 4096;
 const int MAX_MEMBERS_PER_IP = 16; // generous: CGNAT puts many players behind one IP
 const double CTRL_RATE = 20, CTRL_BURST = 40;            // control packets/s per IP
 const double JOINFAIL_RATE = 0.2, JOINFAIL_BURST = 10;   // wrong room codes per IP
-const double RELAY_PPS = 400, RELAY_PPS_BURST = 800;     // per sending member
-const double RELAY_BPS = 256 * 1024, RELAY_BPS_BURST = 512 * 1024;
+// relayed packets per sending member. The host (member 0) has more: it sends to every other player, and passes on
+// what two players who cannot reach each other send (6 players, all relayed: about 1500 packets/s).
+const double RELAY_PPS = 400, RELAY_PPS_BURST = 800, RELAY_HOST_PPS = 1800, RELAY_HOST_PPS_BURST = 3600;
+const double RELAY_BPS = 256 * 1024, RELAY_BPS_BURST = 512 * 1024, RELAY_HOST_BPS = 512 * 1024, RELAY_HOST_BPS_BURST = 1024 * 1024;
 const size_t LIMIT_SLOTS = 1 << 16; // per-IP buckets, indexed by keyed hash (fixed memory)
 
 volatile sig_atomic_t g_stop = 0;
@@ -440,7 +442,7 @@ void on_find(const uint8_t* buf, const Endpoint& from, uint64_t t) {
             RoomS& c = kv.second;
             if (!c.is_public || c.state != ROOM_LOBBY || c.build != f.build || c.disc != f.disc) continue;
             int n = c.count();
-            if (n >= ROOM_SLOTS) continue;
+            if (n >= QUICK_SLOTS) continue;
             bool self = false; // a stale membership of this same socket (new ticket) must not pair with itself
             for (const Member& m : c.m) self |= m.used && m.pub == from;
             if (self) continue;
@@ -472,7 +474,7 @@ void on_find(const uint8_t* buf, const Endpoint& from, uint64_t t) {
                 if (again == g_rooms.end()) return send_error(f.ticket, ERR_ROOM_CLOSED, from);
                 r = &again->second;
             }
-        if (r->count() >= ROOM_SLOTS) return send_error(f.ticket, ERR_ROOM_FULL, from);
+        if (r->count() >= (r->is_public ? QUICK_SLOTS : ROOM_SLOTS)) return send_error(f.ticket, ERR_ROOM_FULL, from);
     }
 
     int s = add_member(*r, f.ticket, from, f.lan, t);
@@ -596,8 +598,9 @@ void on_relay_data(uint8_t* buf, size_t n, const Endpoint& from, uint64_t t) {
         g_st.bad_mac++;
         return;
     }
-    if (!seq_accept(a, d.seq) || !a.pps.take(RELAY_PPS, RELAY_PPS_BURST, t) ||
-        !a.bps.take(RELAY_BPS, RELAY_BPS_BURST, t, (double)n)) {
+    const bool host = d.from == 0;
+    if (!seq_accept(a, d.seq) || !a.pps.take(host ? RELAY_HOST_PPS : RELAY_PPS, host ? RELAY_HOST_PPS_BURST : RELAY_PPS_BURST, t) ||
+        !a.bps.take(host ? RELAY_HOST_BPS : RELAY_BPS, host ? RELAY_HOST_BPS_BURST : RELAY_BPS_BURST, t, (double)n)) {
         g_st.relay_drop++;
         return;
     }

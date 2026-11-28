@@ -25,6 +25,7 @@ struct Notice {
     std::vector<Line> lines;
     long long from = 0, until = 0;   // plat_ticks()
     unsigned id = 0;
+    bool status = false;             // notice_status's: its text changes in place
 };
 
 std::mutex s_mtx;
@@ -88,7 +89,7 @@ void notice_show(const char* text, int seconds) {
     const long long now = plat_ticks(), hz = plat_tick_hz();
     std::lock_guard<std::mutex> lk(s_mtx);
     for (Notice& n : s_shown)
-        if (n.key == text) { // already there: no second one
+        if (!n.status && n.key == text) { // already there: no second one
             const long long fade = hz * FADE_OUT_MS / 1000;
             if (n.until - now > fade) n.until = std::max(n.until, now + seconds * hz);
             else { n.from = now; n.until = now + seconds * hz; }
@@ -100,6 +101,36 @@ void notice_show(const char* text, int seconds) {
     if (n.lines.empty()) return;
     n.from = now;
     n.until = now + seconds * hz;
+    n.id = s_next_id++;
+    if (s_shown.size() >= MAX_SHOWN) s_shown.erase(s_shown.begin());
+    s_shown.push_back(std::move(n));
+}
+
+void notice_status(const char* text) {
+    const long long now = plat_ticks(), hz = plat_tick_hz(), fade = hz * FADE_OUT_MS / 1000;
+    std::lock_guard<std::mutex> lk(s_mtx);
+    auto it = std::find_if(s_shown.begin(), s_shown.end(), [](const Notice& n) { return n.status; });
+    if (!text || !*text) { // fades out from where it is
+        if (it != s_shown.end()) it->until = std::min(it->until, now + fade);
+        return;
+    }
+    if (it != s_shown.end() && it->until - now > fade) { // up: the text changes in place, no fade
+        if (it->key != text) {
+            it->key = text;
+            it->lines = layout(text);
+            it->id = s_next_id++; // drawn again
+        }
+        it->until = now + 2 * hz;
+        return;
+    }
+    if (it != s_shown.end()) s_shown.erase(it); // fading out: a new one
+    Notice n;
+    n.key = text;
+    n.lines = layout(text);
+    if (n.lines.empty()) return;
+    n.status = true;
+    n.from = now;
+    n.until = now + 2 * hz;
     n.id = s_next_id++;
     if (s_shown.size() >= MAX_SHOWN) s_shown.erase(s_shown.begin());
     s_shown.push_back(std::move(n));

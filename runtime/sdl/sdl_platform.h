@@ -14,6 +14,7 @@ bool sdl_present_image(const u32* rgba, int w, int h, int stride, bool enabled);
 // if one is due and present; false when minimized. sdl_present_texture also waits for the next vblank (frame
 // pacing, input).
 bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, float u1, float v1, int native_h, bool enabled);
+void sdl_reshow(bool shot); // the last sdl_show again (platform_reshow)
 void sdl_present_texture(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, float u1, float v1, int native_h, bool enabled);
 // the command buffer of the frame being built (acquired on first use): the renderer records into it, the
 // presenter submits it. sdl_submit submits it early, wait = until the GPU has run it (readbacks).

@@ -35,9 +35,6 @@ memcards/
 *.mcd
 *.mcd.migrated
 
-# local tooling: the maintainer's test harness and agent settings stay on their PC
-/.claude/
-
 # the maintainer's deployment of the online server (Docker files and its notes) stays on their PC;
 # the server source (tbmatch.cpp, tbmatch_proto.h) is in the repo
 /server/Dockerfile

@@ -93,13 +93,13 @@ void netplay_dialog() {
     s_dlg = CreateWindowExA(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, "TBOnlineDialog", "Play online", WS_POPUP | WS_CAPTION | WS_SYSMENU,
                             0, 0, W, H, game_hwnd(), nullptr, GetModuleHandle(nullptr), nullptr);
     child(s_dlg, "BUTTON", "Host a game (you are player 1)", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 16, 14, 420, 22, ID_HOST);
-    child(s_dlg, "BUTTON", "Join a game (you are player 2, 3 or 4)", BS_AUTORADIOBUTTON | WS_TABSTOP, 16, 40, 420, 22, ID_JOIN);
+    child(s_dlg, "BUTTON", "Join a game (you are player 2 to 6)", BS_AUTORADIOBUTTON | WS_TABSTOP, 16, 40, 420, 22, ID_JOIN);
     child(s_dlg, "STATIC", "Host address:", SS_LEFT, 36, 74, 100, 20, 0);
     child(s_dlg, "EDIT", g_settings.online_address.c_str(), ES_AUTOHSCROLL | WS_TABSTOP, 140, 70, 296, 24, ID_ADDR);
     child(s_dlg, "STATIC", "Port (UDP):", SS_LEFT, 36, 106, 100, 20, 0);
     child(s_dlg, "EDIT", std::to_string(g_settings.online_port).c_str(), ES_NUMBER | WS_TABSTOP, 140, 102, 80, 24, ID_PORT);
     child(s_dlg, "STATIC",
-          "The waiting room opens in the game; the host starts once 2 to 4 players are in. Everyone needs the same "
+          "The waiting room opens in the game; the host starts once 2 to 6 players are in. Everyone needs the same "
           "disc image and the same version of this port. The host's router port is opened automatically when "
           "it supports UPnP; otherwise forward the UDP port to the host's PC.",
           SS_LEFT, 16, 136, 420, 70, 0);

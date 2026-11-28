@@ -97,7 +97,8 @@ static void check_disc() {
     static long long last_time;
     const std::wstring path = plat::from_ini_path(g_settings.disc);
     const plat::FileInfo fa = g_settings.disc.empty() ? plat::FileInfo() : plat::file_info(path);
-    if (fa.exists && s_disc.state != 0 && last_path == g_settings.disc && last_time == fa.mtime) return;
+    // only a playable result is kept: a missing track file may have been added since
+    if (fa.exists && (s_disc.state == 1 || s_disc.state == 2) && last_path == g_settings.disc && last_time == fa.mtime) return;
     last_path = g_settings.disc;
     last_time = fa.mtime;
     s_disc = DiscInfo();
@@ -242,6 +243,7 @@ void app_disc_chosen(const std::wstring& path) {
 // ---------------------------------------------------------------- game process
 static void play() {
     if (s_game) return;
+    if (s_update == UPD_INSTALLING || s_update == UPD_RESTARTING) return; // the game's files may be mid-swap
     const std::wstring exe = s_dir + plat::kGameExe;
     if (!exists(exe)) { snack(std::wstring(plat::kGameExe) + L" is missing from this folder."); return; }
     if (s_disc.state == 3 || s_disc.state == 0) { s_play_after_choose = true; choose_disc(); return; }
@@ -459,8 +461,8 @@ static void update_panel() {
         float share = s_update == UPD_RESTARTING || phase != UPH_DOWNLOAD ? 1.0f : total > 0 ? (float)std::min(1.0, (double)done / total) : 0.0f;
         fill(bar, col::alpha(ink, 0.24f), 2);
         if (share > 0) fill({bar.x, bar.y, std::max(4.0f, bar.w * anim(ID_UPDATE_BAR, share, 12)), bar.h}, col::tertiary, 2);
-        wchar_t detail[64];
-        if (s_update == UPD_RESTARTING) swprintf(detail, 64, L"Restarting…");
+        wchar_t detail[64] = L"Restarting…"; // not by swprintf: on macOS it fails on a non-ASCII character
+        if (s_update == UPD_RESTARTING) {}
         else if (phase == UPH_CHECK) swprintf(detail, 64, L"Checking the files");
         else if (phase == UPH_REPLACE) swprintf(detail, 64, L"Replacing the files");
         else if (total > 0) swprintf(detail, 64, L"%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
@@ -761,7 +763,12 @@ static void page_settings() {
     }
     case 1: {
         std::vector<std::wstring> dm = {L"Window", L"Borderless", L"Fullscreen"};
-        if (segmented(ID_DISPLAY, row(0, L"Display", L"F11 or Alt+Enter switches in game", segmented_width(dm)), dm, s.display)) save();
+#ifdef __APPLE__ // macOS keeps F11 for itself
+        const wchar_t* const full_key = L"Option+Return switches in game";
+#else
+        const wchar_t* const full_key = L"F11 or Alt+Enter switches in game";
+#endif
+        if (segmented(ID_DISPLAY, row(0, L"Display", full_key, segmented_width(dm)), dm, s.display)) save();
         if (s.display == DISPLAY_WINDOW) {
             std::vector<std::wstring> ws;
             int wv = -1;
@@ -1031,10 +1038,14 @@ void app_activated() {
 }
 
 void app_key_enter() {
-    if (!ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play();
+    if (!ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play(); // play() refuses during an update
 }
 
-// not while files are being swapped (a second or so)
-bool app_can_close() { return !(s_update == UPD_INSTALLING && s_progress.phase == UPH_REPLACE); }
+// not while files are being swapped (a second or so). Closing claims the gate, so an install that reaches the
+// swap afterwards stops instead of being cut off inside it.
+bool app_can_close() {
+    int gate = UPG_IDLE;
+    return s_progress.gate.compare_exchange_strong(gate, UPG_CLOSING) || gate == UPG_CLOSING;
+}
 
 void app_shutdown() { SDL_Quit(); }
