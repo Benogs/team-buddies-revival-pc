@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 - 2026-11-29
 
 ### Added
 - Battle Hill can now be played online with 3 or 4 players in Death Match. Everyone needs this update to
