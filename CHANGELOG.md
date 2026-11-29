@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 - 2026-11-29
 
 ### Added
 - Analog stick: buddies walk in any direction with a controller's left stick, not only in 8. Switch it off
