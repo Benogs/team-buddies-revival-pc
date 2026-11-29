@@ -76,17 +76,12 @@ static void draw_xbox(Graphics& g, int id, float w, float h) {
 }
 
 // keyboard: light key cap with the key that is mapped to the button
-static void draw_key(Graphics& g, int id, float w, float h) {
-    const wchar_t* text = nullptr;
-    float size = 150;
-    switch (id) {
-    case ICON_CROSS: text = L"Z"; break;
-    case ICON_CIRCLE: text = L"X"; break;
-    case ICON_SQUARE: text = L"A"; break;
-    case ICON_TRIANGLE: text = L"S"; break;
-    case ICON_START: text = L"ENTER"; size = 84; break;
-    default: return;
-    }
+static bool draw_key(Graphics& g, int id, float w, float h) {
+    float size;
+    const char* cap = icon_key_cap(id, w, size);
+    if (!cap) return false;
+    wchar_t text[8] = {};
+    for (int i = 0; i < 7 && cap[i]; i++) text[i] = (unsigned char)cap[i];
     float m = 14, x = m, y = m, cw = w - 2 * m, ch = h - 2 * m, r = 40;
     GraphicsPath base, top;
     rounded_rect(base, x, y, cw, ch, r);
@@ -97,6 +92,7 @@ static void draw_key(Graphics& g, int id, float w, float h) {
     g.FillPath(&face, &top);
     g.DrawPath(&rim, &base);
     label(g, text, w / 2, y + 10 + (ch - 40) / 2, size, Color(255, 24, 24, 28), Color(0, 0, 0, 0), 0);
+    return true;
 }
 
 void icon_atlas_build() {
@@ -120,7 +116,8 @@ void icon_atlas_build() {
                 g.TranslateTransform((float)(id * CELL), (float)(row * CELL));
                 g.ScaleTransform(1.0f / a, 1.0f);
                 bool known = id <= ICON_START;
-                if (known) (row == 0 ? draw_xbox : draw_key)(g, id, w, h);
+                if (known && row == 0) draw_xbox(g, id, w, h);
+                if (known && row == 1) known = draw_key(g, id, w, h);
                 has[row][id] = known;
                 g.Restore(saved);
             }

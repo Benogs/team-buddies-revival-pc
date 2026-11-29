@@ -1,6 +1,7 @@
 // main_linux.cpp - TeamBuddiesLauncher on Linux and macOS: an SDL3 window with the launcher's own title bar (drawn by
 // ui_soft.cpp), and the system calls of plat.h on POSIX; the launcher itself is app.cpp, shared with Windows.
 #include "../plat.h"
+#include "keys.h"
 #include "../ui.h"
 #include "platform_compat.h"
 #include "sdl/app_icon.h"
@@ -317,8 +318,16 @@ static void handle(const SDL_Event& e) {
         s_dirty = true;
         break;
     case SDL_EVENT_KEY_DOWN:
+        if (!e.key.repeat && app_key_capture(key_by_sdl(e.key.key), e.key.key == SDLK_ESCAPE)) { s_dirty = true; break; }
         if (e.key.key == SDLK_ESCAPE) ui::in.escape = true;
         if ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && !e.key.repeat) app_key_enter();
+        else {
+            const SDL_Keycode k = e.key.key;
+            const int nk = k == SDLK_TAB ? ((e.key.mod & SDL_KMOD_SHIFT) ? NK_PREV : NK_NEXT) : k == SDLK_LEFT ? NK_LEFT
+                : k == SDLK_RIGHT ? NK_RIGHT : k == SDLK_UP ? NK_UP : k == SDLK_DOWN ? NK_DOWN : k == SDLK_PAGEUP ? NK_PAGE_UP
+                : k == SDLK_PAGEDOWN ? NK_PAGE_DOWN : k == SDLK_SPACE && !e.key.repeat ? NK_CHOOSE : -1;
+            if (nk >= 0) app_key_nav(nk);
+        }
         s_dirty = true;
         break;
     default:

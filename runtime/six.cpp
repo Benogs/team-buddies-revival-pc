@@ -46,6 +46,7 @@ namespace {
 const u32 CFG = 0x8004B394u;    // match setup: u16 +0 views, +2 human players, +4 teams, u32 +8 split layout
 const u32 TEAMS = 0x800BAC58u, TEAM_SIZE = 228;   // +0 colour, +16 lost, +84 in the battle
 const u32 BASES = 0x8000A000u, SPAWN = 0x8000A200u, HUMANS = 0x8000A400u, HUMAN_SIZE = 316, KILLS = 0x8000B300u;
+const u32 KILL_ROWS = 0x8000B080u;   // the game's kill rows (800B9B6C) for six teams (recomp.cpp k_moves)
 const u32 OPTIONS = 0x8004A9C4u, OPTIONS6 = 0x8000B340u;   // a player: u32 +12 button layout, +28 vibration, u8 +80 +84 camera
 const u32 GROUND = 0x800BB3F4u, FRAMES = 0x800BB3FCu, ANIMS = 0x800BB400u, ANIM_COUNT = 0x800BB404u, PAD_FRAMES = 0x8000B400u;
 const u32 PADS = 0x8004A904u, PAD_STATUS = 0x8004A994u, PAD_FLAGS = 0x8004A98Cu;   // 16 bytes a pad; a byte a pad
@@ -128,12 +129,14 @@ void base_pad(u32 k, const s16* from, const s16* to) {
     mem_write32(ANIM_COUNT, n + add);
 }
 
-// Where players 5 and 6 live: the corner of the base, its house and its flag pole (x, z, turn), and the middle of its
-// crate drop zone (0, 0: none; on the maps that have no zone for each of their own bases).
+// Where players 5 and 6 live (3 to 6 on a two-player map): the corner of the base, its house and its flag pole (x, z,
+// turn), and the middle of its crate drop zone (0, 0: none; on the maps that have no zone for each of their own bases).
 struct Home { s16 x, z, house[3], pole[3], zone[2]; };
-// x, z: the corner of the map's first base. The added drop zones are squares of side x side ground cells (256 units
-// each) with the crate settings of the map's zone `like`.
-struct Map { s16 x, z; Home home[2]; u8 like, side; };
+const int HOMES = 4;
+// x, z: the corner of the map's first base (0, 0: Four Fords, whose first base is Quarry's: picked by the map). The
+// added drop zones are squares of side x side ground cells (256 units each) with the crate settings of the map's zone
+// `like`. A home's corner is never 0, 0 (corners are 256 + n * 512): the rows with 2 homes end there.
+struct Map { s16 x, z; Home home[HOMES]; u8 like, side; };
 const Map MAPS[] = {
     {-5888, 5376, {{5376, -2304, {9984, 0, 0}, {9984, -1792, 3072}},   // Quarrelsome Quarry
      {-5888, 1280, {-9728, 0, 2048}, {-9984, 1792, 1024}}}},
@@ -157,8 +160,19 @@ const Map MAPS[] = {
      {-7936, 2304, {-10752, 7168, 0}, {-8960, 7680, 0}}}},
     {-5376, 4864, {{-256, 4864, {512, 9216, 0}, {-1280, 8192, 2560}},   // A Nile-ation (Domination)
      {-256, -5376, {0, -10752, 0}, {-1792, -9728, 1536}}}},
+    {3328, 2816, {{-256, 4864, {-2304, 3584, 0}, {-2304, 5376, 1024}},   // Battle Hill (two players): a ring of six
+     {256, -4864, {3072, -6400, 0}, {3072, -4608, 1024}},                // around the middle with the map's own two,
+     {-3840, 1792, {-6656, 2304, 0}, {-5120, 512, 3584}},                // each across from another
+     {3840, -1792, {9728, -1536, 0}, {8448, 256, 1536}}}},
+    {0, 0, {{-12032, 13056, {-12288, 11264, 2048}, {-10496, 11264, 0}, {-9984, 12800}},   // Four Fords: the outer
+     {11520, -13568, {12288, -11264, 0}, {10496, -11264, 2048}, {9984, -12800}}}, 1, 4},  // corners NW and SE
 };
-const int HOMES = 4;
+// Four Fords: trees that move aside for bases 5 and 6 (the base, 0 or 1, x, z, then where to; the same ground height):
+// those where the houses go, and the two pines in front of base 6's pad (the view looks north)
+const s16 FORDS_TREES[][5] = {
+    {0, -13696, 10688, -14400, 9472}, {0, -11904, 10816, -12928, 7552}, {0, -13056, 11840, -14400, 7552},
+    {1, 13696, -10752, 14400, -9984}, {1, 11776, -10816, 12928, -7552}, {1, 12736, -11584, 14400, -7552},
+    {1, 10688, -14592, 12416, -9216}, {1, 11648, -15040, 14336, -11264}};
 
 // Map variants: the Death Match maps with the ground, bases, houses, flag poles and crate drop zones a player laid out
 // in the map editor (map_variants.inc, our data: it names the level's own vertices, half-cells, cells and objects by
@@ -179,7 +193,7 @@ struct MapVariant {
 #include "map_variants.inc"
 
 const MapVariant* variant() {
-    if (!g_six || mem_read16(CFG + 18) != 1) return nullptr;
+    if (!g_six || mem_read16(CFG + 18) != 1 || extra_on()) return nullptr;   // Four Fords is level 8 too
     const u16 level = mem_read16(CFG + 16);
     for (const MapVariant& v : VARIANTS)
         if (v.level == level) return &v;
@@ -190,13 +204,14 @@ const MapVariant* variant() {
 // and what their drop zones are like
 int homes(int x, int z, Home* h, int* houses, int* like = nullptr, int* side = nullptr) {
     int n = 0, k = 0, l = 0, s = 0;
+    if (extra_on()) x = z = 0;
     for (const Map& q : MAPS)
         if (q.x == x && q.z == z) {
-            for (n = 0; n < 2; n++) h[n] = q.home[n];
+            for (n = 0; n < HOMES && (q.home[n].x || q.home[n].z); n++) h[n] = q.home[n];
             l = q.like; s = q.side;
         }
-    if (const MapVariant* v = variant(); v && n == 2)
-        for (int i = 0; i < 2; i++) {
+    if (const MapVariant* v = variant(); v && n >= 2)
+        for (int i = 0; i < n && v->own + i < 6; i++) {
             h[i].x = v->base[v->own + i][0]; h[i].z = v->base[v->own + i][1];
             for (int a = 0; a < 3; a++) h[i].house[a] = v->obj[v->own + i][0][a], h[i].pole[a] = v->obj[v->own + i][1][a];
         }
@@ -573,6 +588,15 @@ void six_objects(CPU* c) {
     int n = 0;
     homes((s16)mem_read16(list + 4), (s16)mem_read16(list + 6), h, &n);
     if (n > teams() - (int)bases) n = teams() - (int)bases;
+    for (const auto& t : FORDS_TREES)   // Four Fords: room for the added houses, base 6's pad in view
+        if (extra_on() && t[0] < n)
+            for (int i = 0; i < s_own_objects; i++) {
+                const u32 r = recs + (u32)i * 20;
+                if (mem_read16(r + 4) != (u16)((t[1] + 16384) >> 6) || mem_read16(r + 8) != (u16)((16384 - t[2]) >> 6)) continue;
+                mem_write16(r + 4, (u16)((t[3] + 16384) >> 6));
+                mem_write16(r + 8, (u16)((16384 - t[4]) >> 6));
+                plog("six: Four Fords: tree %d from %d,%d to %d,%d\n", i, t[1], t[2], t[3], t[4]);
+            }
     u32 src[2] = {};
     for (int i = 0; i < s_own_objects; i++) {
         const u32 r = recs + (u32)i * 20, m = mem_read16(r);
@@ -598,10 +622,31 @@ void six_objects(CPU* c) {
 // ENG 800A5CB8 and 800A5DF4, the loop over the records (s2; s3 = its index): the added ones, then on in the level's data
 void six_record(CPU* c) { if (s_houses && (int)c->r[19] == s_own_objects) { s_resume = c->r[18]; c->r[18] = RECORDS; } }
 void six_records_end(CPU* c) { if (s_resume) { c->r[18] = s_resume; s_resume = 0; } }
+// Four Fords: an added house stands on ground made flat under it (5 x 5 vertices, 2048 wide), at the height most of
+// them have (a tie: the middle's)
+void house_flat(int x, int z) {
+    const u32 g = mem_read32(HEIGHTS);
+    const int i = (x + 16384) >> 9, j = (z + 16384) >> 9;
+    if (!g || i < 2 || j < 2 || i > 62 || j > 62) return;
+    auto at = [&](int k) { return g + (u32)((j + k / 5 - 2) * 65 + i + k % 5 - 2) * 8; };   // k: 0..24, row by row
+    const u16 mid = mem_read16(at(12));
+    u16 y = mid;
+    int most = 0;
+    for (int k = 0; k < 25; k++) {
+        const u16 v = mem_read16(at(k));
+        int n = 0;
+        for (int m = 0; m < 25; m++)
+            if (mem_read16(at(m)) == v) n++;
+        if (n > most || (n == most && v == mid)) { most = n; y = v; }
+    }
+    for (int k = 0; k < 25; k++) mem_write16(at(k), y);
+}
+
 // ENG 800A61FC, before the objects' shapes are made: the ground is there now
 void six_ground() {
     for (int k = 0; k < s_houses * 2; k++) {
         const u32 o = object(s_own_objects + k);
+        if (!(k & 1) && extra_on()) house_flat((s16)mem_read16(o + 8), (s16)mem_read16(o + 12));
         mem_write16(o + 10, (u16)ground((s16)mem_read16(o + 8), (s16)mem_read16(o + 12)));
         plog("six: added %s at %d,%d,%d turn %u\n", k & 1 ? "flag pole" : "house", (s16)mem_read16(o + 8), (s16)mem_read16(o + 10),
              (s16)mem_read16(o + 12), mem_read16(o + 18));
@@ -943,6 +988,48 @@ void six_kill(CPU* c) { if (c->r[16] >= 4) c->r[3] = KILLS + c->r[5] * 8 + (c->r
 u32 six_kills(CPU* c) { return c->r[16] >= 4 ? mem_read16(KILLS + c->r[22] * 8 + (c->r[16] & 3) * 2) : mem_read16(c->r[17]); }
 void six_kill_reset() { for (u32 i = 0; i < 64; i += 4) mem_write32(KILLS + i, 0); }
 
+// ENG 80078600, the awards at the end of a battle, for five or six teams: the game's own has arrays of four in its
+// frame. The same scores out of the kill rows (KILL_ROWS: 44 bytes a team, u16; +0 the kills of teams 1-4, victims 5
+// and 6 in KILLS) and the same choice: three rounds, each gives the highest score above 5000 of all awards and teams to
+// that team (its first free slot of three at +38) and takes that award from the others.
+void six_awards(u32 n) {
+    if (n < 2 || !mem_read16(CFG + 18)) return;
+    if (n > 6) n = 6;
+    auto f = [](u32 t, u32 at) { return (u32)mem_read16(KILL_ROWS + t * 44 + at); };
+    auto kills = [&](u32 t, u32 v) { return v < 4 ? f(t, v * 2) : (u32)mem_read16(KILLS + t * 8 + (v & 3) * 2); };
+    for (u32 t = 0; t < n; t++)
+        for (u32 k = 0; k < 3; k++) mem_write16(KILL_ROWS + t * 44 + 38 + k * 2, 0xFFFF);
+    u32 score[11][6] = {};   // u32: the game's sums wrap the same way, and are compared signed
+    for (u32 t = 0; t < n; t++) {
+        u32 all = 0, others = 0;
+        for (u32 v = 0; v < n; v++) { all += kills(t, v); if (v != t) others += kills(t, v); }
+        score[0][t] = 400 * f(t, 36) + 2000 * kills(t, t);
+        score[1][t] = 30 * f(t, 28) + 8 * f(t, 14) - (u32)((s32)score[0][t] / 2);
+        score[2][t] = 1800 * others - 6000 * f(t, 26);
+        score[3][t] = 200 * f(t, 10) + 90 * f(t, 14);
+        score[4][t] = f(t, 8) + 1000 * all + 600 * f(t, 26) + 800 * f(t, 32) + 800 * f(t, 34);
+        score[5][t] = 3000 * f(t, 32);
+        score[6][t] = 5000 + 1000 * f(t, 24) - 1000 * f(t, 22) - 2000 * others;
+        score[7][t] = 500 * f(t, 22) - 500 * f(t, 24) + 1000 * others;
+        score[8][t] = 700 * f(t, 16) + 2500 * f(t, 30);
+        score[9][t] = 40 * f(t, 18);
+        score[10][t] = 40 * f(t, 20);
+    }
+    for (int round = 0; round < 3; round++) {
+        s32 best = 5000;
+        int award = -1, team = -1;
+        for (int a = 0; a < 11; a++)
+            for (u32 t = 0; t < n; t++)
+                if ((s32)score[a][t] > best) { best = (s32)score[a][t]; award = a; team = (int)t; }
+        if (award < 0) continue;
+        for (u32 t = 0; t < n; t++) score[award][t] = 0;
+        for (u32 k = 0; k < 3; k++) {
+            const u32 slot = KILL_ROWS + (u32)team * 44 + 38 + k * 2;
+            if (mem_read16(slot) == 0xFFFF) { mem_write16(slot, (u16)award); break; }
+        }
+    }
+}
+
 // The options have room for four players. Rows 5 and 6 at the same offsets in the copy at OPTIONS6 do not overlap;
 // this is what to add to the address of a row.
 u32 six_options(u32 player) { return player - 4 < 2 ? OPTIONS6 - OPTIONS : 0; }
@@ -994,9 +1081,33 @@ bool six_full() {
     return full;
 }
 
-// MNU 800CC158, the search for an open map of battle type `type` (CFG +18 numbering): the types five or six teams can
-// play. CAPTURE (2) adds four neutral groups after the teams, and the table of teams has room for eight.
-bool six_type_open(u32 type) { return type != 2; }
+// ENG 8006D0B8, the teams of a level: CAPTURE (CFG +18 = 2) adds the level's neutral groups (four) after the teams.
+// With g_six they start at team 6 and the table of teams holds eight, so two of them: six_groups(n) is the number of
+// groups the game sets up out of n, and six_dropped(g) skips the level's entries of the others (recomp.cpp patches).
+const u32 SIX_GROUPS = 2;
+static bool capture() { return mem_read16(CFG + 18) == 2; }
+u32 six_groups(u32 n) { return capture() && n > SIX_GROUPS ? SIX_GROUPS : n; }
+bool six_dropped(u32 group) { return capture() && group >= SIX_GROUPS; }
+// GAME 800EA498, a unit in a zone: the zone's list of teams (+68) and its mask (+6) use the four-player numbers of
+// the neutral teams (4 to 7). With g_six they are 6 and 7: the number the zone is checked with is the one they have
+// with four players. The players' teams are turned away before (zone +84 = 6: team below the player count).
+u32 six_zone_team(u32 t) { return capture() && t >= 6 && t < 8 ? t - 2 : t; }
+
+// MNU 800CC0C0, BATTLE SELECT's list of maps is in (file 2): for each map from +4 a u16 count and a u16 first record,
+// records of 4 bytes (most players, battle type, u16 level). Battle Hill's death match (map 0: 2, 1, level 1) is for
+// two players; with g_six the menus know four, so it says four as the other maps' do. Without g_six (offline,
+// or a session of 2-4) it says two again, should the file in RAM still be the one a 5-6 player session changed.
+void six_menu_maps() {
+    const u32 a = mem_read32(0x800CDBB4u) & 0x1FFFFF, t = 0x80000000u | a;
+    if (!a || a >= 0x1FF000) return;
+    const u32 n = mem_read16(t + 4), first = mem_read16(t + 6), from = g_six ? 2 : 4, to = g_six ? 4 : 2;
+    for (u32 k = 0; k < n && k < 8; k++) {
+        const u32 r = t + (first + k) * 4;
+        if (r >= 0x801FFFFCu || mem_read8(r) != from || mem_read8(r + 1) != 1 || mem_read16(r + 2) != 1) continue;
+        mem_write8(r, to);
+        plog(g_six ? "six: Battle Hill is open for the session's players\n" : "six: Battle Hill is for two players again\n");
+    }
+}
 
 // ENG 800713C4, a buddy from a crate: is there room for one more in team t? (If not the game does what it does for a team
 // of four.) With g_six there are places for 24 units (recomp.cpp moves them to SIX_UNITS): six teams of four. Every team

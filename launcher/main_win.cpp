@@ -1,6 +1,7 @@
 // main_win.cpp - TeamBuddiesLauncher.exe's window and system calls on Windows (plat.h): a Win32 window with its
 // own title bar, drawn by ui_d2d.cpp; the launcher itself is app.cpp.
 #include "plat.h"
+#include "keys.h"
 #include "ui.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -213,6 +214,8 @@ static void track_leave() {
     TrackMouseEvent(&t);
 }
 
+static WPARAM s_taken; // the key the Buttons tab took last, until it is let go
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     float scale = 96.0f / (float)std::max<UINT>(96, GetDpiForWindow(h));
     switch (m) {
@@ -264,9 +267,34 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_MOUSEWHEEL: ui::in.wheel += GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA; InvalidateRect(h, nullptr, FALSE); return 0;
-    case WM_KEYDOWN:
+    case WM_SYSKEYUP: // a key the Buttons tab took: Alt or F10 let go would open the window menu, which eats the
+    case WM_KEYUP:    // next key press, so that WM_SYSKEYUP is not the system's
+        if (w == s_taken && s_taken) {
+            s_taken = 0;
+            if (m == WM_SYSKEYUP) return 0;
+        }
+        break;
+    case WM_SYSKEYDOWN: // Alt, and keys with Alt held
+    case WM_KEYDOWN: {
+        // the Buttons tab waiting for a key: Shift, Ctrl and Alt as their left or right key
+        UINT vk = (UINT)w;
+        if (vk == VK_SHIFT) vk = MapVirtualKeyW((l >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX);
+        else if (vk == VK_CONTROL) vk = (l & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
+        else if (vk == VK_MENU) vk = (l & (1 << 24)) ? VK_RMENU : VK_LMENU;
+        if (!(l & (1 << 30)) && app_key_capture(key_by_vk(vk), vk == VK_ESCAPE)) {
+            s_taken = w;
+            InvalidateRect(h, nullptr, FALSE);
+            return 0;
+        }
+        if (m == WM_SYSKEYDOWN) break; // Alt+F4 and the rest: the system's
+    }
         if (w == VK_ESCAPE) ui::in.escape = true;
         if (w == VK_RETURN) app_key_enter();
+        else if (w == VK_TAB) app_key_nav(GetKeyState(VK_SHIFT) < 0 ? NK_PREV : NK_NEXT);
+        else if (w == VK_LEFT || w == VK_RIGHT || w == VK_UP || w == VK_DOWN || w == VK_PRIOR || w == VK_NEXT)
+            app_key_nav(w == VK_LEFT ? NK_LEFT : w == VK_RIGHT ? NK_RIGHT : w == VK_UP ? NK_UP : w == VK_DOWN ? NK_DOWN
+                : w == VK_PRIOR ? NK_PAGE_UP : NK_PAGE_DOWN);
+        else if (w == VK_SPACE && !(l & (1 << 30))) app_key_nav(NK_CHOOSE);
         InvalidateRect(h, nullptr, FALSE);
         return 0;
     case WM_TIMER: app_timer((int)w); return 0;

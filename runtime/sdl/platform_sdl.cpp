@@ -27,21 +27,21 @@ extern bool g_gamepad_events_external;
 static SDL_Window* s_window;
 static bool s_fullscreen;
 static bool s_focus = true;
-static SDL_Scancode s_scan[PK_COUNT]; // the keys of platform_common's map, where the keyboard layout has them
+static SDL_Scancode s_scan[KEY_COUNT]; // keys.h's keys, where the keyboard layout has them
 
 SDL_Window* sdl_window() { return s_window; }
 void* platform_hwnd() { return s_window; }
 
 static void map_keys() {
-    static const SDL_Keycode keys[PK_COUNT] = {SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_Z, SDLK_X, SDLK_A, SDLK_S,
-                                               SDLK_Q, SDLK_W, SDLK_E, SDLK_R, SDLK_RETURN, SDLK_BACKSPACE, SDLK_RSHIFT, SDLK_TAB};
-    for (int i = 0; i < PK_COUNT; i++) s_scan[i] = SDL_GetScancodeFromKey(keys[i], nullptr);
+    for (int i = 0; i < KEY_COUNT; i++) s_scan[i] = SDL_GetScancodeFromKey((SDL_Keycode)key_info(i).sdl, nullptr);
 }
 
 // ---------------------------------------------------------------- hooks for platform_common.cpp
 long long plat_ticks() { return (long long)SDL_GetPerformanceCounter(); }
 long long plat_tick_hz() { return (long long)SDL_GetPerformanceFrequency(); }
 void plat_sleep_ms(int ms) { SDL_Delay((Uint32)ms); }
+void plat_sleep_us(long long us) { SDL_DelayNS(us > 0 ? (Uint64)us * 1000 : 0); }
+int plat_sleep_slack_us() { return 250; } // nanosleep / mach_wait_until: usually well under 0.1 ms late
 void plat_yield() { SDL_CPUPauseInstruction(); }
 void plat_debug_out(const char*) {}
 void plat_error_box(const char* s) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Team Buddies", s, s_window); }
@@ -50,9 +50,9 @@ void plat_exit(int code) {
     _Exit(code); // no static destructors: the audio and watchdog threads are still running
 }
 bool plat_focused() { return s_window && s_focus; }
-bool plat_key(PlatKey k) {
+bool plat_key(int k) {
     const bool* st = SDL_GetKeyboardState(nullptr);
-    return st && s_scan[k] != SDL_SCANCODE_UNKNOWN && st[s_scan[k]];
+    return st && k >= 0 && k < KEY_COUNT && s_scan[k] != SDL_SCANCODE_UNKNOWN && st[s_scan[k]];
 }
 
 static int s_full_mode = DISPLAY_BORDERLESS; // what F11 switches to: borderless or exclusive (the ini's choice)

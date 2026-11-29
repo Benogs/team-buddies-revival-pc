@@ -544,8 +544,9 @@ bool swap_in(const std::string& dir, const std::string& staging, std::vector<std
 } // namespace
 
 // ---------------------------------------------------------------- the interface
-bool update_latest(std::wstring& tag, std::wstring& err) {
+bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
     tag.clear();
+    if (notes) notes->clear();
     if (!libs(err)) return false;
     std::string body;
     long status = 0;
@@ -563,6 +564,7 @@ bool update_latest(std::wstring& tag, std::wstring& err) {
         err = L"GitHub's answer named no version";
         return false;
     }
+    if (notes) *notes = release_notes(body, 4096);
     tag = t;
     return true;
 }

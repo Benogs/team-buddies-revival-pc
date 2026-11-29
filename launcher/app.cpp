@@ -6,6 +6,7 @@
 #include "ui.h"
 #include "settings.h"
 #include "update.h"
+#include "update_impl.h" // release_notes: the snapshots feed it a release as GitHub sends it
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -13,10 +14,11 @@
 #include <cstdlib>
 #include <ctime>
 #include <cwctype>
+#include <initializer_list>
 
 static const float kWinW = 1040, kWinH = 680;  // DIPs
 static const float kNavW = 248, kFooterH = 80;
-enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS };
+enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS, TIMER_DLG_PAD };
 
 // ---------------------------------------------------------------- text helpers
 static std::wstring file_name(const std::wstring& p) {
@@ -287,8 +289,9 @@ static std::wstring strip_md(std::wstring s) {
     return o;
 }
 
-static void load_notes() {
-    std::wstring all = plat::from_utf8(plat::changelog());
+// CHANGELOG-style markdown (## version, ### section, - bullet, paragraphs) as lines to draw; version: the first
+// "## 0.2.0 - ..." heading is this build's (the CHANGELOG's own, not a release's notes)
+static void parse_notes(const std::wstring& all, std::vector<NoteLine>& out, bool version) {
     size_t p = 0;
     bool joined = false; // the line before was text of the same paragraph (no blank line since)
     while (p <= all.size()) {
@@ -300,24 +303,26 @@ static void load_notes() {
         joined = false;
         if (ln.empty() || ln.rfind(L"# ", 0) == 0) continue;
         if (follows && ln[0] != L'#' && ln.rfind(L"- ", 0) != 0) { // a paragraph wrapped over several lines
-            s_notes.back().text += L" " + strip_md(ln);
+            out.back().text += L" " + strip_md(ln);
             joined = true;
             continue;
         }
-        if (ln.rfind(L"## ", 0) == 0 && s_version.empty() && ln.size() > 3 && iswdigit(ln[3])) // "## 0.2.0 - 2026-10-31"
+        if (version && ln.rfind(L"## ", 0) == 0 && s_version.empty() && ln.size() > 3 && iswdigit(ln[3])) // "## 0.2.0 - 2026-10-31"
             s_version = ln.substr(3, ln.find(L' ', 3) == std::wstring::npos ? std::wstring::npos : ln.find(L' ', 3) - 3);
-        if (ln.rfind(L"## ", 0) == 0) s_notes.push_back({0, ln.substr(3)});
-        else if (ln.rfind(L"### ", 0) == 0) s_notes.push_back({1, ln.substr(4)});
-        else if (ln.rfind(L"- ", 0) == 0) s_notes.push_back({2, strip_md(ln.substr(2))});
-        else if (ln.rfind(L"  ", 0) == 0 && !s_notes.empty() && s_notes.back().kind == 2) {
+        if (ln.rfind(L"## ", 0) == 0) out.push_back({0, ln.substr(3)});
+        else if (ln.rfind(L"### ", 0) == 0) out.push_back({1, ln.substr(4)});
+        else if (ln.rfind(L"- ", 0) == 0) out.push_back({2, strip_md(ln.substr(2))});
+        else if (ln.rfind(L"  ", 0) == 0 && !out.empty() && out.back().kind == 2) {
             size_t a = ln.find_first_not_of(L' ');
-            s_notes.back().text += L" " + strip_md(ln.substr(a));
+            out.back().text += L" " + strip_md(ln.substr(a));
         } else {
-            s_notes.push_back({3, strip_md(ln)});
+            out.push_back({3, strip_md(ln)});
             joined = true;
         }
     }
 }
+
+static void load_notes() { parse_notes(plat::from_utf8(plat::changelog()), s_notes, true); }
 
 // ---------------------------------------------------------------- updates (update.cpp / linux/update_linux.cpp)
 // The check runs when the launcher opens (check_updates in the ini) and from the side bar; an install from the
@@ -328,14 +333,19 @@ static std::wstring s_worker_tag, s_worker_err; // a worker's answer, written be
 static UpdateProgress s_progress;
 static bool s_update_quiet;  // the check at start: offline is no news, only a check the player asked for says so
 static bool s_update_auto;   // test harness (TB_UPDATE_AUTO): install what the check finds, then close
+static std::string s_worker_notes;  // the check's release notes (plain text, UTF-8), as s_worker_tag
+static std::wstring s_update_notes; // the newer release's notes, for the pop-up ("" if GitHub had none)
+static void update_dialog_open();   // the pop-up the check at start opens (drawn further down)
 static int s_cleanup_tries;  // after an update: the old launcher may still be closing, its files go a moment later
 
 static int run_check() {
     std::wstring tag, err;
+    std::string notes;
     int result = UPD_FAILED;
-    if (update_latest(tag, err)) result = !tag.empty() && update_newer(tag, s_version) ? UPD_AVAILABLE : UPD_LATEST;
+    if (update_latest(tag, err, &notes)) result = !tag.empty() && update_newer(tag, s_version) ? UPD_AVAILABLE : UPD_LATEST;
     s_worker_tag = tag;
     s_worker_err = err;
+    s_worker_notes = notes;
     update_log(L"check: latest '%ls' (this is %ls) %ls", tag.c_str(), s_version.c_str(), err.c_str());
     return result;
 }
@@ -377,6 +387,13 @@ static void update_checked(int result) {
     if (result == UPD_AVAILABLE) {
         s_update_raw_tag = s_worker_tag;
         s_update_tag = s_worker_tag.size() > 1 && (s_worker_tag[0] == L'v' || s_worker_tag[0] == L'V') ? s_worker_tag.substr(1) : s_worker_tag;
+        s_update_notes = plat::from_utf8(s_worker_notes);
+        // the check at start asks once (the side bar's check does not), unless this version was skipped: the card
+        // still offers it
+        if (s_update_quiet && !s_update_auto) {
+            if (plat::to_utf8(s_update_raw_tag) != g_settings.update_skip) update_dialog_open();
+            else update_log(L"popup: %ls was skipped, not shown", s_update_raw_tag.c_str());
+        }
     }
     if (s_update_auto) {
         if (result == UPD_AVAILABLE) install_update();
@@ -424,8 +441,10 @@ enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 
     ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
     ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD,
-    ID_ICONS = 70, ID_VIBRATION,
+    ID_ICONS = 70, ID_VIBRATION, ID_ANALOG,
     ID_UPDATE = 80, ID_UPDATE_AUTO, ID_UPDATE_PAGE, ID_UPDATE_BAR,
+    ID_BIND_DEV = 90, ID_BIND = 100, // ID_BIND + action * 8 + 0/1: key slots, 2/3: their clear buttons, 4: controller
+    ID_DLG = 900, ID_DLG_SKIP, ID_DLG_LATER, ID_DLG_UPDATE, ID_DLG_NOTES, // the update pop-up
 };
 
 static float content_x() { return kNavW + 40; }
@@ -590,6 +609,23 @@ static void keycaps(float x, float y, const std::vector<std::wstring>& keys, con
     text(action, {kx + 6, y, x + colw - kx - 10, 26}, F_BODY_SMALL, col::on_surface_variant);
 }
 
+// the keys on BindAction a (the first only unless all), arrows as arrows
+static std::vector<std::wstring> keys_of(int a, bool all = false) {
+    std::vector<std::wstring> v;
+    for (int i = 0; i < (all ? BIND_KEYS : 1); i++) {
+        const int k = g_settings.bind.key[a][i];
+        if (k < 0 || k >= KEY_COUNT) continue;
+        const std::string n = key_info(k).name;
+        v.push_back(n == "Up" ? L"↑" : n == "Down" ? L"↓" : n == "Left" ? L"←" : n == "Right" ? L"→" : plat::from_utf8(n));
+    }
+    return v;
+}
+static std::vector<std::wstring> keys_of(std::initializer_list<int> as) {
+    std::vector<std::wstring> v;
+    for (int a : as) for (auto& k : keys_of(a)) v.push_back(k);
+    return v;
+}
+
 static void page_play() {
     using namespace ui;
     float cx = content_x(), cw = content_w();
@@ -615,15 +651,16 @@ static void page_play() {
 
     text(L"Keyboard", {cx, 308, cw, 22}, F_LABEL, col::primary);
     float colw = cw / 3;
-    keycaps(cx, 340, {L"←", L"↑", L"→", L"↓"}, L"D-pad", colw);
-    keycaps(cx + colw, 340, {L"Z"}, L"Cross", colw);
-    keycaps(cx + 2 * colw, 340, {L"X"}, L"Circle", colw);
-    keycaps(cx, 374, {L"A"}, L"Square", colw);
-    keycaps(cx + colw, 374, {L"S"}, L"Triangle", colw);
-    keycaps(cx + 2 * colw, 374, {L"Enter"}, L"Start", colw);
-    keycaps(cx, 408, {L"Q", L"W"}, L"L1 / R1", colw);
-    keycaps(cx + colw, 408, {L"E", L"R"}, L"L2 / R2", colw);
-    keycaps(cx + 2 * colw, 408, {L"Backspace"}, L"Select", colw);
+    // as teambuddies.ini has them (Settings, Buttons)
+    keycaps(cx, 340, keys_of({BA_LEFT, BA_UP, BA_RIGHT, BA_DOWN}), L"D-pad", colw);
+    keycaps(cx + colw, 340, keys_of(BA_CROSS), L"Cross", colw);
+    keycaps(cx + 2 * colw, 340, keys_of(BA_CIRCLE), L"Circle", colw);
+    keycaps(cx, 374, keys_of(BA_SQUARE), L"Square", colw);
+    keycaps(cx + colw, 374, keys_of(BA_TRIANGLE), L"Triangle", colw);
+    keycaps(cx + 2 * colw, 374, keys_of(BA_START), L"Start", colw);
+    keycaps(cx, 408, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
+    keycaps(cx + colw, 408, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
+    keycaps(cx + 2 * colw, 408, keys_of(BA_SELECT), L"Select", colw);
 
     text(L"In game", {cx, 456, cw, 22}, F_LABEL, col::primary);
 #ifdef __APPLE__ // macOS keeps F11 for itself, so the game toggles full screen on Option+Return
@@ -632,7 +669,7 @@ static void page_play() {
     keycaps(cx, 488, {L"F11"}, L"Full screen", colw);
 #endif
     keycaps(cx + colw, 488, {L"F12"}, L"Screenshot", colw);
-    keycaps(cx + 2 * colw, 488, {L"Tab"}, L"Hold to fast-forward", colw);
+    if (!keys_of(BA_FAST).empty()) keycaps(cx + 2 * colw, 488, keys_of(BA_FAST), L"Hold to fast-forward", colw);
     keycaps(cx, 522, {L"F2", L"F3"}, L"Resolution", colw);
     keycaps(cx + colw, 522, {L"F6"}, L"Aspect", colw);
     keycaps(cx + 2 * colw, 522, {L"F4"}, L"Widescreen", colw);
@@ -673,11 +710,185 @@ static void reset_tab() {
     case 0: s.renderer = d.renderer; s.scale = d.scale; s.anti_aliasing = d.anti_aliasing; s.frame_rate = d.frame_rate; s.true_color = d.true_color; s.texture_filter = d.texture_filter; s.hd_text = d.hd_text; break;
     case 1: s.display = d.display; s.window_w = d.window_w; s.window_h = d.window_h; s.fullscreen_w = d.fullscreen_w; s.fullscreen_h = d.fullscreen_h; s.aspect = d.aspect; s.bilinear = d.bilinear; s.widescreen = d.widescreen; s.vsync = d.vsync; s.show_fps = d.show_fps; break;
     case 2: s.skip_intro = d.skip_intro; s.cpu_cpi = d.cpu_cpi; s.volume = d.volume; s.check_updates = d.check_updates; s.discord = d.discord; break;
-    case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; break;
+    case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick; break;
+    case 4: s.bind = d.bind; break;
     }
     save();
-    static const wchar_t* names[] = {L"Graphics", L"Display", L"Game", L"Controls"};
+    static const wchar_t* names[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Buttons"};
     snack(std::wstring(names[s_tab]) + L" settings are back to their defaults.");
+}
+
+// ---------------------------------------------------------------- settings: the Buttons tab
+static int s_bind_dev;            // what the Buttons tab shows: 0 = the keyboard's keys, 1 = the controller's buttons
+static int s_cap_action = -1;     // the key slot waiting for its key (action, slot); -1 = none
+static int s_cap_slot;
+
+static std::wstring key_wname(int k) { return k >= 0 && k < KEY_COUNT ? plat::from_utf8(key_info(k).name) : L""; }
+static std::wstring act_name(int a) { return bind_action(a).name; }
+
+static void compact_keys(int a) { // an emptied first slot takes the second's key
+    int* k = g_settings.bind.key[a];
+    if (k[0] < 0 && k[1] >= 0) { k[0] = k[1]; k[1] = -1; }
+}
+
+// key k onto slot i of action a. A button that had it gets a's old key there instead (a swap), so no button loses
+// its key without the snackbar saying so. Fast-forward (not on the tab, only in the ini) just lets it go.
+static void bind_key(int a, int i, int k) {
+    Bindings& b = g_settings.bind;
+    const int old = b.key[a][i];
+    std::wstring msg = key_wname(k) + L" is " + act_name(a) + L" now";
+    for (int o = 0; o < BA_COUNT; o++)
+        for (int j = 0; j < BIND_KEYS; j++)
+            if (o != a && b.key[o][j] == k) {
+                b.key[o][j] = o == BA_FAST ? -1 : old;
+                compact_keys(o);
+                if (o == BA_FAST) msg += L"; " + key_wname(k) + L" no longer fast-forwards";
+                else msg += old >= 0 ? L"; " + key_wname(old) + L" is " + act_name(o) : b.key[o][0] < 0 ? L"; " + act_name(o) + L" has no key" : L"";
+            }
+    b.key[a][i] = k;
+    compact_keys(a);
+    save();
+    snack(msg + L".");
+}
+
+static void bind_pad(int a, int p) {
+    Bindings& b = g_settings.bind;
+    const int old = b.pad[a];
+    std::wstring msg = p < 0 ? act_name(a) + L" has no controller button now" : pad_info(p).name + std::wstring(L" is ") + act_name(a) + L" now";
+    for (int o = 0; o < BA_COUNT && p >= 0; o++)
+        if (o != a && b.pad[o] == p) {
+            b.pad[o] = o == BA_FAST ? -1 : old;
+            if (o != BA_FAST) msg += old >= 0 ? L"; " + std::wstring(pad_info(old).name) + L" is " + act_name(o) : L"; " + act_name(o) + L" has none";
+        }
+    b.pad[a] = p;
+    save();
+    snack(msg + L".");
+}
+
+bool app_key_capture(int key, bool escape) {
+    if (s_cap_action < 0) return false;
+    const int a = s_cap_action, i = s_cap_slot;
+    if (escape) s_cap_action = -1;
+    else if (key < 0) snack(L"That key stays the game's own (Esc, F1 to F12). Press another, or Esc to keep the old one.");
+    else {
+        s_cap_action = -1;
+        if (g_settings.bind.key[a][i] != key && g_settings.bind.key[a][1 - i] != key) bind_key(a, i, key);
+    }
+    plat::redraw();
+    return true;
+}
+
+// the PlayStation button's own mark, small, centred on x, y
+static void ps_mark(int a, float x, float y) {
+    using namespace ui;
+    const u32 blue = 0xFF8FB8F0, red = 0xFFF0908C, pink = 0xFFE7A0DA, green = 0xFF7FD4B0, grey = col::on_surface_variant;
+    switch (a) {
+    case BA_UP: case BA_DOWN: case BA_LEFT: case BA_RIGHT: { // an arrow: shaft and head along (dx, dy)
+        static const float dir[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        const float dx = dir[a][0], dy = dir[a][1], tx = x + dx * 7, ty = y + dy * 7;
+        line(x - dx * 7, y - dy * 7, tx, ty, grey, 2);
+        line(tx, ty, tx - dx * 5 - dy * 5, ty - dy * 5 - dx * 5, grey, 2);
+        line(tx, ty, tx - dx * 5 + dy * 5, ty - dy * 5 + dx * 5, grey, 2);
+        break;
+    }
+    case BA_CROSS: line(x - 6, y - 6, x + 6, y + 6, blue, 2); line(x - 6, y + 6, x + 6, y - 6, blue, 2); break;
+    case BA_CIRCLE: stroke({x - 7, y - 7, 14, 14}, red, 7, 2); break;
+    case BA_SQUARE: stroke({x - 6, y - 6, 12, 12}, pink, 1, 2); break;
+    case BA_TRIANGLE: line(x - 7, y + 5, x, y - 7, green, 2); line(x, y - 7, x + 7, y + 5, green, 2); line(x + 7, y + 5, x - 7, y + 5, green, 2); break;
+    case BA_START: line(x - 5, y - 6, x + 6, y, grey, 2); line(x + 6, y, x - 5, y + 6, grey, 2); line(x - 5, y + 6, x - 5, y - 6, grey, 2); break;
+    case BA_SELECT: stroke({x - 8, y - 3, 16, 6}, grey, 3, 2); break;
+    case BA_FAST: for (float d : {-6.0f, 1.0f}) { line(x + d, y - 6, x + d + 6, y, grey, 2); line(x + d + 6, y, x + d, y + 6, grey, 2); } break;
+    default: {
+        static const wchar_t* sh[] = {L"L1", L"R1", L"L2", L"R2"};
+        static const wchar_t* st[] = {L"L3", L"R3"};
+        const wchar_t* t = a >= BA_L1 && a <= BA_R2 ? sh[a - BA_L1] : st[a - BA_L3];
+        stroke({x - 12, y - 9, 24, 18}, grey, 5, 1);
+        text(t, {x - 12, y - 9, 24, 18}, F_LABEL_SMALL, grey, A_CENTER);
+    }
+    }
+}
+
+// a key slot: an M3 input chip with the key and a clear button, "Add key" when empty, "Press a key" while waiting
+static bool key_chip(int a, int i, Rc r) {
+    using namespace ui;
+    const int k = g_settings.bind.key[a][i], id = ID_BIND + a * 8 + i;
+    const bool wait = s_cap_action == a && s_cap_slot == i;
+    bool hit = false;
+    if (wait) {
+        fill(r, col::primary_container, 8);
+        stroke(r, col::primary, 8, 2);
+        text(L"Press a key", r.inset(10, 0), F_LABEL_SMALL, col::on_primary_container, A_CENTER);
+    } else if (k >= 0) {
+        stroke(r, col::outline_variant, 8, 1);
+        state_layer(r, id, col::on_surface, 8);
+        text(key_wname(k), {r.x + 12, r.y, r.w - 40, r.h}, F_LABEL_SMALL, col::on_surface);
+    } else {
+        stroke(r, col::alpha(col::outline_variant, 0.6f), 8, 1);
+        state_layer(r, id, col::on_surface, 8);
+        text(L"Add key", r, F_LABEL_SMALL, col::on_surface_variant, A_CENTER);
+    }
+    if (clicked(id, r)) {
+        s_cap_action = wait ? -1 : a; // a second click: never mind
+        s_cap_slot = i;
+        hit = true;
+        request_frame();
+    }
+    if (!wait && k >= 0) { // the clear button, drawn (and asked) after the chip so it takes its own clicks
+        Rc x = {r.r() - 30, r.y + (r.h - 24) / 2, 24, 24};
+        state_layer(x, id + 2, col::on_surface, 12);
+        const float mx = x.x + 12, my = x.y + 12; // a small cross, the input chip's remove icon
+        line(mx - 4.5f, my - 4.5f, mx + 4.5f, my + 4.5f, col::on_surface_variant, 1.5f);
+        line(mx - 4.5f, my + 4.5f, mx + 4.5f, my - 4.5f, col::on_surface_variant, 1.5f);
+        if (clicked(id + 2, x)) {
+            g_settings.bind.key[a][i] = -1;
+            compact_keys(a);
+            save();
+            snack(key_wname(k) + L" is off " + act_name(a) + L".");
+            hit = true;
+        }
+    }
+    return hit;
+}
+
+static void tab_buttons() {
+    using namespace ui;
+    const float cx = content_x(), cw = content_w();
+    std::vector<std::wstring> dev = {L"Keyboard", L"Controller"};
+    if (segmented(ID_BIND_DEV, {cx, 198, segmented_width(dev), 40}, dev, s_bind_dev)) s_cap_action = -1;
+    text(s_bind_dev == 0 ? L"Click a key, then press the new one. Esc keeps the old one."
+                         : L"Every controller plays with these; the left stick always walks.",
+         {cx + segmented_width(dev) + 20, 198, cw - segmented_width(dev) - 20, 40}, F_BODY_SMALL, col::on_surface_variant);
+    // two columns: the d-pad, the face buttons and Start; Select, the shoulders and the sticks (fast-forward: ini only)
+    const float y0 = 256, pitch = std::min(40.0f, std::floor((H - kFooterH - 8 - y0) / 9)), colw = (cw - 32) / 2;
+    static const int order[2][9] = {{BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_START},
+                                    {BA_SELECT, BA_L1, BA_R1, BA_L2, BA_R2, BA_L3, BA_R3, -1, -1}};
+    bool hit = false;
+    for (int c = 0; c < 2; c++)
+    for (int n = 0; n < 9 && order[c][n] >= 0; n++) {
+        const int a = order[c][n];
+        const float x = cx + c * (colw + 32), y = y0 + n * pitch;
+        if (n > 0) line(x, y + 0.5f, x + colw, y + 0.5f, col::outline_variant);
+        ps_mark(a, x + 14, y + pitch / 2);
+        text(act_name(a), {x + 36, y, colw - 36, pitch}, F_BODY, col::on_surface);
+        const float ch = 30, cy = y + (pitch - ch) / 2;
+        if (s_bind_dev == 0) {
+            const float w = 104;
+            for (int i = 0; i < BIND_KEYS; i++) hit |= key_chip(a, i, {x + colw - (BIND_KEYS - i) * (w + 8) + 8, cy, w, ch});
+        } else {
+            // the menu in the pad's own order: face buttons, shoulders, triggers, sticks, Start, Select, d-pad, guide
+            static const int menu[PI_COUNT + 1] = {-1, PI_SOUTH, PI_EAST, PI_WEST, PI_NORTH, PI_LEFT_SHOULDER,
+                PI_RIGHT_SHOULDER, PI_LEFT_TRIGGER, PI_RIGHT_TRIGGER, PI_LEFT_STICK, PI_RIGHT_STICK, PI_START, PI_BACK,
+                PI_DPAD_UP, PI_DPAD_DOWN, PI_DPAD_LEFT, PI_DPAD_RIGHT, PI_GUIDE};
+            std::vector<std::wstring> items;
+            int v = 0;
+            for (int i = 0; i <= PI_COUNT; i++) {
+                items.push_back(menu[i] < 0 ? L"None" : pad_info(menu[i]).name);
+                if (menu[i] == g_settings.bind.pad[a]) v = i;
+            }
+            if (dropdown(ID_BIND + a * 8 + 4, {x + colw - 176, cy - 1, 176, ch + 2}, items, v)) bind_pad(a, menu[v]);
+        }
+    }
+    if (in.released && !hit && s_cap_action >= 0) s_cap_action = -1; // a click anywhere else: never mind
 }
 
 static void page_settings() {
@@ -686,10 +897,10 @@ static void page_settings() {
     page_header(L"Settings", L"Saved to teambuddies.ini as you change them; the game reads them when it starts.");
     if (button_text(ID_RESET, {content_x() + content_w() - 120, 40, 120, 40}, L"Reset tab", ic::reset)) reset_tab();
     // M3 primary tabs
-    const wchar_t* tabs[] = {L"Graphics", L"Display", L"Game", L"Controls"};
+    const wchar_t* tabs[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Buttons"};
     float tx = content_x(), ty = 130;
-    float xs[5];
-    for (int i = 0; i < 4; i++) {
+    float xs[6];
+    for (int i = 0; i < 5; i++) {
         float w = text_width(tabs[i], F_LABEL) + 32;
         xs[i] = tx;
         Rc r = {tx, ty, w, 48};
@@ -698,7 +909,7 @@ static void page_settings() {
         if (clicked(ID_TABS + i, r) && s_tab != i) { s_tab = i; close_popup(); request_frame(); }
         tx += w;
     }
-    xs[4] = tx;
+    xs[5] = tx;
     line(content_x(), ty + 48.5f, content_x() + content_w(), ty + 48.5f, col::outline_variant);
     float ix = anim(ID_TABS + 8, xs[s_tab], 18), iw = anim(ID_TABS + 9, xs[s_tab + 1] - xs[s_tab], 18);
     fill({ix + 8, ty + 45, iw - 16, 3}, col::primary, 1.5f);
@@ -852,33 +1063,38 @@ static void page_settings() {
         if (segmented(ID_ICONS, row(0, L"Button prompts", L"Auto follows the device you used last", segmented_width(icons)), icons, s.button_icons)) save();
         if (toggle(ID_VIBRATION, row(1, L"Vibration", L"Controller rumble", 52), s.vibration)) save();
         if (toggle(ID_MULTITAP, row(2, L"Multitap", L"Four players on one PC: controllers 1 to 4 (MULTI games)", 52), s.multitap)) save();
+        if (toggle(ID_ANALOG, row(3, L"Analog stick", L"Walk in any direction with the left stick (off: 8 directions)", 52), s.analog_stick)) save();
         break;
     }
+    case 4: tab_buttons(); break;
     }
 }
 
-static void page_notes() {
+// a note's height in a list cw wide (the room left of its scroll bar)
+static float note_h(const NoteLine& n, float cw) {
+    return n.kind == 0 ? 52 : n.kind == 1 ? 34 : ui::text_height(n.text, F_BODY, n.kind == 2 ? cw - 20 : cw) + 10;
+}
+
+// notes in view, scrolled by the wheel over them (eased by anim_id), with their scroll bar: the patch notes page
+// and the update pop-up. The furthest scroll, 0 if they fit.
+static float notes_list(const std::vector<NoteLine>& notes, Rc view, float& scroll, int anim_id) {
     using namespace ui;
-    page_header(L"Patch notes", L"What changed in this port, newest first.");
-    float cx = content_x(), cw = content_w() - 24;
-    Rc view = {cx, 132, content_w(), H - kFooterH - 132 - 8};
+    const float cx = view.x, cw = view.w - 24;
     // measure, then draw with the scroll offset
     float total = 0;
-    std::vector<float> hs(s_notes.size());
-    for (size_t i = 0; i < s_notes.size(); i++) {
-        const NoteLine& n = s_notes[i];
-        float h = n.kind == 0 ? 52 : n.kind == 1 ? 34 : text_height(n.text, F_BODY, n.kind == 2 ? cw - 20 : cw) + 10;
-        hs[i] = h;
-        total += h;
+    std::vector<float> hs(notes.size());
+    for (size_t i = 0; i < notes.size(); i++) {
+        hs[i] = note_h(notes[i], cw);
+        total += hs[i];
     }
     float maxs = std::max(0.0f, total - view.h + 16);
-    if (hovered(view)) s_notes_scroll -= in.wheel * 72;
-    s_notes_scroll = std::clamp(s_notes_scroll, 0.0f, maxs);
-    float sy = anim(ID_NAV + 30, s_notes_scroll, 20);
+    if (hovered(view)) scroll -= in.wheel * 72;
+    scroll = std::clamp(scroll, 0.0f, maxs);
+    float sy = anim(anim_id, scroll, 20);
     push_clip(view);
     float y = view.y - sy;
-    for (size_t i = 0; i < s_notes.size(); i++) {
-        const NoteLine& n = s_notes[i];
+    for (size_t i = 0; i < notes.size(); i++) {
+        const NoteLine& n = notes[i];
         if (y + hs[i] >= view.y && y <= view.b()) {
             if (n.kind == 0) text(n.text, {cx, y + 14, cw, 32}, F_TITLE_LARGE, col::on_surface);
             else if (n.kind == 1) text(n.text, {cx, y + 8, cw, 22}, F_LABEL, col::primary);
@@ -895,16 +1111,190 @@ static void page_notes() {
         float ty = view.y + (view.h - th) * (sy / maxs);
         fill({view.r() - 4, ty, 4, th}, col::alpha(col::on_surface_variant, 0.38f), 2);
     }
+    return maxs;
+}
+
+static void page_notes() {
+    using namespace ui;
+    page_header(L"Patch notes", L"What changed in this port, newest first.");
+    notes_list(s_notes, {content_x(), 132, content_w(), H - kFooterH - 132 - 8}, s_notes_scroll, ID_NAV + 30);
+}
+
+// ---------------------------------------------------------------- the update pop-up
+// The check at start found a newer release: its version, its notes from GitHub (plain text: release_notes) and
+// Update now / Later / Skip this version, over the window, which takes no input until it closes (but for the
+// title bar's minimize and close). Keyboard: Tab and the arrows move the focus, Enter or Space choose, Up / Down /
+// Page Up / Page Down scroll the notes, Esc is Later. A controller the same: d-pad, A / Cross, B / Circle.
+// Update now hands over to the side bar's card, which shows the download; Later asks again the next time the
+// launcher opens; Skip this version keeps its tag in the ini (update_skip): no pop-up until a newer one.
+enum { DLG_SKIP, DLG_LATER, DLG_UPDATE }; // the buttons, left to right
+static bool s_dlg;                  // open
+static bool s_dlg_keys;             // the keyboard or a controller was used: the focus ring shows
+static int s_dlg_focus = DLG_UPDATE;
+static float s_dlg_scroll, s_dlg_page = 160; // the notes' offset, and a page of them (their height less a line)
+static Uint64 s_dlg_since;          // when it opened: a key or click in its first half second is not taken (a
+                                    // press meant for the window behind, Enter to play)
+static std::vector<NoteLine> s_dlg_notes;
+static std::vector<SDL_Gamepad*> s_dlg_pads;
+static int s_dlg_pad_ids = -1;      // how many controllers were there at the last look
+static Uint32 s_dlg_held;           // their buttons held then (a press is a button that was not)
+static int s_dlg_test = -1;         // test harness (TB_UPDATE_POPUP, a test server only): the button it presses
+
+static void update_dialog_open() {
+    update_log(L"popup: shown for %ls", s_update_raw_tag.c_str());
+    s_dlg = true;
+    s_dlg_keys = false;
+    s_dlg_focus = DLG_UPDATE;
+    s_dlg_scroll = 0;
+    s_dlg_since = SDL_GetTicks();
+    s_dlg_notes.clear();
+    parse_notes(s_update_notes, s_dlg_notes, false);
+    // a first heading that only names the version ("## 0.4.0 - 2026-12-01") says what the pop-up already does
+    if (!s_dlg_notes.empty() && s_dlg_notes[0].kind == 1 && !s_update_tag.empty() &&
+        (s_dlg_notes[0].text.rfind(s_update_tag, 0) == 0 || s_dlg_notes[0].text.rfind(L"v" + s_update_tag, 0) == 0))
+        s_dlg_notes.erase(s_dlg_notes.begin());
+    s_cap_action = -1; // a key slot waiting on the Buttons tab gives way (Esc is the pop-up's)
+    ui::close_popup();
+    s_dlg_pad_ids = -1;
+    plat::set_timer(TIMER_DLG_PAD, 50);
+    plat::redraw();
+}
+
+static void dlg_close() {
+    s_dlg = false;
+    plat::kill_timer(TIMER_DLG_PAD);
+    for (SDL_Gamepad* g : s_dlg_pads) SDL_CloseGamepad(g);
+    s_dlg_pads.clear();
+    plat::redraw();
+}
+
+static void dlg_choose(int which) {
+    if (SDL_GetTicks() - s_dlg_since < 500) return;
+    update_log(L"popup: %ls %ls", which == DLG_UPDATE ? L"update" : which == DLG_SKIP ? L"skip" : L"later", s_update_raw_tag.c_str());
+    dlg_close();
+    if (which == DLG_UPDATE) install_update(); // the side bar's card shows the download
+    else if (which == DLG_SKIP) {
+        g_settings.update_skip = plat::to_utf8(s_update_raw_tag); // valid_tag: plain ASCII, no line break
+        save();
+        snack(L"Skipped version " + s_update_tag + L". The side bar still has it if you change your mind.");
+    }
+}
+
+// test harness: TB_UPDATE_POPUP's button, pressed once on the pop-up's timer as soon as it takes input
+static void dlg_test() {
+    if (!s_dlg || s_dlg_test < 0 || SDL_GetTicks() - s_dlg_since < 500) return;
+    const int which = s_dlg_test;
+    s_dlg_test = -1;
+    update_log(L"popup: pressed by TB_UPDATE_POPUP");
+    dlg_choose(which);
+}
+
+bool app_key_nav(int key) {
+    if (!s_dlg) return false;
+    s_dlg_keys = true;
+    if (key == NK_NEXT) s_dlg_focus = (s_dlg_focus + 1) % 3; // the focus stays in the pop-up
+    else if (key == NK_PREV) s_dlg_focus = (s_dlg_focus + 2) % 3;
+    else if (key == NK_LEFT) s_dlg_focus = std::max(s_dlg_focus - 1, (int)DLG_SKIP);
+    else if (key == NK_RIGHT) s_dlg_focus = std::min(s_dlg_focus + 1, (int)DLG_UPDATE);
+    else if (key == NK_UP || key == NK_DOWN) s_dlg_scroll += key == NK_UP ? -40.0f : 40.0f; // notes_list keeps it in range
+    else if (key == NK_PAGE_UP || key == NK_PAGE_DOWN) s_dlg_scroll += key == NK_PAGE_UP ? -s_dlg_page : s_dlg_page;
+    else if (key == NK_CHOOSE) dlg_choose(s_dlg_focus);
+    else if (key == NK_BACK) dlg_choose(DLG_LATER);
+    plat::redraw();
+    return true;
+}
+
+// TIMER_DLG_PAD while it is open: the controllers' d-pad, A / Cross and B / Circle (the launcher has no other use
+// for their buttons, and lets them go while the game runs)
+static void dlg_pads() {
+    if (!s_dlg || !SDL_WasInit(SDL_INIT_GAMEPAD)) return;
+    SDL_UpdateGamepads();
+    int n = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&n)) {
+        if (n != s_dlg_pad_ids) { // at opening, or one came or went: open them (again)
+            for (SDL_Gamepad* g : s_dlg_pads) SDL_CloseGamepad(g);
+            s_dlg_pads.clear();
+            for (int i = 0; i < n; i++)
+                if (SDL_Gamepad* g = SDL_OpenGamepad(ids[i])) s_dlg_pads.push_back(g);
+            s_dlg_pad_ids = n;
+            s_dlg_held = ~0u; // what is held now is no press
+        }
+        SDL_free(ids);
+    }
+    static const SDL_GamepadButton kButtons[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+                                                 SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN};
+    static const int kKeys[] = {NK_CHOOSE, NK_BACK, NK_LEFT, NK_RIGHT, NK_UP, NK_DOWN};
+    Uint32 held = 0;
+    for (SDL_Gamepad* g : s_dlg_pads)
+        for (int b = 0; b < 6; b++)
+            if (SDL_GetGamepadButton(g, kButtons[b])) held |= 1u << b;
+    const Uint32 pressed = held & ~s_dlg_held;
+    s_dlg_held = held;
+    for (int b = 0; b < 6 && s_dlg; b++)
+        if (pressed & (1u << b)) app_key_nav(kKeys[b]);
+}
+
+static void update_dialog() {
+    using namespace ui;
+    const float t = anim(ID_DLG, s_dlg ? 1.0f : 0.0f, s_dlg ? 14.0f : 1000.0f); // M3: fades and rises in
+    if (!s_dlg) return;
+    if (s_update != UPD_AVAILABLE) { dlg_close(); return; }
+    const float pad = 24, dw = std::min(560.0f, W - 48), nw = dw - 2 * pad;
+    float total = 0;
+    for (const NoteLine& n : s_dlg_notes) total += note_h(n, nw - 24);
+    const float nh = s_dlg_notes.empty() ? 0 : std::min(total + 16, 240.0f);
+    const float dh = pad + 24 + 16 + 30 + 8 + 20 + (nh > 0 ? 16 + nh : 0) + 24 + 40 + pad;
+    const Rc d = {std::round((W - dw) / 2), std::round((H - dh) / 2 + (1 - t) * 24), dw, dh};
+    fill({0, 0, W, H}, col::alpha(0xFF000000, 0.32f * t)); // the scrim
+    modal_drawing(true);
+    fill(d, col::surface_high, 28);
+    float y = d.y + pad;
+    icon(ic::download, {d.x, y, d.w, 24}, col::tertiary, F_ICON_LARGE); // the side bar card's crate yellow
+    y += 24 + 16;
+    text(L"Update available", {d.x + pad, y, nw, 30}, F_TITLE_LARGE, col::on_surface, A_CENTER);
+    y += 30 + 8;
+    text(L"v" + s_update_tag + (s_version.empty() ? L"" : L" (you have v" + s_version + L")"), {d.x + pad, y, nw, 20}, F_BODY,
+         col::on_surface_variant, A_CENTER);
+    y += 20;
+    if (nh > 0) {
+        y += 16;
+        const Rc view = {d.x + pad, y, nw, nh};
+        s_dlg_page = std::max(40.0f, nh - 40);
+        if (notes_list(s_dlg_notes, view, s_dlg_scroll, ID_DLG_NOTES) > 0) { // it scrolls: dividers mark its edges
+            line(view.x, view.y, view.r(), view.y, col::outline_variant);
+            line(view.x, view.b(), view.r(), view.b(), col::outline_variant);
+        }
+        y += nh;
+    }
+    y += 24;
+    const std::wstring skip = L"Skip this version", later = L"Later", update = L"Update now";
+    const Rc ru = {d.r() - pad - (text_width(update, F_LABEL) + 18 + 8 + 48), y, text_width(update, F_LABEL) + 18 + 8 + 48, 40};
+    const Rc rl = {ru.x - 8 - (text_width(later, F_LABEL) + 24), y, text_width(later, F_LABEL) + 24, 40};
+    const Rc rs = {d.x + pad - 12, y, text_width(skip, F_LABEL) + 24, 40}; // a text button: its label on the edge
+    const Rc focus = s_dlg_focus == DLG_SKIP ? rs : s_dlg_focus == DLG_LATER ? rl : ru;
+    int chosen = -1;
+    if (button_text(ID_DLG_SKIP, rs, skip)) chosen = DLG_SKIP;
+    if (button_text(ID_DLG_LATER, rl, later)) chosen = DLG_LATER;
+    if (button_filled(ID_DLG_UPDATE, ru, update, ic::download)) chosen = DLG_UPDATE;
+    if (s_dlg_keys) stroke(focus.inset(-3, -3), col::secondary, focus.h / 2 + 3, 3); // M3 focus indicator
+    modal_drawing(false);
+    if (chosen < 0 && in.escape) chosen = DLG_LATER;
+    if (chosen >= 0) dlg_choose(chosen);
 }
 
 static void draw() {
     if (!ui::begin_frame()) return;
+    ui::set_modal(s_dlg);
+    if (s_page != 1 || s_tab != 4) s_cap_action = -1; // the Buttons tab was left while a key slot waited
     nav();
     if (s_page == 0) page_play();
     else if (s_page == 1) page_settings();
     else page_notes();
-    title_bar();
     footer();
+    update_dialog();
+    ui::modal_drawing(true); // the title bar's minimize and close work under the pop-up too
+    title_bar();
+    ui::modal_drawing(false);
     ui::popups();
     snackbar();
     ui::end_frame();
@@ -916,7 +1306,8 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     ui::W = kWinW;
     ui::H = kWinH;
     struct S { int page, tab; const wchar_t* name; } list[] = {
-        {0, 0, L"play"}, {1, 0, L"settings_graphics"}, {1, 1, L"settings_display"}, {1, 2, L"settings_game"}, {1, 3, L"settings_controls"}, {2, 0, L"patch_notes"}};
+        {0, 0, L"play"}, {1, 0, L"settings_graphics"}, {1, 1, L"settings_display"}, {1, 2, L"settings_game"}, {1, 3, L"settings_controls"}, {1, 4, L"settings_buttons"},
+        {2, 0, L"patch_notes"}};
     for (auto& s : list) {
         s_page = s.page;
         s_tab = s.tab;
@@ -940,6 +1331,35 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
         s_progress.total = 9856000;
         ui::snapshot(dir + L"launcher_" + u.name + L".png", draw, 12); // the progress bar eases in
     }
+    // the pop-up: notes from a sample release (as GitHub's JSON has them), its focus ring, the notes scrolled to
+    // the end, none at all
+    s_update = UPD_AVAILABLE;
+    s_update_raw_tag = L"v9.9.9";
+    const std::string release =
+        "{\"tag_name\":\"v9.9.9\",\"name\":\"Team Buddies 9.9.9\",\"body\":\"## 9.9.9 - 2026-12-01\\r\\n\\r\\n"
+        "### Added\\r\\n- **Four Fords**, a new Death Match map: four islands and two streams, for 2-6 players "
+        "online ([how to play](https://example.invalid/fords)).\\r\\n- Custom buttons: any key or controller "
+        "button on each `PlayStation` button.\\u200b\\r\\n  The game's prompts show the keys you chose.\\r\\n"
+        "- Capture with 5 or 6 players online.<br>\\r\\n\\r\\n### Fixed\\r\\n- Online: the radar map is back, "
+        "without the other players' buddies.\\r\\n- The launcher asks when a new version is out.\\r\\n"
+        "- A \\\"quoted\\\" note, a backslash \\\\ and \\u00e9t\\u00e9 \\u2014 all as text.\\r\\n\\r\\n---\\r\\n"
+        "\\r\\n> Thanks to everyone who tested the online party screens.\\r\\n\"}";
+    s_update_notes = plat::from_utf8(upd::release_notes(release, 4096));
+    update_dialog_open();
+    ui::snapshot(dir + L"launcher_update_dialog.png", draw, 3);
+    s_dlg_keys = true;
+    s_dlg_focus = DLG_LATER;
+    ui::snapshot(dir + L"launcher_update_dialog_focus.png", draw, 3);
+    s_dlg_keys = false;
+    s_dlg_focus = DLG_UPDATE;
+    s_dlg_scroll = 10000;
+    ui::snapshot(dir + L"launcher_update_dialog_scrolled.png", draw, 3);
+    s_update_notes.clear();
+    update_dialog_open();
+    ui::snapshot(dir + L"launcher_update_dialog_plain.png", draw, 3);
+    dlg_close();
+    s_update_raw_tag.clear();
+    s_update_notes.clear();
     s_update = UPD_IDLE;
     // TB_UPDATE_LIVE: also ask GitHub for real (the same request the launcher makes when it opens)
     if (getenv("TB_UPDATE_LIVE")) {
@@ -982,6 +1402,31 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     }
     g_settings.scale = scale;
     g_settings.display = display;
+    // the Buttons tab: a key slot waiting for its key, then the controller's side with a menu open
+    ui::close_popup();
+    s_page = 1;
+    s_tab = 4;
+    s_bind_dev = 0;
+    s_cap_action = BA_CIRCLE;
+    s_cap_slot = 1;
+    ui::snapshot(dir + L"launcher_settings_buttons_wait.png", draw, 2);
+    s_cap_action = -1;
+    s_bind_dev = 1;
+    ui::snapshot(dir + L"launcher_settings_buttons_pad.png", draw, 2);
+    step = 0;
+    menu_id = ID_BIND + BA_START * 8 + 4;
+    ui::snapshot(dir + L"launcher_settings_buttons_pad_menu.png", [] {
+        Rc r = ui::last_rect(menu_id);
+        ui::in.mx = r.x + r.w / 2;
+        ui::in.my = r.y + r.h / 2;
+        ui::in.pressed = step == 1;
+        ui::in.down = step == 1;
+        ui::in.released = step == 2;
+        step++;
+        draw();
+    }, 4);
+    ui::close_popup();
+    s_bind_dev = 0;
 }
 
 // ---------------------------------------------------------------- the platform layer's calls
@@ -1001,6 +1446,17 @@ void app_init(const AppStart& st) {
     // test harness: pretend to be another version; install what the check finds, then close
     if (const char* v = getenv("TB_UPDATE_VERSION")) s_version = plat::from_utf8(v);
     s_update_auto = getenv("TB_UPDATE_AUTO") != nullptr;
+    // test harness: TB_UPDATE_POPUP=update|later|skip answers the pop-up once; only against a test server
+    // (TB_UPDATE_SERVER=http://127.0.0.1:<port>, the update code's rule), so a real check never acts on it
+    if (const char* p = getenv("TB_UPDATE_POPUP")) {
+        const char* srv = getenv("TB_UPDATE_SERVER");
+        const std::string pre = "http://127.0.0.1:";
+        const int port = srv && std::string(srv).rfind(pre, 0) == 0 ? atoi(srv + pre.size()) : 0;
+        const std::string v = p;
+        const int which = v == "update" ? DLG_UPDATE : v == "later" ? DLG_LATER : v == "skip" ? DLG_SKIP : -1;
+        if (port > 0 && port <= 65535 && which >= 0) s_dlg_test = which;
+        else update_log(L"popup: TB_UPDATE_POPUP ignored (update, later or skip, with TB_UPDATE_SERVER)");
+    }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     refresh_all();
@@ -1021,6 +1477,7 @@ void app_start() {
 void app_draw() { draw(); }
 
 void app_timer(int id) {
+    if (id == TIMER_DLG_PAD) { dlg_test(); dlg_pads(); return; } // draws only on a press
     if (id == TIMER_POLL) { check_pads(); check_saves(); cleanup_tick(); }
     if (id == TIMER_SNACK) plat::kill_timer(TIMER_SNACK); // the snackbar's time is up: draw it away
     plat::redraw();
@@ -1038,6 +1495,7 @@ void app_activated() {
 }
 
 void app_key_enter() {
+    if (s_dlg) { app_key_nav(NK_CHOOSE); return; } // the update pop-up's focused button
     if (!ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play(); // play() refuses during an update
 }
 

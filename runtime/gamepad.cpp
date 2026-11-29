@@ -7,6 +7,7 @@
 #include <cstring>
 
 static bool s_ok = false;
+bool g_pad_fast;
 struct Pad {
     SDL_Gamepad* g;
     u16 prev;         // buttons of the poll before
@@ -80,34 +81,36 @@ int gamepad_poll(int first) {
     if (!s_ok) return -1;
     handle_events();
     int used = -1;
+    bool fast = false;
     for (size_t i = 0; i < s_pads.size() && first + (int)i < 4; i++) {
         Pad& pad = s_pads[i];
         SDL_Gamepad* g = pad.g;
         PadState& p = g_pads[first + i];
-        static const struct { SDL_GamepadButton s; u16 b; } map[] = {
-            {SDL_GAMEPAD_BUTTON_SOUTH, PAD_CROSS}, {SDL_GAMEPAD_BUTTON_EAST, PAD_CIRCLE},
-            {SDL_GAMEPAD_BUTTON_WEST, PAD_SQUARE}, {SDL_GAMEPAD_BUTTON_NORTH, PAD_TRIANGLE},
-            {SDL_GAMEPAD_BUTTON_BACK, PAD_SELECT}, {SDL_GAMEPAD_BUTTON_START, PAD_START},
-            {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, PAD_L1}, {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, PAD_R1},
-            {SDL_GAMEPAD_BUTTON_LEFT_STICK, PAD_L3}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, PAD_R3},
-            {SDL_GAMEPAD_BUTTON_DPAD_UP, PAD_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PAD_DOWN},
-            {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PAD_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PAD_RIGHT},
-        };
+        // each PlayStation button from the controller button the ini gives it (pad_*; the triggers count when
+        // pressed past a quarter)
         u16 b = 0;
-        for (auto& m : map) if (SDL_GetGamepadButton(g, m.s)) b |= m.b;
-        if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000) b |= PAD_L2;
-        if (SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000) b |= PAD_R2;
+        for (int a = 0; a <= BA_FAST; a++) {
+            const int s = g_settings.bind.pad[a];
+            const bool on = s >= 0 && s < PI_BUTTONS ? SDL_GetGamepadButton(g, (SDL_GamepadButton)s)
+                          : s == PI_LEFT_TRIGGER ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8000
+                          : s == PI_RIGHT_TRIGGER ? SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000 : false;
+            if (!on) continue;
+            if (a == BA_FAST) fast = true;
+            else b |= bind_bit(a);
+        }
         int lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
         int rx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX), ry = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY);
-        const int dz = 12000; // the game reads the d-pad in menus: the left stick doubles as one
-        if (lx < -dz) b |= PAD_LEFT;
-        if (lx > dz) b |= PAD_RIGHT;
-        if (ly < -dz) b |= PAD_UP;
-        if (ly > dz) b |= PAD_DOWN;
-        if ((b & ~pad.prev) != 0) used = family_of(g);
-        pad.prev = b;
+        // digital pad: the left stick doubles as the d-pad; in analog mode the game reads the stick itself
+        const int dz = 12000;
+        u16 stick = 0;
+        if (lx < -dz) stick |= PAD_LEFT;
+        if (lx > dz) stick |= PAD_RIGHT;
+        if (ly < -dz) stick |= PAD_UP;
+        if (ly > dz) stick |= PAD_DOWN;
+        if (((b | stick) & ~pad.prev) != 0) used = family_of(g);
+        pad.prev = b | stick;
         p.connected = true;
-        p.buttons |= b;
+        p.buttons |= g_settings.analog_stick ? b : (u16)(b | stick);
         p.lx = (u8)((lx >> 8) + 128);
         p.ly = (u8)((ly >> 8) + 128);
         p.rx = (u8)((rx >> 8) + 128);
@@ -124,6 +127,7 @@ int gamepad_poll(int first) {
             pad.rumble_at = now;
         }
     }
+    g_pad_fast = fast;
     return used;
 }
 

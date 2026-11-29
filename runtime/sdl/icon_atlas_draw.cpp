@@ -1,6 +1,7 @@
 // icon_atlas_draw.cpp - the button glyph atlas (icon_atlas.h) in the SDL build, drawn by hand: the shapes of
-// icon_atlas.cpp (which uses GDI+ and Arial Black on Windows) and a small bold stroke alphabet holding the letters
-// the prompts need, anti-aliased by their distance to each pixel.
+// icon_atlas.cpp (which uses GDI+ and Arial Black on Windows) and a small bold stroke alphabet holding the letters,
+// digits and signs the prompts need (the key caps name whatever key the ini puts on a button), anti-aliased by their
+// distance to each pixel.
 #include "../icon_atlas.h"
 #include <algorithm>
 #include <cmath>
@@ -59,6 +60,49 @@ const std::vector<Letter>& alphabet() {
     s = add('X', 0.66f, 1.11f); poly(*s, {{0, 0}, {0.66f, 1}}); poly(*s, {{0.66f, 0}, {0, 1}});
     s = add('Y', 0.68f, 1.05f); poly(*s, {{0, 0}, {0.34f, 0.52f}, {0.68f, 0}}); poly(*s, {{0.34f, 0.52f}, {0.34f, 1}});
     s = add('Z', 0.6f, 0.93f); poly(*s, {{0, 0}, {0.6f, 0}, {0, 1}, {0.6f, 1}});
+    s = add('C', 0.88f, 1.1f); arc(*s, 0.5f, 0.5f, 0.5f, -40, -320);
+    s = add('D', 0.78f, 1.0f); poly(*s, {{0.28f, 0}, {0, 0}, {0, 1}, {0.28f, 1}}); arc(*s, 0.28f, 0.5f, 0.5f, -90, 90);
+    s = add('F', 0.55f, 0.68f); poly(*s, {{0.55f, 0}, {0, 0}, {0, 1}}); poly(*s, {{0, 0.48f}, {0.46f, 0.48f}});
+    s = add('G', 1.0f, 1.15f); arc(*s, 0.5f, 0.5f, 0.5f, -40, -360); poly(*s, {{1, 0.5f}, {0.56f, 0.5f}});
+    s = add('H', 0.62f, 0.8f); poly(*s, {{0, 0}, {0, 1}}); poly(*s, {{0.62f, 0}, {0.62f, 1}}); poly(*s, {{0, 0.5f}, {0.62f, 0.5f}});
+    s = add('I', 1, 0); poly(*s, {{0, 0}, {0, 1}});
+    s = add('J', 0.5f, 0.68f); poly(*s, {{0.5f, 0}, {0.5f, 0.72f}}); arc(*s, 0.25f, 0.72f, 0.25f, 0, 180);
+    s = add('K', 0.64f, 0.85f); poly(*s, {{0, 0}, {0, 1}}); poly(*s, {{0.62f, 0}, {0, 0.6f}}); poly(*s, {{0.2f, 0.42f}, {0.64f, 1}});
+    s = add('L', 0.52f, 0.66f); poly(*s, {{0, 0}, {0, 1}, {0.52f, 1}});
+    s = add('M', 0.8f, 1.05f); poly(*s, {{0, 1}, {0, 0}, {0.4f, 0.75f}, {0.8f, 0}, {0.8f, 1}});
+    s = add('O', 1.0f, 1.15f); arc(*s, 0.5f, 0.5f, 0.5f, 0, 360);
+    s = add('P', 0.56f, 0.75f); poly(*s, {{0, 1}, {0, 0}, {0.3f, 0}}); arc(*s, 0.3f, 0.26f, 0.26f, -90, 90);
+    poly(*s, {{0.3f, 0.52f}, {0, 0.52f}});
+    s = add('Q', 1.0f, 1.15f); arc(*s, 0.5f, 0.5f, 0.5f, 0, 360); poly(*s, {{0.62f, 0.66f}, {1.0f, 1.04f}});
+    s = add('U', 0.64f, 0.85f); poly(*s, {{0, 0}, {0, 0.68f}}); arc(*s, 0.32f, 0.68f, 0.32f, 180, 0);
+    poly(*s, {{0.64f, 0.68f}, {0.64f, 0}});
+    s = add('V', 0.72f, 1.05f); poly(*s, {{0, 0}, {0.36f, 1}, {0.72f, 0}});
+    s = add('W', 0.96f, 1.3f); poly(*s, {{0, 0}, {0.22f, 1}, {0.48f, 0.3f}, {0.74f, 1}, {0.96f, 0}});
+    s = add('0', 1.0f, 0.8f); arc(*s, 0.5f, 0.5f, 0.5f, 0, 360);
+    s = add('1', 0.3f, 0.45f); poly(*s, {{0, 0.2f}, {0.3f, 0}, {0.3f, 1}});
+    s = add('2', 0.62f, 0.85f); arc(*s, 0.3f, 0.3f, 0.3f, -170, 20); poly(*s, {{0.582f, 0.403f}, {0, 1}, {0.62f, 1}});
+    s = add('3', 0.55f, 0.8f); arc(*s, 0.3f, 0.25f, 0.25f, -160, 90); arc(*s, 0.3f, 0.75f, 0.25f, -90, 160);
+    s = add('4', 0.66f, 0.85f); poly(*s, {{0.5f, 1}, {0.5f, 0}, {0, 0.68f}, {0.66f, 0.68f}});
+    s = add('5', 0.62f, 0.82f); poly(*s, {{0.58f, 0}, {0.06f, 0}, {0.02f, 0.45f}, {0.094f, 0.435f}});
+    arc(*s, 0.3f, 0.68f, 0.32f, -130, 150);
+    s = add('6', 0.64f, 0.82f); arc(*s, 0.32f, 0.68f, 0.32f, 0, 360); poly(*s, {{0.52f, 0}, {0.06f, 0.55f}});
+    s = add('7', 0.62f, 0.82f); poly(*s, {{0, 0}, {0.62f, 0}, {0.2f, 1}});
+    s = add('8', 0.56f, 0.8f); arc(*s, 0.28f, 0.24f, 0.24f, 0, 360); arc(*s, 0.28f, 0.74f, 0.26f, 0, 360);
+    s = add('9', 0.64f, 0.82f); arc(*s, 0.32f, 0.32f, 0.32f, 0, 360); poly(*s, {{0.12f, 1}, {0.58f, 0.45f}});
+    s = add('+', 0.6f, 0.75f); poly(*s, {{0, 0.5f}, {0.6f, 0.5f}}); poly(*s, {{0.3f, 0.2f}, {0.3f, 0.8f}});
+    s = add('-', 0.45f, 0.55f); poly(*s, {{0, 0.55f}, {0.45f, 0.55f}});
+    s = add('*', 0.76f, 0.92f); poly(*s, {{0.38f, 0}, {0.38f, 0.84f}}); poly(*s, {{0.02f, 0.21f}, {0.74f, 0.63f}});
+    poly(*s, {{0.02f, 0.63f}, {0.74f, 0.21f}});
+    s = add('/', 0.5f, 0.6f); poly(*s, {{0.5f, 0}, {0, 1}});
+    s = add('\\', 0.5f, 0.6f); poly(*s, {{0, 0}, {0.5f, 1}});
+    s = add('.', 1, 0); poly(*s, {{0, 1}, {0, 1}});
+    s = add(',', 0.1f, 0.1f); poly(*s, {{0.08f, 0.92f}, {0, 1.15f}});
+    s = add(';', 0.1f, 0.1f); poly(*s, {{0.07f, 0.4f}, {0.07f, 0.4f}}); poly(*s, {{0.08f, 0.92f}, {0, 1.15f}});
+    s = add('\'', 1, 0); poly(*s, {{0, 0}, {0, 0.3f}});
+    s = add('`', 0.2f, 0.2f); poly(*s, {{0, 0}, {0.2f, 0.22f}});
+    s = add('[', 0.3f, 0.35f); poly(*s, {{0.3f, -0.05f}, {0, -0.05f}, {0, 1.05f}, {0.3f, 1.05f}});
+    s = add(']', 0.3f, 0.35f); poly(*s, {{0, -0.05f}, {0.3f, -0.05f}, {0.3f, 1.05f}, {0, 1.05f}});
+    s = add('=', 0.6f, 0.75f); poly(*s, {{0, 0.35f}, {0.6f, 0.35f}}); poly(*s, {{0, 0.7f}, {0.6f, 0.7f}});
     return v;
 }
 
@@ -151,16 +195,9 @@ bool draw_xbox(Cell& c, int id, float w, float h) {
 
 // keyboard: light key cap with the key that is mapped to the button
 bool draw_key(Cell& c, int id, float w, float h) {
-    const char* text = nullptr;
-    float size = 150;
-    switch (id) {
-    case ICON_CROSS: text = "Z"; break;
-    case ICON_CIRCLE: text = "X"; break;
-    case ICON_SQUARE: text = "A"; break;
-    case ICON_TRIANGLE: text = "S"; break;
-    case ICON_START: text = "ENTER"; size = 84; break;
-    default: return false;
-    }
+    float size;
+    const char* text = icon_key_cap(id, w, size);
+    if (!text) return false;
     const float m = 14, x = m, y = m, cw = w - 2 * m, ch = h - 2 * m, r = 40;
     c.paint(rgb(150, 150, 158), [&](float px, float py) { return rounded_rect(px, py, x, y, cw, ch, r); });
     c.paint(rgb(238, 238, 242), [&](float px, float py) { return rounded_rect(px, py, x + 14, y + 10, cw - 28, ch - 40, r - 10); });

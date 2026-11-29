@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Analog stick: buddies walk in any direction with a controller's left stick, not only in 8. Switch it off
+  in the launcher (Controls) to play as before. Online the host's choice counts for everyone (protocol 11).
+- Custom buttons: a Buttons tab in the launcher's Settings puts any key (up to two) and any controller button
+  on each PlayStation button, with Reset tab for the defaults; the game's button prompts show the keys chosen.
+  Also in teambuddies.ini (key_*, pad_*; fast-forward there too). Input stays on your PC: online needs no update.
+- Capture with 5 or 6 players online, with two neutral teams instead of four; players 5 and 6 can get
+  awards on the results screen too (protocol 11).
+- Battle Hill in Death Match with 5 or 6 players online (before: 2 players only), with four more bases around
+  the middle of the map (protocol 11).
+- Four Fords, a new Death Match map at the end of Battle Select's list: four islands with two streams crossing
+  at a hill, built when the game starts from your disc's own art. 2-4 players offline, 2-6 online (5 and 6
+  get two more bases in the north-west and south-east corners) (protocol 11).
+- Online party: in Battle Select and Team Select, triangle opens a menu where a player can leave the party,
+  and player 1 can disband it for everyone. Everyone else plays on; whoever leaves goes back to the online menu.
+- Update pop-up: when the launcher finds a new version as it opens, it asks once and shows what's new in it.
+  Update now, Later (asks again next time) or Skip this version (no pop-up until a newer one comes out; the
+  side bar still offers it). Esc is Later; keys and controller work too.
+
+### Changed
+- Less CPU use while the game waits for the next frame (Windows: a high-resolution timer), with the same
+  frame timing.
+- Online: the radar map is shown again, without the other players' buddies: the map, the bases and your own
+  team. With 3 or more players it sits in the top left corner and turns red while your base is under attack,
+  as the 2-player radar does.
+- Online Team Select: the HOST / READY / LEFT tags sit a little further right, clear of the player names.
+
 ## 0.5.0 - 2026-11-28
 
 ### Added

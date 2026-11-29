@@ -19,6 +19,25 @@ static const char* const k_aspect_names[ASPECT_COUNT] = {"4:3", "16:9", "stretch
 const char* const k_aa_names[AA_COUNT] = {"off", "fxaa", "msaa2x", "msaa4x", "msaa8x", "ssaa2x", "ssaa4x", "ssaa8x"};
 const char* const k_tex_filter_names[TEX_COUNT] = {"off", "bilinear", "xbr"};
 
+// key_<action> = up to two key names, comma-separated, or none; a value with no known key keeps the default
+static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
+    if (v == "none" || v.empty()) {
+        for (int& k : out) k = -1;
+        return;
+    }
+    int got[BIND_KEYS], n = 0;
+    size_t a = 0;
+    while (a <= v.size() && n < BIND_KEYS) {
+        size_t b = v.find(',', a);
+        if (b == std::string::npos) b = v.size();
+        const int k = key_by_name(trim(v.substr(a, b - a)).c_str());
+        if (k >= 0 && (n == 0 || got[0] != k)) got[n++] = k;
+        a = b + 1;
+    }
+    if (!n) return;
+    for (int i = 0; i < BIND_KEYS; i++) out[i] = i < n ? got[i] : -1;
+}
+
 void settings_load(const std::string& path) {
     std::ifstream f(path);
     std::string line;
@@ -75,9 +94,11 @@ void settings_load(const std::string& path) {
     I("volume", s.volume);
     B("multitap", s.multitap);
     B("vibration", s.vibration);
+    B("analog_stick", s.analog_stick);
     B("skip_intro", s.skip_intro);
     B("fast_loading", s.fast_loading);
     B("check_updates", s.check_updates);
+    if (kv.count("update_skip")) s.update_skip = kv["update_skip"];
     B("discord_presence", s.discord);
     if (kv.count("button_icons")) {
         const std::string& v = kv["button_icons"];
@@ -87,6 +108,15 @@ void settings_load(const std::string& path) {
     I("online_port", s.online_port);
     if (kv.count("match_server")) s.match_server = kv["match_server"];
     I("log_level", s.log_level);
+    for (int a = 0; a < BA_COUNT; a++) {
+        const std::string n = bind_action(a).ini;
+        if (kv.count("key_" + n)) parse_keys(kv["key_" + n], s.bind.key[a]);
+        if (kv.count("pad_" + n)) {
+            const std::string& v = kv["pad_" + n];
+            if (v == "none") s.bind.pad[a] = -1;
+            for (int p = 0; p < PI_COUNT; p++) if (v == pad_info(p).ini) s.bind.pad[a] = p;
+        }
+    }
     s.window_w = std::clamp(s.window_w, 320, 16384);
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
@@ -148,12 +178,16 @@ bool settings_save(const std::string& path) {
         f << "multitap = " << b(s.multitap) << "\n";
         f << "; controller rumble\n";
         f << "vibration = " << b(s.vibration) << "\n";
+        f << "; the controller's left stick steers in any direction (off: like the d-pad, 8 directions)\n";
+        f << "analog_stick = " << b(s.analog_stick) << "\n";
         f << "; skip the logos and intro movies at start\n";
         f << "skip_intro = " << b(s.skip_intro) << "\n";
         f << "; loading screens go by as fast as the PC can run the game (it still reads the whole disc file)\n";
         f << "fast_loading = " << b(s.fast_loading) << "\n";
         f << "; the launcher looks for a newer release on GitHub when it opens\n";
         f << "check_updates = " << b(s.check_updates) << "\n";
+        f << "; a version the launcher's update pop-up was told to skip (a newer one asks again)\n";
+        f << "update_skip = " << s.update_skip << "\n";
         f << "; Discord Rich Presence: what you're playing shows on your Discord profile (needs the Discord app)\n";
         f << "discord_presence = " << b(s.discord) << "\n";
         f << "; button prompts: auto (follow the device in use), playstation, xbox or keyboard\n";
@@ -163,7 +197,19 @@ bool settings_save(const std::string& path) {
         f << "online_port = " << s.online_port << "\n";
         f << "; matchmaking server for Quick Match and room codes (host name or IP, optionally :port)\n";
         f << "match_server = " << s.match_server << "\n";
-        f << "log_level = " << s.log_level << "\n";
+        f << "log_level = " << s.log_level << "\n\n";
+        f << "; buttons (the launcher's Buttons tab): key_* = up to two keys, comma-separated (A-Z, 0-9, Up, Down, Left,\n";
+        f << "; Right, Enter, Space, Backspace, Tab, Left Shift, Right Ctrl, Num 0, Comma, Page Up...) or none; pad_* = the\n";
+        f << "; controller button: south, east, west, north, back, start, left_shoulder, right_shoulder, left_trigger,\n";
+        f << "; right_trigger, left_stick, right_stick, dpad_up, dpad_down, dpad_left, dpad_right or none\n";
+        for (int a = 0; a < BA_COUNT; a++) {
+            std::string k;
+            for (int i = 0; i < BIND_KEYS; i++)
+                if (s.bind.key[a][i] >= 0 && s.bind.key[a][i] < KEY_COUNT) k += (k.empty() ? "" : ", ") + std::string(key_info(s.bind.key[a][i]).name);
+            const int p = s.bind.pad[a];
+            f << "key_" << bind_action(a).ini << " = " << (k.empty() ? "none" : k) << "\n";
+            f << "pad_" << bind_action(a).ini << " = " << (p >= 0 && p < PI_COUNT ? pad_info(p).ini : "none") << "\n";
+        }
         f.flush();
         if (!f) { f.close(); file_delete(tmp); return false; }
     }

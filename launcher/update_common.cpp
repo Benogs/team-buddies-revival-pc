@@ -98,6 +98,213 @@ std::string changelog_version(const std::string& text) {
     }
     return "";
 }
+
+// ---------------------------------------------------------------- a release's notes, for the launcher's pop-up
+namespace {
+const size_t kNoteChars = 16384; // of GitHub's text decoded: plenty for 4 KB of notes, a bound on the work
+const size_t kLineChars = 1024;  // of one line
+
+void put_utf8(std::string& o, char32_t c) {
+    if (c < 0x80) o += (char)c;
+    else if (c < 0x800) { o += (char)(0xC0 | (c >> 6)); o += (char)(0x80 | (c & 0x3F)); }
+    else if (c < 0x10000) { o += (char)(0xE0 | (c >> 12)); o += (char)(0x80 | ((c >> 6) & 0x3F)); o += (char)(0x80 | (c & 0x3F)); }
+    else {
+        o += (char)(0xF0 | (c >> 18));
+        o += (char)(0x80 | ((c >> 12) & 0x3F));
+        o += (char)(0x80 | ((c >> 6) & 0x3F));
+        o += (char)(0x80 | (c & 0x3F));
+    }
+}
+
+// the UTF-8 character at s[i] (i moves past it); a broken one is U+FFFD
+char32_t get_utf8(const std::string& s, size_t& i) {
+    const unsigned char c = (unsigned char)s[i++];
+    if (c < 0x80) return c;
+    const int n = c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 0;
+    if (!n) return 0xFFFD;
+    char32_t v = c & (0x3F >> n);
+    for (int k = 0; k < n; k++) {
+        if (i >= s.size() || ((unsigned char)s[i] & 0xC0) != 0x80) return 0xFFFD;
+        v = v << 6 | ((unsigned char)s[i++] & 0x3F);
+    }
+    const char32_t least[4] = {0, 0x80, 0x800, 0x10000};
+    return v < least[n] || v > 0x10FFFF || (v >= 0xD800 && v < 0xE000) ? 0xFFFD : v;
+}
+
+// four hex digits at j[i] (i moves past them)
+bool hex4(const std::string& j, size_t& i, size_t e, char32_t& v) {
+    if (i > e || e - i < 4) return false;
+    v = 0;
+    for (int k = 0; k < 4; k++) {
+        const char h = j[i + k];
+        const int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+        if (d < 0) return false;
+        v = v << 4 | (char32_t)d;
+    }
+    i += 4;
+    return true;
+}
+
+// the JSON string j[i, e) (between its quotes), escapes decoded
+std::u32string json_decode(const std::string& j, size_t i, size_t e) {
+    std::u32string o;
+    while (i < e && o.size() < kNoteChars) {
+        if (j[i] != '\\') { o += get_utf8(j, i); continue; }
+        if (++i >= e) break;
+        const char c = j[i++];
+        if (c == 'n') o += U'\n';
+        else if (c == 't') o += U'\t';
+        else if (c == 'r') o += U'\r';
+        else if (c == 'b' || c == 'f') {}
+        else if (c == 'u') {
+            char32_t v;
+            if (!hex4(j, i, e, v)) { o += 0xFFFD; continue; }
+            if (v >= 0xD800 && v < 0xDC00) { // the first half of a pair
+                char32_t lo = 0;
+                const size_t back = i;
+                if (e - i >= 6 && j[i] == '\\' && j[i + 1] == 'u' && (i += 2, hex4(j, i, e, lo)) && lo >= 0xDC00 && lo < 0xE000)
+                    v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00);
+                else { i = back; v = 0xFFFD; }
+            } else if (v >= 0xDC00 && v < 0xE000) v = 0xFFFD;
+            o += v;
+        } else o += (char32_t)(unsigned char)c; // \" \\ \/ (and anything else) as itself
+    }
+    return o;
+}
+
+// the string value of key in the outermost object, decoded; false if there is none (or it is not a string)
+bool json_text(const std::string& j, const char* key, std::u32string& out) {
+    int depth = 0;
+    bool value = false; // after "key": at depth 1
+    std::string last_key;
+    for (size_t i = 0; i < j.size(); i++) {
+        const char c = j[i];
+        if (c == '"') {
+            const size_t a = ++i;
+            for (; i < j.size() && j[i] != '"'; i++)
+                if (j[i] == '\\') i++;
+            const size_t e = std::min(i, j.size());
+            if (depth != 1) continue;
+            if (!value) { last_key = j.substr(a, e - a); continue; }
+            value = false;
+            if (last_key == key) { out = json_decode(j, a, e); return true; }
+        } else if (c == ':' && depth == 1) value = true;
+        else if (c == ',' && depth == 1) value = false;
+        else if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') depth--;
+    }
+    return false;
+}
+
+// never drawn: control characters, and the invisible ones (zero-width, joiners, direction marks and overrides,
+// tags, variation selectors, fillers), which could hide or reorder what the notes say
+bool hidden_char(char32_t c) {
+    return c < 0x20 || (c >= 0x7F && c < 0xA0) || c == 0xAD || c == 0x34F || c == 0x61C || c == 0x115F || c == 0x1160 ||
+           c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F) || (c >= 0x200B && c <= 0x200F) ||
+           (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) ||
+           c == 0xFEFF || c == 0xFFA0 || (c >= 0xFFF0 && c <= 0xFFFB) || (c >= 0xE0000 && c <= 0xE0FFF);
+}
+
+bool ascii_punct(char32_t c) { return c < 0x80 && std::ispunct((int)c); }
+bool ascii_alpha(char32_t c) { return c < 0x80 && std::isalpha((int)c); }
+
+// one line's inline markdown: [text](link) and ![text](image) keep the text, <https://...> its address; emphasis
+// and code marks, ~~ and HTML tags go; \* and the like are the character itself
+std::u32string inline_plain(const std::u32string& s) {
+    std::u32string o;
+    size_t skip_at = std::u32string::npos, skip_to = 0; // a link's "](...)" after its text
+    for (size_t i = 0; i < s.size(); i++) {
+        if (i == skip_at) { i = skip_to; skip_at = std::u32string::npos; continue; }
+        const char32_t c = s[i];
+        if (c == U'\\' && i + 1 < s.size() && ascii_punct(s[i + 1])) { o += s[++i]; continue; }
+        if (c == U'`' || c == U'*') continue;
+        if (c == U'~' && i + 1 < s.size() && s[i + 1] == U'~') { i++; continue; }
+        if (c == U'!' && i + 1 < s.size() && s[i + 1] == U'[') continue;
+        if (c == U'[' && skip_at == std::u32string::npos) {
+            const size_t mid = s.find(U"](", i + 1);
+            const size_t end = mid == std::u32string::npos ? mid : s.find(U')', mid + 2);
+            if (end != std::u32string::npos) { skip_at = mid; skip_to = end; continue; }
+        }
+        if (c == U'<' && i + 1 < s.size() && (s[i + 1] == U'/' || s[i + 1] == U'!' || ascii_alpha(s[i + 1]))) {
+            const size_t end = s.find(U'>', i + 1);
+            if (end != std::u32string::npos) {
+                const std::u32string in = s.substr(i + 1, end - i - 1);
+                if (in.compare(0, 7, U"http://") == 0 || in.compare(0, 8, U"https://") == 0) o += in;
+                i = end;
+                continue;
+            }
+        }
+        o += c;
+    }
+    return o;
+}
+
+void trim(std::u32string& s) {
+    const size_t a = s.find_first_not_of(U' ');
+    if (a == std::u32string::npos) { s.clear(); return; }
+    s.erase(0, a);
+    while (!s.empty() && s.back() == U' ') s.pop_back();
+}
+} // namespace
+
+std::string release_notes(const std::string& json, size_t max_bytes) {
+    std::u32string body;
+    if (!json_text(json, "body", body)) return "";
+    std::string out, last;      // last: the kind of line put out last ("" blank or nothing yet, "- ", "p")
+    bool fence = false;
+    size_t p = 0;
+    while (p < body.size()) {
+        size_t e = body.find(U'\n', p);
+        if (e == std::u32string::npos) e = body.size();
+        std::u32string ln;
+        for (size_t i = p; i < e && ln.size() < kLineChars; i++) {
+            const char32_t c = body[i] == U'\t' ? U' ' : body[i];
+            if (!hidden_char(c)) ln += c;
+        }
+        p = e + 1;
+        const size_t indent = ln.find_first_not_of(U' ');
+        trim(ln);
+        if (ln.empty()) {
+            if (!last.empty() && out.size() < max_bytes) out += '\n';
+            last.clear();
+            continue;
+        }
+        if (ln.compare(0, 3, U"```") == 0 || ln.compare(0, 3, U"~~~") == 0) { fence = !fence; continue; }
+        std::string kind = "p", prefix;
+        if (!fence) {
+            if (ln[0] == U'#') { // a heading, any level
+                const size_t h = ln.find_first_not_of(U'#');
+                if (h != std::u32string::npos && h <= 6 && ln[h] == U' ') { ln.erase(0, h + 1); kind = prefix = "### "; }
+            }
+            while (!ln.empty() && ln[0] == U'>') { ln.erase(0, 1); trim(ln); } // a quote: its text
+            bool rule = ln.size() >= 3;
+            for (char32_t c : ln) rule = rule && (c == ln[0] && (c == U'-' || c == U'*' || c == U'_'));
+            if (rule) continue;
+            if (ln.size() > 1 && (ln[0] == U'-' || ln[0] == U'*' || ln[0] == U'+') && ln[1] == U' ') {
+                ln.erase(0, 2);
+                kind = prefix = "- ";
+            } else if (kind == "p" && last == "- " && indent >= 2) prefix = "  "; // the bullet's text goes on
+            ln = inline_plain(ln);
+            trim(ln);
+            if (ln.empty()) continue;
+        }
+        std::string line = prefix;
+        for (char32_t c : ln) put_utf8(line, c);
+        line += '\n';
+        if (kind == "### " && !last.empty()) line = "\n" + line;
+        if (out.size() + line.size() > max_bytes) { // cut: what is left is on the release page
+            if (!out.empty() && out.back() != '\n') out += '\n';
+            if (!last.empty()) out += '\n';
+            put_utf8(out, 0x2026);
+            out += '\n';
+            break;
+        }
+        out += line;
+        last = prefix == "  " ? "- " : kind;
+    }
+    while (!out.empty() && out.back() == '\n') out.pop_back();
+    return out;
+}
 } // namespace upd
 
 bool update_newer(const std::wstring& a, const std::wstring& b) {

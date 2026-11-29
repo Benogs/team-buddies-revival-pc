@@ -9,7 +9,9 @@
 //   2. The port leaves out the primitives of the other players' views. Which primitives belong to a view is known
 //      from where the game put them: the primitive buffer's write position before and after the view's two build
 //      functions. This never touches emulated memory; the machines differ only in what they draw.
-//   3. The radar is left out as well (radar_part), so nobody sees where the others are. Also drawing only.
+//   3. The radar stays, without the other players' units (online_radar_mark): nobody sees where the others are,
+//      but everyone sees the map, the bases and their own team. With 3 or more players it moves to a corner and
+//      turns red while this player's base is under attack (radar_move). Also drawing only.
 //   4. Building views 3 and 4 takes no emulated time (view_build_begin): with them a step of the match took longer
 //      than its 2 vblanks, so matches of 4 ran in slow motion. No event runs inside such a build; when it is done the
 //      clock is put back. Every machine does this alike (part of the online protocol, netplay.cpp PROTO).
@@ -45,16 +47,57 @@ u32 s_local;        // view of this machine's player
 u32 s_first;        // lowest primitive of a view in this list: what lies below was built before it, for everyone
 int s_timer_from, s_timer_x; // where the shared match timer sits with 2+ players (y; -1 = where it belongs already)
 
-// The radar (where every player is) stays hidden online: nobody can peek at the others. It is found by its
-// background, then the markers drawn on it after that in the same list are left out too.
+// The radar. The marks of the other players' units are left out, found like the views: the primitive buffer's write
+// position when the game's mark function starts and when it returns (online_radar_mark), for the calls from the
+// loops over the units (2 players: one circle per view, ENG 80089240; 3 or more: one rectangle for all, ENG
+// 80089C50). Everything else on it stays: bases, crates, Capture's neutral units, this player's team.
+// The rectangle sits in the middle of the screen, where the views met; online it goes to the top left corner. It is
+// found by its background, then the marks drawn on it after that in the same list move with it.
 struct Box { int x0, y0, x1, y1; };
 Box s_radar;
 bool s_radar_on;
+bool s_rect;      // the radar found in this list is the rectangle
+int s_dx, s_dy;   // and where it moves
+struct Span { u32 lo, hi; };
+Span s_hide[128]; // primitives of the other players' units' marks, since the last list that drew some of them
+Span s_menu[8];   // the online menus: the other players' dialogs (every machine builds all of them), for the next list
+int s_menus;
+bool s_menu_list; // the list going out is the menus'
+int s_hides;
+u32 s_mark_lo;    // where the open mark began (s_mark_open: it is one to leave out)
+bool s_mark_open;
+const u32 UNIT_MARK_2P = 0x8008960C, UNIT_MARK_3P = 0x80089D0C; // where the unit loops' calls return to
+const u32 TEAMS = 0x800BAC58, TEAM_SIZE = 228, PLAYER_TEAMS = 0x800BDFBC, NOW = 0x800BDF9C;
+const int RADAR_X = 8, RADAR_Y = 8;  // the rectangle's top left corner online
 
 inline u32 rd32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }
 inline u32 rd16(u32 a) { u16 v; memcpy(&v, g_ram + (a & 0x1FFFFE), 2); return v; }
 
 u32 prim_pos() { return rd32(rd32(DRAW_BUF)) & 0x1FFFFF; }
+inline bool in_ram(u32 a) { return a >= 0x80000000u && a < 0x80200000u; }
+
+// this machine's player's team: the view's player (+8), the unit it steers (+0), its team (+792); 0 if none
+u32 local_team() {
+    const u32 p = rd32(links() + 12 * s_local + 8), u = in_ram(p) ? rd32(p) : 0;
+    return in_ram(u) ? rd32(u + 792) : 0;
+}
+
+// Is this machine's player's base under attack? What the 2-player radar turns red for (ENG 80089240): its base
+// (team +216) was hit (base +320, the clock at 800BDF9C) less than 200 ticks ago.
+bool base_hit() {
+    const u32 t = local_team(), b = in_ram(t) ? rd32(t + 216) : 0;
+    return in_ram(b) && rd32(NOW) - rd32(b + 320) < 200;
+}
+
+bool hidden(u32 addr) {
+    for (int i = 0; i < s_hides; i++)
+        if (addr >= s_hide[i].lo && addr < s_hide[i].hi) return true;
+    return false;
+}
+
+inline u32 moved(u32 xy, int dx, int dy) {
+    return (u32)(u16)((s16)xy + dx) | (u32)(u16)((s16)(xy >> 16) + dy) << 16;
+}
 
 // One letter of a text line at height y: a 5-word packet (texture page + sprite), 24 bytes with its tag.
 bool letter_at(u32 a, int y) {
@@ -129,6 +172,28 @@ bool radar_part(u32 addr, const u32* w, u32 n) {
     if (cmd == 0x68 && n >= 2) return on_radar(w[1]);                                                // 1x1 dot
     if (cmd == 0x20 && n == 4) return on_radar(w[1], 13) && on_radar(w[2], 13) && on_radar(w[3], 13); // arrow
     return false;
+}
+
+// The rectangle radar (3 or more players): moved to the top left corner, red while this player's base is under
+// attack. Returns whether the packet is a part of the radar.
+bool radar_move(u32 addr, u32* w, u32 n) {
+    const bool was = s_radar_on;
+    if (!radar_part(addr, w, n)) return false;
+    if (!was) {
+        s_rect = n == 6;
+        s_dx = RADAR_X - s_radar.x0, s_dy = RADAR_Y - s_radar.y0;
+    }
+    if (!s_rect) return true;
+    if (!was) {
+        if (base_hit()) w[1] = (w[1] & 0xFF000000u) | 0x0000FFu;
+        for (u32 k = 2; k < 6; k++) w[k] = moved(w[k], s_dx, s_dy);
+        return true;
+    }
+    const u32 o = w[0] >> 24 == 0xE1 ? 1 : 0;
+    const u32 cmd = (w[o] >> 24) & ~2u;
+    const u32 m = cmd == 0x20 ? 3 : 1; // a triangle has three corners, the rest one
+    for (u32 k = o + 1; k <= o + m && k < n; k++) w[k] = moved(w[k], s_dx, s_dy);
+    return true;
 }
 
 // test harness: TB_STEP_LOG=1 logs, every 300 vblanks of a match, its steps (150 = full speed) and the longest build
@@ -206,6 +271,9 @@ void view_build_end() {
 bool view_list_begin() {
     s_drawn = false;
     s_radar_on = false;
+    s_rect = false;
+    s_menu_list = s_menus > 0;
+    if (s_menu_list) return true; // a frame of the menus: no views in it
     if (!g_view_filter || !s_ranges) return false;
     // only when the views really lie on top of each other, and this machine's player has one
     const u32 n = rd16(CFG);
@@ -226,12 +294,20 @@ bool view_list_begin() {
 }
 
 bool view_packet(u32 addr, u32* w, u32 n) {
+    if (s_menu_list) {
+        for (int i = 0; i < s_menus; i++)
+            if (addr >= s_menu[i].lo && addr < s_menu[i].hi) return true;
+        return false;
+    }
     for (int i = 0; i < s_ranges; i++)
         if (addr >= s_range[i].lo && addr < s_range[i].hi) {
             s_drawn = true;
-            return s_range[i].view != s_local || radar_part(addr, w, n);
+            if (s_range[i].view != s_local || hidden(addr)) return true;
+            radar_move(addr, w, n);
+            return false;
         }
-    if (radar_part(addr, w, n)) return true;
+    if (hidden(addr)) return true;
+    if (radar_move(addr, w, n)) return false;
     // shared, built before the view: put the timer's digits (variable-size sprites) back at the top
     if (addr < s_first && s_timer_from >= 0 && n >= 4 && (w[0] >> 24) == 0x64) {
         const int x = (s16)w[1], y = (s16)(w[1] >> 16);
@@ -246,7 +322,44 @@ bool view_packet(u32 addr, u32* w, u32 n) {
 }
 
 void view_list_end() {
-    if (s_drawn) s_ranges = 0;
+    if (s_menu_list) { s_menu_list = false; s_menus = 0; return; }
+    if (s_drawn) s_ranges = 0, s_hides = 0;
+}
+
+// online_menu.cpp, the frame's list about to go out: another player's dialog lies there. Only what goes to the GPU
+// changes, so the machines' memory stays the same.
+void view_menu_hide(u32 lo, u32 hi) {
+    if (hi > lo && s_menus < (int)(sizeof s_menu / sizeof s_menu[0])) s_menu[s_menus++] = {lo & 0x1FFFFF, hi & 0x1FFFFF};
+}
+
+// online_menu.cpp, every DrawOTag of the flip before that frame's dialogs: spans of a list that never went out
+// (its DrawOTag skipped) are not carried into the next one
+void view_menu_clear() { s_menus = 0; }
+
+// ENG 80088A28 (2 players) and 80088F78 (3 or more), a mark on the radar, at entry: ra = where the call returns to,
+// pos = the position it marks (a unit's +8 for the unit loops'). Only reads emulated memory.
+void online_radar_mark(u32 ra, u32 pos) {
+    s_mark_open = false;
+    if (!g_view_filter || (ra != UNIT_MARK_2P && ra != UNIT_MARK_3P) || !in_ram(pos - 8)) return;
+    const u32 t = rd32(pos - 8 + 792);
+    if (t < TEAMS || t >= TEAMS + 8 * TEAM_SIZE || (t - TEAMS) % TEAM_SIZE) return;
+    if ((t - TEAMS) / TEAM_SIZE >= rd32(PLAYER_TEAMS) || t == local_team()) return; // nobody's, or ours
+    s_mark_lo = prim_pos();
+    s_mark_open = true;
+}
+
+// the same functions just before they return: the mark's primitives are left out
+void online_radar_mark_end() {
+    if (!s_mark_open) return;
+    s_mark_open = false;
+    const u32 hi = prim_pos();
+    if (hi <= s_mark_lo) return;
+    if (s_hides && s_hide[s_hides - 1].hi == s_mark_lo) {
+        s_hide[s_hides - 1].hi = hi; // the next unit's mark, right after
+        return;
+    }
+    if (s_hides == (int)(sizeof s_hide / sizeof s_hide[0])) s_hides = 0; // lists that never went out
+    s_hide[s_hides++] = {s_mark_lo, hi};
 }
 
 // soft reset (an online session starting or ending): the new run starts with nothing filtered
@@ -261,4 +374,11 @@ void online_view_reset() {
     s_timer_from = s_timer_x = 0;
     s_radar = Box{};
     s_radar_on = false;
+    s_rect = false;
+    s_dx = s_dy = 0;
+    s_hides = 0;
+    s_mark_lo = 0;
+    s_mark_open = false;
+    s_menus = 0;
+    s_menu_list = false;
 }

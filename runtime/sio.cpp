@@ -78,19 +78,22 @@ static void buttons(int pl, u8* out) {
     out[5] = over ? 0x80 : g_pads[pl].ly;
 }
 
+// analog mode: set by the game (44h), or by the analog_stick setting (like pressing the pad's ANALOG button)
+static bool analog(const DualShock& d) { return d.analog || g_settings.analog_stick; }
+
 // one command to one pad: its id byte, data and length
 static u8 pad_begin(const DualShock& d, int pl, u8 cmd, u8* data, int& len) {
     memset(data, 0, 6);
     if (!d.config) {
         // normal mode: every command reads the buttons (43h may switch to config mode afterwards)
         buttons(pl, data);
-        len = d.analog ? 6 : 2;
-        return d.analog ? 0x73 : 0x41;
+        len = analog(d) ? 6 : 2;
+        return analog(d) ? 0x73 : 0x41;
     }
     len = 6;
     switch (cmd) {
     case 0x42: buttons(pl, data); break;
-    case 0x45: data[0] = 0x01; data[1] = 0x02; data[2] = d.analog ? 1 : 0; data[3] = 0x02; data[4] = 0x01; data[5] = 0x00; break;
+    case 0x45: data[0] = 0x01; data[1] = 0x02; data[2] = analog(d) ? 1 : 0; data[3] = 0x02; data[4] = 0x01; data[5] = 0x00; break;
     case 0x47: data[2] = 0x02; data[4] = 0x01; break;
     case 0x4D: memcpy(data, d.map, 6); break;
     default: break; // 43h, 44h, 46h, 4Ch: zeros until the parameter arrives

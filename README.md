@@ -34,7 +34,7 @@ CD-ROM, BIOS). No emulator and no BIOS file.
 | <img src="docs/images/tile-framerate.svg" width="36" alt=""><br>**Frame&nbsp;rate** | 60 fps or more (up to 500, or your monitor's rate) at the game's own speed<br><sub>PlayStation: 30 fps in battle</sub> |
 | <img src="docs/images/tile-loading.svg" width="36" alt=""><br>**Loading** | About a second, online too<br><sub>PlayStation: up to 12 seconds</sub> |
 | <img src="docs/images/tile-online.svg" width="36" alt=""><br>**Multiplayer** | [Online](#online-play) for 2–6 players with a whole screen each (experimental), or up to 4 on one PC<br><sub>PlayStation: up to 4 on one TV</sub> |
-| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble; full keyboard play; the button prompts follow what you use |
+| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble and analog movement; full keyboard play; every key and button can be changed; the button prompts follow what you use |
 | <img src="docs/images/tile-saves.svg" width="36" alt=""><br>**Saves** | Files, with the previous version of each kept<br><sub>PlayStation: memory card</sub> |
 | <img src="docs/images/tile-launcher.svg" width="36" alt=""><br>**Launcher** | Settings, disc check, saves, patch notes; updates itself |
 | <img src="docs/images/tile-discord.svg" width="36" alt=""><br>**Discord** | Your status shows where you are: menus, story map, battle |
@@ -57,7 +57,7 @@ without Vulkan drivers) draws the original picture.
 
 ## Online play
 
-2–6 players, each on their own PC with the whole screen (5 or 6: every battle type but Capture). Pick **ONLINE** on the main menu:
+2–6 players, each on their own PC with the whole screen. Pick **ONLINE** on the main menu:
 
 | Choose | To |
 |---|---|
@@ -67,7 +67,7 @@ without Vulkan drivers) draws the original picture.
 
 1. **Waiting room:** see who is there, their ping and who is ready.
 2. **Battle:** the host picks one. Every map, battle type and toy is open, whatever your story progress
-   (with 5 or 6 players: no Capture, and two more bases on every map).
+   (with 5 or 6 players: two more bases on every map, and two neutral teams in Capture instead of four).
 3. **Teams:** everyone picks a colour, and the host starts.
 
 If a player leaves, the others play on; if the host leaves, the game ends for everyone.

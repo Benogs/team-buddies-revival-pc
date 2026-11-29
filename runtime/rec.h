@@ -190,6 +190,7 @@ void six_pads();
 void six_kill(CPU* c);
 u32 six_kills(CPU* c);
 void six_kill_reset();
+void six_awards(u32 n);
 u32 six_options(u32 player);
 void six_options_init();
 void six_camera_all(u32 mode);
@@ -199,7 +200,10 @@ bool six_room(u32 team);
 const u32 SIX_UNITS = 0x80004000u, SIX_UNIT_PLACES = 24;
 u32 six_fill(CPU* c);
 bool six_full();
-bool six_type_open(u32 type);
+u32 six_groups(u32 n);
+bool six_dropped(u32 group);
+u32 six_zone_team(u32 t);
+void six_menu_maps();
 void six_unit();
 bool six_not_over(CPU* c);
 bool six_match_step();
@@ -208,11 +212,27 @@ u32 six_view();
 // netplay_active()
 bool netplay_active();
 u32 netplay_frame();
+// Four Fords, a 47th map in BATTLE SELECT (cdrom.cpp: built at start from the disc); called from the recompiler's
+// patches (recomp.cpp: k_patches), the ones that change something only with g_extra on. extra_on: it is the map
+// picked; extra_level_hash: the built level's hash (0: none)
+extern bool g_extra;
+bool extra_on();
+u64 extra_level_hash();
+u32 extra_file(u32 file);
+u32 extra_type(u32 file, u32 type);
+u32 extra_last(u32 type);
+u32 extra_last_menu();
+void extra_pick(CPU* c);
+void extra_off();
+void extra_label(CPU* c);
 void bases_online(CPU* c);
 void bases_online_end(CPU* c);
 // online TEAM SELECT (online_menu.cpp), from the recompiler's entry hooks: the stars, and what makes way for six panels
 bool online_no_stars();
 bool online_ts_hide(u32 ra);
+// online, the radar without the other players' units (online_view.cpp), from the recompiler's hooks
+void online_radar_mark(u32 ra, u32 pos);
+void online_radar_mark_end();
 
 // ------------------------------------------------------------------ control flow
 void rt_call(CPU* c, u32 addr);                 // indirect / cross-overlay call

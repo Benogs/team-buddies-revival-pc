@@ -44,7 +44,12 @@ Rc last_rect(int id) { auto it = s_rects.find(id); return it == s_rects.end() ? 
 void request_frame() { s_again = true; }
 
 // ---------------------------------------------------------------- interaction
-static bool blocked() { return s_pop.open && !s_pop.drawing; }
+static bool s_modal, s_modal_drawing; // a dialog is up; its own widgets are being drawn
+
+void set_modal(bool open) { s_modal = open; }
+void modal_drawing(bool on) { s_modal_drawing = on; }
+
+static bool blocked() { return (s_pop.open && !s_pop.drawing) || (s_modal && !s_modal_drawing); }
 
 bool hovered(Rc r) { return !blocked() && r.in(in.mx, in.my); }
 

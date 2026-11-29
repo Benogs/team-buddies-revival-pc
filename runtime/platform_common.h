@@ -8,14 +8,17 @@
 long long plat_ticks();               // monotonic clock
 long long plat_tick_hz();
 void plat_sleep_ms(int ms);           // about ms (with a 1 ms timer resolution)
+void plat_sleep_us(long long us);     // about us, as precise as the OS's timer allows (Windows: a high-resolution timer)
+int plat_sleep_slack_us();            // how late plat_sleep_us may wake: the frame waits spin only for that last part
 void plat_yield();                    // a spin-wait hint
 void plat_debug_out(const char* s);   // to an attached debugger, if any
 void plat_error_box(const char* s);   // a message box (never in hidden test runs)
 [[noreturn]] void plat_exit(int code);
 bool plat_focused();                  // the game window has the keyboard
-enum PlatKey { PK_UP, PK_DOWN, PK_LEFT, PK_RIGHT, PK_Z, PK_X, PK_A, PK_S, PK_Q, PK_W, PK_E, PK_R,
-               PK_RETURN, PK_BACK, PK_RSHIFT, PK_TAB, PK_COUNT };
-bool plat_key(PlatKey k);             // held right now
+bool plat_key(int k);                 // key k (key_info(), keys.h) held right now
+u16 bind_bit(int a);                  // the pad button of BindAction a (0 for fast-forward)
+bool bind_key_held(int a);            // one of BindAction a's keys is held
+extern bool g_pad_fast;               // a controller holds the fast-forward button (gamepad_poll)
 
 // ---------------------------------------------------------------- shared (platform_common.cpp)
 bool hidden_run();                    // TB_HIDDEN: no window, sound or message boxes (test harness)

@@ -84,11 +84,12 @@ std::string upnp_igd_forward(int port, bool add, const std::string& local_ip); /
 namespace {
 
 const u32 MAGIC = 0x504E4254; // "TBNP"
-const u16 PROTO = 10; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+const u16 PROTO = 11; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
                       // 10: 5 or 6 players: Death Match maps 1-6 as their map variants (six.cpp: variant)
+                      // 11: the host's analog_stick for every player (Welcome: analog; sio.cpp)
 const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
 const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)
@@ -113,7 +114,7 @@ struct NetInput { u16 buttons; u8 lx, ly, rx, ry; };
 struct NetAddr { u32 ip; u16 port; };   // network byte order
 struct Hdr { u32 magic; u8 type; };
 struct Hello { Hdr h; u16 proto; u64 build, disc; u32 t; u32 id; NetAddr lan; };
-struct Welcome { Hdr h; u16 proto; u8 widescreen; double cpi; u32 t_echo; u8 slot; };
+struct Welcome { Hdr h; u16 proto; u8 widescreen; double cpi; u32 t_echo; u8 slot; u8 analog; };
 struct Reject { Hdr h; char reason[120]; };
 struct CardChunk { Hdr h; u16 index; u8 data[CHUNK]; };
 struct Need { Hdr h; u8 bits[CHUNKS / 8]; };
@@ -201,7 +202,7 @@ u8 s_deaf_rep[MAX_PLAYERS];     // the host: what each client said about the pla
 u32 s_deaf_at = 0;              // ... the first of it came, at this time; 0: nothing to decide)
 bool s_deaf_held = false;       // ... a tie keeps it gathering (logged once)
 u32 s_drop_at[MAX_PLAYERS], s_bye_at[MAX_PLAYERS]; // when it was dropped; when it was last told so
-double s_saved_cpi; bool s_saved_widescreen, s_saved_multitap;
+double s_saved_cpi; bool s_saved_widescreen, s_saved_multitap, s_saved_analog;
 std::atomic<bool> s_upnp_done{false};
 std::mutex s_upnp_mx;          // s_upnp_info and s_upnp_gen: the UPnP thread writes, the main thread reads
 std::string s_upnp_info;
@@ -221,9 +222,10 @@ u64 s_disc = 0;                // the disc's executable, fingerprinted
 // the host: what its players get, as it was when the lobby began (the game may write its cards meanwhile)
 double s_snap_cpi = 2.0;
 bool s_snap_widescreen = false;
+bool s_snap_analog = true;
 std::vector<u8> s_snap_card[2];
 // the session's settings (the host's) and, on a client, the host's memory cards: put in by the soft reset
-struct SessionSettings { double cpi; bool widescreen, multitap; } s_session = {2.0, false, false};
+struct SessionSettings { double cpi; bool widescreen, multitap, analog; } s_session = {2.0, false, false, true};
 std::vector<u8> s_rx_cards;
 bool s_pending_start = false;   // the lobby is done: the next soft reset begins the session
 // the session's first frames, power-on to BATTLE SELECT: every machine runs them by itself as fast as it can, unseen
@@ -231,6 +233,7 @@ bool s_pending_start = false;   // the lobby is done: the next soft reset begins
 bool s_warp = false;
 const u32 WARP_CAP = 5400;      // frames; BATTLE SELECT not reached by then: the lockstep begins where the game is
 bool s_pending_offline = false; // the player left: the next soft reset gives this machine its own cards and settings
+bool s_party_over = false;      // the session ended in BATTLE SELECT or TEAM SELECT: leave at the next netplay_sync
 int s_ghosts = 0;               // a session that ended in mid-match: the pads of players 2 to this stay plugged in (keep_ghosts)
 bool s_settings_applied = false; // s_saved_* hold this machine's own settings
 bool s_foreign_cards = false;   // the cards in use are not this machine's own (they are never written back)
@@ -768,17 +771,19 @@ int delay_for_rtt(u32 rtt) {
 }
 
 // the session's settings in place of this machine's (saved once, however many sessions follow)
-void apply_session_settings(double cpi, bool widescreen, bool multitap) {
+void apply_session_settings(double cpi, bool widescreen, bool multitap, bool analog) {
     if (!s_settings_applied) {
         s_saved_cpi = g_settings.cpu_cpi;
         s_saved_widescreen = g_settings.widescreen;
         s_saved_multitap = g_settings.multitap;
+        s_saved_analog = g_settings.analog_stick;
         s_settings_applied = true;
     }
     g_settings.cpu_cpi = cpi;
     g_settings.widescreen = widescreen;
     g_gpu_widescreen_hack = widescreen;
     g_settings.multitap = multitap; // 2 players: one per port; 3-4: all in a multitap in port 1
+    g_settings.analog_stick = analog; // every machine emulates the same pad (digital or analog)
 }
 void restore_settings() {
     if (!s_settings_applied) return;
@@ -786,6 +791,7 @@ void restore_settings() {
     g_settings.widescreen = s_saved_widescreen;
     g_gpu_widescreen_hack = s_saved_widescreen;
     g_settings.multitap = s_saved_multitap;
+    g_settings.analog_stick = s_saved_analog;
     s_settings_applied = false;
 }
 
@@ -806,6 +812,7 @@ void welcome(const sockaddr_in& to, u32 t_echo, int slot) {
     w.proto = PROTO;
     w.cpi = s_snap_cpi;
     w.widescreen = s_snap_widescreen;
+    w.analog = s_snap_analog;
     w.t_echo = t_echo;
     w.slot = (u8)slot;
     send_to(w, to);
@@ -1029,7 +1036,7 @@ bool host_session(int port, int forced_delay, u64 disc) {
     }
     s_delay = std::min<int>(forced_delay > 0 ? forced_delay : client_delay > 0 ? client_delay : delay_for_rtt(worst), MAX_DELAY);
     s_slot = 0;
-    s_session = {s_snap_cpi, s_snap_widescreen, s_players >= 3}; // the host's own, as its players got them
+    s_session = {s_snap_cpi, s_snap_widescreen, s_players >= 3, s_snap_analog}; // the host's own, as its players got them
     init_hdr(s_start_pkt, P_START);
     s_start_pkt.delay = (u8)s_delay;
     s_start_pkt.players = (u8)s_players;
@@ -1108,7 +1115,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
     int phase = 0, welcomes = 0, missing = CHUNKS;
     u32 best = 0xFFFFFFFF, t0 = now_ms(), last_send = 0, last_punch = 0, last_rx = now_ms(), last_hello = 0;
     double cpi = 2.0;
-    bool widescreen = false, started = false;
+    bool widescreen = false, analog = true, started = false;
     static std::vector<u8> img(2 * CARD_BYTES);
     static bool have[CHUNKS];
     memset(have, 0, sizeof have);
@@ -1235,6 +1242,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
                 if (rtt < best) best = rtt;
                 cpi = w.cpi;
                 widescreen = w.widescreen != 0;
+                analog = w.analog != 0;
                 if (!welcomes) { me = w.slot; plog("netplay: joined as player %d\n", me + 1); }
                 if (phase == 0 && ++welcomes >= 5) {
                     phase = 1;
@@ -1323,7 +1331,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
     for (int j = 1; j < s_players; j++)
         if (j != s_slot) plog("netplay: player %d: %s\n", j + 1, relayed(s_slot, j) ? "relayed through the host" : addr_str(s_to[j]).c_str());
     for (int j = 0; j < s_players; j++) if (s_has_to[j] && virt_slot(s_to[j]) >= 0) s_mm.relayed = true;
-    s_session = {cpi, widescreen, st.multitap != 0};
+    s_session = {cpi, widescreen, st.multitap != 0, analog};
     s_rx_cards = img;
     return true;
 }
@@ -1568,6 +1576,10 @@ void keep_ghosts() {
 void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
     plog("netplay: session ended: %s\n", why);
     if (peer_why) send_bye(peer_why, kind);
+    // in the party's screens nothing would go on offline: this machine leaves too, as a player who left (the game
+    // restarts with its own settings and cards, and HOME opens the ONLINE screen)
+    // so does a client that the host's DISBAND finds a screen behind (it has not run the host's yes yet)
+    const bool party = s_active && (online_flow_party() || (s_slot != 0 && !strcmp(why, PARTY_CLOSED)));
     if (s_active) s_ghosts = s_players;
     s_active = false;
     keep_ghosts();   // this frame's pads too
@@ -1576,7 +1588,13 @@ void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
     set_title("Team Buddies - Offline (%s)", why);
     std::string msg = why; // over the picture: the game keeps running
     if (!msg.empty() && msg[0] >= 'a' && msg[0] <= 'z') msg[0] = (char)(msg[0] - 'a' + 'A');
-    msg += "\nThe online session ended. The game continues offline.";
+    if (party) {
+        s_party_over = true;
+        online_menu_reopen(msg.c_str());
+        msg += "\nThe party is over: back to the online menu.";
+    } else {
+        msg += "\nThe online session ended. The game continues offline.";
+    }
     notice_show(msg.c_str(), 8);
 }
 
@@ -1820,6 +1838,10 @@ void receive() {
             const char* fatal = bye.reason[0] ? bye.reason : "the players fell out of step";
             if (s_slot == 0) {
                 if (bye.kind == BYE_FATAL) { end_session(fatal, fatal, BYE_FATAL); return; } // the host tells everyone
+                if (!strcmp(bye.reason, PARTY_CLOSED) && online_flow_party()) { // a client saw this machine's yes
+                    end_session("you disbanded the party", PARTY_CLOSED);    // first: the same frame comes here too
+                    return;
+                }
                 host_drop(k, bye.kind != BYE_LOST);
                 if (!s_active) return;
                 continue;
@@ -2107,6 +2129,7 @@ static void start_lobby(const Plan& p) {
     // what the host's players get: this machine's own settings and its cards as they are now
     s_snap_cpi = s_settings_applied ? s_saved_cpi : g_settings.cpu_cpi;
     s_snap_widescreen = s_settings_applied ? s_saved_widescreen : g_settings.widescreen;
+    s_snap_analog = s_settings_applied ? s_saved_analog : g_settings.analog_stick;
     for (int k = 0; k < 2; k++) s_snap_card[k] = card_image(k);
     s_cancel = false;
     s_start_req = false;
@@ -2126,6 +2149,8 @@ static void start_lobby(const Plan& p) {
 
 bool netplay_start(int argc, char** argv, const std::vector<u8>& exe) {
     s_disc = fnv(exe.data(), exe.size());
+    // Four Fords, built at start (cdrom.cpp): only machines that built the same level play together
+    if (const u64 h = extra_level_hash()) s_disc = fnv(&h, sizeof h, s_disc);
     // players can only meet with the same build id: compare this line across platforms
     plog("netplay: PROTO %d, game build %016llx\n", (int)PROTO, (unsigned long long)build_id());
     const Plan p = parse_args(argc, argv);
@@ -2172,16 +2197,20 @@ void netplay_lobby_leave() {
     publish([](LobbyInfo& L) { L = LobbyInfo{}; }); // an error read
 }
 
-void netplay_leave() {
-    if (s_worker.joinable()) return; // a waiting room, not a session
+bool netplay_leave(const char* reason) {
+    s_party_over = false;
+    if (s_worker.joinable()) return false; // a waiting room, not a session
     if (s_active) {
-        send_bye("");
+        if (reason && !strcmp(reason, PARTY_CLOSED)) // as when the other side's BYE comes first (end_session)
+            plog("netplay: session ended: %s\n", s_slot == 0 ? "you disbanded the party" : PARTY_CLOSED);
+        send_bye(reason ? reason : "");
         s_active = false;
     }
     plog("netplay: left the session: the game restarts offline\n");
     end_net();
     s_pending_offline = true;
     machine_request_reset();
+    return true;
 }
 
 void netplay_machine_reset() {
@@ -2193,7 +2222,7 @@ void netplay_machine_reset() {
         // so the session's CPU runs at SIX_CPI cycles per instruction, whatever the host's setting. Every machine works
         // it out from the number of players alone; cpi() only multiplies or divides by it
         const double cpi = s_players >= 5 ? SIX_CPI : s_session.cpi;
-        apply_session_settings(cpi, s_session.widescreen, s_session.multitap);
+        apply_session_settings(cpi, s_session.widescreen, s_session.multitap, s_session.analog);
         six_session(s_players);
         if (s_players >= 5) plog("six: CPU %.3g cycles per instruction (the host's setting %.3g)\n", cpi, s_session.cpi);
         if (s_slot != 0) { // the host's cards, in memory only
@@ -2216,6 +2245,7 @@ void netplay_machine_reset() {
     }
     if (s_pending_offline) {
         s_pending_offline = false;
+        if (online_menu_reopen_pending()) platform_restart_hide(); // back to the ONLINE screen, unseen
         restore_settings();
         six_session(0);
         if (s_foreign_cards) {
@@ -2317,6 +2347,7 @@ void level() {
 
 void netplay_sync() {
     lobby_poll();
+    if (s_party_over) { if (!netplay_leave()) online_menu_reopen(nullptr); return; } // end_session in the party's screens
     if (!s_active) { keep_ghosts(); return; }
     mm_tick(false); // the host's START to the server, the relay binding
     // TB_NET_END=frame ends the session on this machine there, as if the host had left (test harness)

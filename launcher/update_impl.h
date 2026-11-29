@@ -20,4 +20,9 @@ std::string listed_hash(const std::string& sums, const std::string& name);
 std::string hex(const unsigned char* p, size_t n);
 // the newest released version in a CHANGELOG.md's text ("## 0.3.0 - 2026-11-30"), "" if none
 std::string changelog_version(const std::string& text);
+// the release's notes in GitHub's JSON ("body", markdown) as plain text for the launcher's pop-up: "### " headings,
+// "- " bullets and paragraphs; links keep their text, emphasis, code marks, images and HTML tags go, control and
+// invisible characters (zero-width, direction marks) too; at most max_bytes of UTF-8, cut at a line and ended with
+// an ellipsis line. "" if there are none. The text is still untrusted: it is only ever drawn as text.
+std::string release_notes(const std::string& json, size_t max_bytes);
 } // namespace upd

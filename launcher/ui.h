@@ -26,6 +26,7 @@ const u32 on_surface = 0xFFE3E1E9, on_surface_variant = 0xFFC5C6D0, outline = 0x
 const u32 error = 0xFFFFB4AB, error_container = 0xFF93000A, on_error_container = 0xFFFFDAD6;
 const u32 inverse_surface = 0xFFE3E1E9, inverse_on_surface = 0xFF2F3036, inverse_primary = 0xFF4A5C92;
 const u32 success = 0xFF9AD49A; // custom role: disc found and recognised
+const u32 secondary = 0xFFBFC6DC; // the focus ring (keyboard, controller)
 inline u32 alpha(u32 c, float a) { return (c & 0xFFFFFF) | ((u32)(a * ((c >> 24) & 255)) << 24); }
 } // namespace col
 
@@ -91,6 +92,10 @@ bool dropdown(int id, Rc r, const std::vector<std::wstring>& items, int& v, bool
 bool slider(int id, Rc r, int& v, int lo, int hi, bool enabled = true);
 float segmented_width(const std::vector<std::wstring>& items);
 void popups();                // call last: draws the open dropdown menu and handles its clicks
+// a dialog is up (say so every frame, before drawing): no widget takes input but those drawn between
+// modal_drawing(true) and modal_drawing(false)
+void set_modal(bool open);
+void modal_drawing(bool on);
 bool popup_open();
 void close_popup();
 

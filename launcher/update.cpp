@@ -275,8 +275,9 @@ bool swap_in(const std::wstring& dir, const std::wstring& staging, std::vector<s
 } // namespace
 
 // ---------------------------------------------------------------- the interface
-bool update_latest(std::wstring& tag, std::wstring& err) {
+bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
     tag.clear();
+    if (notes) notes->clear();
     std::string body;
     DWORD status = 0;
     if (!http_get(api_host(), std::wstring(L"/repos/") + kRepo + L"/releases/latest", true, 1 << 20, status, &body)) {
@@ -293,6 +294,7 @@ bool update_latest(std::wstring& tag, std::wstring& err) {
         err = L"GitHub's answer named no version";
         return false;
     }
+    if (notes) *notes = release_notes(body, 4096);
     tag = t;
     return true;
 }

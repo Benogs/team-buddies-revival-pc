@@ -308,8 +308,69 @@ bool platform_loading_hold() {
     return false;
 }
 
+// ---------------------------------------------------------------- the restart after a session
+// Leaving a session restarts the game (its memory, settings and cards were the session's) and HOME then opens the
+// ONLINE screen by itself (online_menu_reopen). The way there (boot and title, about 1400 frames) runs like a
+// session's first frames: unpaced, silent and unseen. The window keeps its last picture for a moment and then shows
+// the ONLINE screen, so leaving looks like going back a screen. Meanwhile the pads are let go and the intro is
+// skipped (taps of Start, whatever the setting). RESTART_MOST frames at most: past them the game shows as it is.
+static const int RESTART_MOST = 3000;
+static int s_restart_left;     // frames still to run unseen (0: not hiding)
+static long long s_restart_t0; // when it began
+void platform_restart_hide() {
+    s_restart_left = RESTART_MOST;
+    s_restart_t0 = plat_ticks();
+}
+void platform_restart_shown() {
+    if (!s_restart_left) return;
+    plog("restart: the ONLINE screen after %d frames, %lld ms\n", RESTART_MOST - s_restart_left,
+         s_freq ? (plat_ticks() - s_restart_t0) * 1000 / s_freq : 0LL);
+    s_restart_left = 0;
+}
+bool platform_restart_hidden() { return s_restart_left > 0; }
+
 // netplay, a machine ahead of the others: the frames to come are due this much later
 void platform_pace_shift(int us) { if (s_freq) s_next += s_freq * us / 1000000; }
+
+// Wait until tick t: sleep, then spin only for the last part (it used to spin for the last 1-2 ms: on Windows ~8 % of a
+// core at 30 fps, ~20 % at 144). That part follows how late the sleeps wake here (about the 90th percentile of their
+// oversleep, rising fast and falling slowly), at least plat_sleep_slack_us() and at most 2 ms (the old spin): an idle
+// machine spins far less, a busy one about as before. Test aids: TB_PACE_SLACK_US=n always spins for the last n us; TB_PACE_STATS=n logs how
+// late the waits ended, every n waits.
+static void wait_until(long long t) {
+    long long now = plat_ticks();
+    if (now >= t) return;
+    static const char* fixed = getenv("TB_PACE_SLACK_US");
+    static const long long floor_ = s_freq * (fixed ? std::clamp(atoi(fixed), 0, 5000) : plat_sleep_slack_us()) / 1000000;
+    static const long long most = fixed ? floor_ : std::max(floor_, s_freq / 500);
+    static long long est = 0, slack = floor_;
+    while (now < t) {
+        if (t - now > slack) {
+            const long long want = t - slack; // wake here, spin the rest
+            plat_sleep_us((want - now) * 1000000 / s_freq);
+            now = plat_ticks();
+            const long long over = now - want;
+            est += over > est ? (over - est) / 8 : -((est - over) / 72);
+            slack = std::clamp(est + est / 4, floor_, most);
+        } else {
+            plat_yield();
+            now = plat_ticks();
+        }
+    }
+    static const int stats = getenv("TB_PACE_STATS") ? std::max(1, atoi(getenv("TB_PACE_STATS"))) : 0;
+    if (stats) {
+        static long long n, sum, most, over;
+        const long long late = (now - t) * 1000000 / s_freq;
+        n++;
+        sum += late;
+        most = std::max(most, late);
+        over += late > 500;
+        if (n == stats) {
+            plog("pace stats: %lld waits, late %lld us on average, at most %lld us, %lld over 0.5 ms\n", n, sum / n, most, over);
+            n = sum = most = over = 0;
+        }
+    }
+}
 
 void platform_frame_pace() {
     if (!s_freq) { s_freq = plat_tick_hz(); s_next = plat_ticks(); }
@@ -318,12 +379,7 @@ void platform_frame_pace() {
     s_next += (long long)(s_freq / hz);
     long long now = plat_ticks();
     if (now > s_next + s_freq / 10) { s_next = now; return; } // fell behind
-    while (now < s_next) {
-        long long left = (s_next - now) * 1000 / s_freq;
-        if (left > 2) plat_sleep_ms((int)(left - 1));
-        else plat_yield();
-        now = plat_ticks();
-    }
+    wait_until(s_next);
 }
 
 // Unlocked frame rate: between this vblank and its deadline, show as many frames as the cap (fps, or the
@@ -369,9 +425,7 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
         const bool late = (vs ? std::max(at, prev_shown) : at) >= s_next;
         if (late && shown_n) break;
         if (!late && at > now) {
-            long long ms = (at - now) * 1000 / s_freq;
-            if (ms > 1) plat_sleep_ms((int)(ms - 1));
-            else plat_yield();
+            wait_until(at);
             continue;
         }
         // the moment it reaches the screen: right away without vsync; with it, the first refresh after both now
@@ -398,12 +452,7 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
         }
         next_free = std::max(next_free + gap, now);
     }
-    while (now < s_next) {
-        long long ms = (s_next - now) * 1000 / s_freq;
-        if (ms > 2) plat_sleep_ms((int)(ms - 1));
-        else plat_yield();
-        now = plat_ticks();
-    }
+    wait_until(s_next);
     platform_pump();
 }
 
@@ -421,18 +470,23 @@ void platform_quit_if_requested() {
     plat_exit(0);
 }
 
+// the pad button of each BindAction up to BA_FAST
+u16 bind_bit(int a) {
+    static const u16 b[BA_FAST] = {PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT, PAD_CROSS, PAD_CIRCLE, PAD_SQUARE,
+                                   PAD_TRIANGLE, PAD_L1, PAD_R1, PAD_L2, PAD_R2, PAD_START, PAD_SELECT, PAD_L3, PAD_R3};
+    return a >= 0 && a < BA_FAST ? b[a] : 0;
+}
+bool bind_key_held(int a) {
+    for (int k : g_settings.bind.key[a]) if (k >= 0 && plat_key(k)) return true;
+    return false;
+}
+
 void poll_input() {
     for (int p = 0; p < 8; p++) { g_pads[p].buttons = 0; g_pads[p].connected = false; g_pads[p].lx = g_pads[p].ly = g_pads[p].rx = g_pads[p].ry = 0x80; }
     g_pads[0].connected = true; // keyboard is always player 1
     const bool focus = plat_focused();
     if (focus && !online_menu_typing()) { // typing a host address: the letters are not buttons
-        static const struct { PlatKey k; u16 b; } km[] = {
-            {PK_UP, PAD_UP}, {PK_DOWN, PAD_DOWN}, {PK_LEFT, PAD_LEFT}, {PK_RIGHT, PAD_RIGHT},
-            {PK_Z, PAD_CROSS}, {PK_X, PAD_CIRCLE}, {PK_A, PAD_SQUARE}, {PK_S, PAD_TRIANGLE},
-            {PK_Q, PAD_L1}, {PK_W, PAD_R1}, {PK_E, PAD_L2}, {PK_R, PAD_R2},
-            {PK_RETURN, PAD_START}, {PK_BACK, PAD_SELECT}, {PK_RSHIFT, PAD_SELECT},
-        };
-        for (auto& k : km) if (plat_key(k.k)) g_pads[0].buttons |= k.b;
+        for (int a = 0; a < BA_FAST; a++) if (bind_key_held(a)) g_pads[0].buttons |= bind_bit(a);
     }
     // button prompts follow whichever device was used last (or the ini choice)
     static u16 prev_kb = 0;
@@ -458,10 +512,13 @@ void poll_input() {
     const bool turbo = turbo_until == 1 || (long long)g_dbg_frames < turbo_until;
     // online: everyone runs at real speed, but for a session's unseen first frames and its loads
     loading_tick();
-    s_fast = netplay_warping() || s_loading || (!netplay_active() && (turbo || (focus && plat_key(PK_TAB))));
+    if (s_restart_left > 0 && --s_restart_left == 0) plog("restart: shown before the ONLINE screen came\n");
+    s_fast = netplay_warping() || s_restart_left > 0 || s_loading || (!netplay_active() && (turbo || (focus && (bind_key_held(BA_FAST) || g_pad_fast))));
 
-    // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2..4 (pads 2-4)
-    static std::vector<std::pair<int, u16>> script[4];
+    // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2..4 (pads 2-4);
+    // stick bytes too, 0-255 (128 = centre, the default): "700=lx:255,ly:128" or "700=cross+lx:0"
+    struct Step { int frame; u16 b; u8 st[4]; }; // st: lx, ly, rx, ry
+    static std::vector<Step> script[4];
     static bool parsed = false;
     int& frame = s_input_frame;
     if (!parsed) {
@@ -482,11 +539,16 @@ void poll_input() {
                 p = e == std::string::npos ? all.size() : e + 1;
                 size_t eq = item.find('=');
                 if (eq == std::string::npos) continue;
-                u16 b = 0;
+                Step st = {atoi(item.c_str()), 0, {0x80, 0x80, 0x80, 0x80}};
                 std::string names = item.substr(eq + 1) + "+";
-                for (size_t q = 0, r; (r = names.find('+', q)) != std::string::npos; q = r + 1)
-                    for (auto& x : bn) if (names.substr(q, r - q) == x.n) b |= x.b;
-                script[pad].push_back({atoi(item.c_str()), b});
+                for (size_t q = 0, r; (r = names.find_first_of("+,", q)) != std::string::npos; q = r + 1) {
+                    const std::string t = names.substr(q, r - q);
+                    static const char* const axes[4] = {"lx:", "ly:", "rx:", "ry:"};
+                    for (int a = 0; a < 4; a++)
+                        if (t.compare(0, 3, axes[a]) == 0) st.st[a] = (u8)std::min(255, std::max(0, atoi(t.c_str() + 3)));
+                    for (auto& x : bn) if (t == x.n) st.b |= x.b;
+                }
+                script[pad].push_back(st);
             }
         }
     }
@@ -520,18 +582,23 @@ void poll_input() {
     online_menu_test_input(frame); // TB_TEXT
     for (int pad = 0; pad < 4; pad++) {
         if (script[pad].empty()) continue;
-        u16 sb = 0;
-        for (auto& e : script[pad]) if (frame >= e.first) sb = e.second;
+        const Step* cur = nullptr;
+        for (auto& e : script[pad]) if (frame >= e.frame) cur = &e;
         // the script replaces the real devices: a plugged-in controller (stick drift) must not change a test run
         g_pads[pad].connected = true;
-        g_pads[pad].buttons = sb;
-        g_pads[pad].lx = g_pads[pad].ly = g_pads[pad].rx = g_pads[pad].ry = 0x80;
+        g_pads[pad].buttons = cur ? cur->b : 0;
+        g_pads[pad].lx = cur ? cur->st[0] : 0x80;
+        g_pads[pad].ly = cur ? cur->st[1] : 0x80;
+        g_pads[pad].rx = cur ? cur->st[2] : 0x80;
+        g_pads[pad].ry = cur ? cur->st[3] : 0x80;
     }
+    if (s_restart_left > 0) // the restart after a session: nothing pressed on the way to the ONLINE screen
+        for (PadState& p : g_pads) { p.buttons = 0; p.lx = p.ly = p.rx = p.ry = 0x80; }
     // skip_intro: tap Start while the boot logos and intro movies (24-bit MDEC frames) play. Ends once a
     // non-movie screen has stayed up for 7 s after a movie (the title), or 60 s after boot. Online the taps
     // are this player's own input, so both games see them.
     int &intro_phase = s_intro_phase, &intro_quiet = s_intro_quiet, &intro_tick = s_intro_tick; // 0 before, 1 in movies, 2 done
-    if (intro_phase < 0) intro_phase = g_settings.skip_intro ? 0 : 2;
+    if (intro_phase < 0) intro_phase = g_settings.skip_intro || s_restart_left > 0 ? 0 : 2;
     if (intro_phase < 2) {
         DisplayInfo d = gpu_display();
         if (d.depth24 && d.enabled) {

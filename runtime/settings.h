@@ -1,5 +1,6 @@
 // settings.h - teambuddies.ini, shared by the game and the launcher (no other runtime dependencies).
 #pragma once
+#include "keys.h"
 #include <string>
 
 enum DisplayMode { DISPLAY_WINDOW = 0, DISPLAY_BORDERLESS, DISPLAY_FULLSCREEN };
@@ -18,6 +19,13 @@ inline bool aa_per_sample(int m) { return m >= AA_SSAA2 && m <= AA_SSAA8; }
 // redraws the pixel art's edges smooth at any size (letters, sprites, textures)
 enum TexFilter { TEX_NEAREST = 0, TEX_BILINEAR, TEX_XBR, TEX_COUNT };
 extern const char* const k_tex_filter_names[TEX_COUNT]; // ini values
+
+// the keys and the controller button of each PlayStation button and fast-forward (key_* / pad_* in the ini)
+struct Bindings {
+    int key[BA_COUNT][BIND_KEYS]; // key_info() index, -1 = none
+    int pad[BA_COUNT];            // PadInput, -1 = none
+    Bindings() { bind_defaults(key, pad); }
+};
 
 struct Settings {
     std::string disc;          // path to the .cue (or .bin)
@@ -42,9 +50,11 @@ struct Settings {
     int volume = 100;          // percent, up to 200: above 100 is louder than the original (peaks softened)
     bool multitap = false;     // emulate a multitap in port 1 (4 players)
     bool vibration = true;     // controller rumble
+    bool analog_stick = true;  // the pad is a DualShock in analog mode: the left stick steers in any direction
     bool skip_intro = true;    // press Start through the logo and intro movies at boot
     bool fast_loading = true;  // while the game reads the disc it runs unpaced (the loading screens go by quickly)
     bool check_updates = true; // the launcher looks for a newer release on GitHub when it opens
+    std::string update_skip;   // a release's tag the launcher's update pop-up was told to skip ("v0.3.0")
     bool discord = true;       // Discord Rich Presence: what you're playing shows on your Discord profile
     int log_level = 1;
     int button_icons = 0;      // 0 = follow the input device, 1 = PlayStation, 2 = Xbox, 3 = keyboard
@@ -53,6 +63,7 @@ struct Settings {
     // matchmaking server for Quick Match and room codes (host[:port], port 7847 by default; empty = none):
     // the project's public tbmatch (server/)
     std::string match_server = "185.128.227.91";
+    Bindings bind;
 };
 extern Settings g_settings;
 // The vsync in effect. macOS shows every window at the monitor's rate and MoltenVK has no mailbox: without vsync

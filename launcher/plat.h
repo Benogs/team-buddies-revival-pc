@@ -68,6 +68,13 @@ void app_timer(int id);
 void app_message(int msg, int arg);
 void app_activated();      // the window came to the front
 void app_key_enter();
+// the update pop-up's keys: Tab / Shift+Tab, the arrows, Page Up / Down, Space (Enter is app_key_enter, Esc
+// ui::in.escape); true when the pop-up is open and took it
+enum NavKey { NK_NEXT, NK_PREV, NK_LEFT, NK_RIGHT, NK_UP, NK_DOWN, NK_PAGE_UP, NK_PAGE_DOWN, NK_CHOOSE, NK_BACK };
+bool app_key_nav(int key);
+// a key went down (key_info() index, -1 = not one keys.h knows; escape = Esc): true if the Buttons tab was waiting
+// for it, and nothing else may take it
+bool app_key_capture(int key, bool escape);
 bool app_can_close();
 void app_disc_chosen(const std::wstring& path);
 void app_shots(const std::wstring& dir); // test harness: every page to PNGs

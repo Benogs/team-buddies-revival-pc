@@ -1,10 +1,15 @@
 // cdrom.cpp - CD-ROM controller reading straight from the user's CUE/BIN image,
 // including XA-ADPCM streaming audio and CD-DA playback.
+#include "rec.h"
 #include "psx.h"
+#include "level_gen.h"
+#include <atomic>
+#include <chrono>
 #include <deque>
 #include <algorithm>
 #include <fstream>
 #include <mutex>
+#include <stdexcept>
 #ifndef _WIN32
 #define _fseeki64 fseeko
 #define _ftelli64 ftello
@@ -18,6 +23,8 @@ static std::vector<Track> s_tracks;
 static u32 s_disc_sectors;
 
 static u32 msf_to_lba(int m, int s, int f) { return (u32)((m * 60 + s) * 75 + f); }
+
+static void cd_extra_level();
 
 bool cd_open(const std::string& cue_path) {
     std::string path = cue_path;
@@ -56,10 +63,89 @@ bool cd_open(const std::string& cue_path) {
     for (size_t i = 0; i < s_tracks.size(); i++)
         s_tracks[i].length = (i + 1 < s_tracks.size() ? s_tracks[i + 1].start : s_disc_sectors) - s_tracks[i].start;
     plog("cd: %zu tracks, %u sectors\n", s_tracks.size(), s_disc_sectors);
+    if (!s_files.empty()) cd_extra_level();
     return !s_files.empty();
 }
 
-bool cd_read_raw_sector(u32 lba, u8* out) {
+// Four Fords: BATTLE SELECT's 47th map (file 46, after the game's 46), DEATH MATCH only. Built at start from the
+// disc's own art (level_gen.cpp: BUDDIES.DAT entry 219, Quarrelsome Quarry's level, and the models of entry 251) to
+// fourfords.inc's design; g_extra only when it is built, else the list keeps the game's 46 maps. The map is Quarry's
+// death match for everything but its level data: the game is told file 6 (level id 8, Quarry's tables), and entry 219
+// is read from the built level while the 47th map is the one picked. The level fits Quarry's size word in the index
+// (the game reads that many bytes; the rest is zeros). Its MAP name is drawn from the letters of the game's own
+// labels into VRAM the menu leaves free, (832,400) and the CLUT at (832,448). The recompiled menu calls the extra_*
+// functions below (recomp.cpp: k_patches); with g_extra off they change nothing. Online every machine builds the
+// same bytes (netplay.cpp: the level's hash is part of the disc check). TB_EXTRA_LEVEL=<level file> (for tests; the
+// part after a comma is ignored): that file instead of the built level.
+bool g_extra;
+static std::atomic<bool> s_extra_on;       // the 47th map is the one picked (BATTLE SELECT, MNU 800C94F0)
+static u32 s_extra_lba, s_extra_sectors;   // Quarry's level on the disc
+static std::vector<u8> s_extra_data;       // the 2048 data bytes of those sectors, from the built level
+static u64 s_extra_hash;                   // FNV-1a of the level, 0 without one
+static const u32 EXTRA_FILE = 46, EXTRA_AS = 6, EXTRA_TYPE = 1, EXTRA_SPRITE = 35;
+static const u32 MENU_FILE = 0x800CF392u, MENU_SPRITES = 0x800CDBC0u, MENU_SPRITE_OF = 0x800CD15Cu;
+static const u32 MENU_TYPE = 0x800CD1D8u, MENU_TYPES = 0x800CD1B8u;   // BATTLE SELECT: the type row, its record types
+static const u32 LABEL_FROM[3] = {21, 23, 29};   // the labels the letters come from (level_label)
+
+bool extra_on() { return s_extra_on.load(std::memory_order_relaxed); }
+u64 extra_level_hash() { return s_extra_hash; }
+
+u32 extra_file(u32 file) { return g_extra && file == EXTRA_FILE ? EXTRA_AS : file; }
+
+// a level record's battle type, for the 47th map: only Quarry's death match record counts (0xFF matches no type)
+u32 extra_type(u32 file, u32 type) { return g_extra && file == EXTRA_FILE && type != EXTRA_TYPE ? 0xFFu : type; }
+
+// the last file of BATTLE SELECT's map list for a battle type (a level record's type): 46 for death match, the
+// game's 45 for the others (their lists, and the time the menu takes over them, as before)
+u32 extra_last(u32 type) { return g_extra && type == EXTRA_TYPE ? EXTRA_FILE : EXTRA_FILE - 1; }
+// the same for the type on BATTLE SELECT's type row
+u32 extra_last_menu() { return extra_last(mem_read32(MENU_TYPES + 4 * (mem_read16(MENU_TYPE) & 3u))); }
+
+// MNU 800C94F0: BATTLE SELECT stores the picked map (c->r[2]) in the game's settings before the battle
+void extra_pick(CPU* c) {
+    const bool on = (c->r[2] & 0xFFFFu) == EXTRA_FILE;
+    if (on != s_extra_on.load()) plog("cd: Four Fords (the 47th map) %s\n", on ? "picked" : "not picked");
+    s_extra_on = on;
+    if (on) c->r[2] = EXTRA_AS;
+}
+
+// every other place that stores a map in the game's settings (story, demo, training, reset)
+void extra_off() {
+    if (s_extra_on.exchange(false)) plog("cd: Four Fords: another map is set\n");
+}
+
+// MNU 800C9E44: BATTLE SELECT draws the MAP name of the current map, sprite c->r[4] (800CAC6C draws record
+// MENU_SPRITES + 20 * sprite: u16 CLUT, texture page, mode 0 = 4-bit, u, v, w, h). Record 35 is unused there. The
+// label is drawn on every call from VRAM as every machine of a session has it (gpu_vram_shared), so the same on all;
+// while the letters are not there, Quarry's name.
+void extra_label(CPU* c) {
+    if ((s16)mem_read16(MENU_FILE) != (s16)EXTRA_FILE) return;
+    u16 from[3][7];
+    for (u32 s = 0; s < 3; s++)
+        for (u32 k = 0; k < 7; k++) from[s][k] = mem_read16(MENU_SPRITES + 20 * LABEL_FROM[s] + 2 * k);
+    const u16* v = gpu_vram_shared();
+    std::vector<u16> label;
+    std::string err;
+    if (!level_label(v, from, label, err)) {
+        static bool s_told;
+        if (!s_told) { s_told = true; plog("cd: Four Fords: no label (%s), Quarry's name meanwhile\n", err.c_str()); }
+        c->r[4] = (u32)(s32)(s16)mem_read16(MENU_SPRITE_OF + 2 * EXTRA_AS);
+        return;
+    }
+    const u16 rec[7] = {(u16)((448 << 6) | (832 >> 4)), 29, 0, 0, 144, 144, 48};   // page 29 = (832,256), v 144 = y 400
+    for (u32 k = 0; k < 7; k++) mem_write16(MENU_SPRITES + 20 * EXTRA_SPRITE + 2 * k, rec[k]);
+    // into VRAM whenever it is not there (the menu may reuse that VRAM); not through GP0: a word sent there while the
+    // game has a command or an upload under way would be taken as part of it
+    bool same = memcmp(v + 448 * 1024 + 832, label.data(), 32) == 0;
+    for (u32 y = 0; same && y < 48; y++) same = memcmp(v + (400 + y) * 1024 + 832, &label[16 + 36 * y], 72) == 0;
+    if (!same) {
+        gpu_vram_write(832, 400, 36, 48, &label[16]);
+        gpu_vram_write(832, 448, 16, 1, label.data());
+    }
+    c->r[4] = EXTRA_SPRITE;
+}
+
+static bool read_disc_sector(u32 lba, u8* out) {
     for (auto& tf : s_files) {
         if (lba >= tf.start_lba && lba < tf.start_lba + tf.sectors) {
             _fseeki64(tf.f, (long long)(lba - tf.start_lba) * 2352, SEEK_SET);
@@ -70,14 +156,21 @@ bool cd_read_raw_sector(u32 lba, u8* out) {
     return false;
 }
 
+bool cd_read_raw_sector(u32 lba, u8* out) {
+    bool ok = read_disc_sector(lba, out);
+    if (ok && lba - s_extra_lba < s_extra_sectors && s_extra_on.load(std::memory_order_relaxed))
+        memcpy(out + 24, &s_extra_data[(size_t)(lba - s_extra_lba) * 2048], 2048);
+    return ok;
+}
+
 bool cd_find_file(const char* name, u32& lba, u32& size) {
     u8 raw[2352];
-    cd_read_raw_sector(16, raw);
+    if (!cd_read_raw_sector(16, raw)) return false;
     const u8* pvd = raw + 24;
     u32 rlba = *(const u32*)(pvd + 156 + 2), rsize = *(const u32*)(pvd + 156 + 10);
     size_t nl = strlen(name);
     for (u32 s = 0; s < (rsize + 2047) / 2048; s++) {
-        cd_read_raw_sector(rlba + s, raw);
+        if (!cd_read_raw_sector(rlba + s, raw)) return false;
         const u8* d = raw + 24;
         for (u32 p = 0; p < 2048;) {
             u8 len = d[p];
@@ -93,6 +186,84 @@ bool cd_find_file(const char* name, u32& lba, u32& size) {
         }
     }
     return false;
+}
+
+// BUDDIES.DAT's index ("BD\xff\x02", then u32 start sector and u32 size per entry): its first 6 sectors
+// size (if given): BUDDIES.DAT's size in bytes
+static bool dat_index(const char* tag, u32& dat, std::vector<u8>& index, u32* size = nullptr) {
+    u32 dat_size;
+    if (!cd_find_file("BUDDIES.DAT", dat, dat_size)) { plog("cd: %s: no BUDDIES.DAT\n", tag); return false; }
+    u8 raw[2352];
+    index.assign(6 * 2048, 0);
+    for (u32 s = 0; s < 6; s++) {
+        if (!read_disc_sector(dat + s, raw)) { plog("cd: %s: BUDDIES.DAT index unreadable\n", tag); return false; }
+        memcpy(&index[s * 2048], raw + 24, 2048);
+    }
+    if (memcmp(index.data(), "BD\xff\x02", 4) != 0) { plog("cd: %s: BUDDIES.DAT index not found\n", tag); return false; }
+    if (index[4] != 6 || index[5] || index[6] || index[7]) { plog("cd: %s: BUDDIES.DAT index is not 6 sectors\n", tag); return false; }
+    if (size) *size = dat_size;
+    return true;
+}
+
+#include "fourfords.inc"
+
+// BUDDIES.DAT entry n from the disc as it is (the level files of TB_LEVEL_FILE left out), for level_gen
+static u32 s_dat, s_dat_size;   // BUDDIES.DAT's first sector and size: no entry reaches past its end
+static std::vector<u8> s_dat_index;
+static bool dat_entry(u32 n, std::vector<u8>& out) {
+    if (s_dat_index.size() < 12 + 8 * ((size_t)n + 1)) return false;
+    auto word = [](size_t off) { u32 v; memcpy(&v, &s_dat_index[off], 4); return v; };
+    const u32 start = word(4 + 8 * (size_t)n), size = word(8 + 8 * (size_t)n), next = word(4 + 8 * ((size_t)n + 1));
+    if (next <= start || size > (u64)(next - start) * 2048 || (u64)start * 2048 + size > s_dat_size) return false;
+    out.assign(size, 0);
+    u8 raw[2352];
+    for (u32 o = 0; o < size; o += 2048) {
+        if (!read_disc_sector(s_dat + start + o / 2048, raw)) return false;
+        memcpy(&out[o], raw + 24, std::min<u32>(2048, size - o));
+    }
+    return true;
+}
+
+static void cd_extra_level() {
+    if (!dat_index("Four Fords", s_dat, s_dat_index, &s_dat_size)) return;
+    auto word = [&](u32 off) { u32 v; memcpy(&v, &s_dat_index[off], 4); return v; };
+    const u32 e = 213 + EXTRA_AS, start = word(4 + 8 * e), size = word(8 + 8 * e), next = word(4 + 8 * (e + 1));
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<u8> data;
+    std::string err, from = "entries 219 and 251";
+    if (const char* env = getenv("TB_EXTRA_LEVEL"); env && *env) {
+        from = std::string(env).substr(0, std::string(env).find(','));
+        std::ifstream f(from, std::ios::binary);
+        if (f) data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (data.empty()) err = "cannot read " + from;
+    } else {
+        try {   // a damaged disc image: no Four Fords, never a crash at start
+            std::vector<u8> donor;
+            if (!dat_entry(e, donor)) err = "no entry 219";
+            else level_gen(k_fourfords_design, donor, dat_entry, data, err);
+        } catch (const std::exception& x) {
+            err = std::string("disc data: ") + x.what();
+            data.clear();
+        }
+    }
+    if (err.empty() && (next <= start || data.empty() || data.size() > size || size > (u64)(next - start) * 2048))
+        err = std::to_string(data.size()) + " bytes, entry 219 holds 1.." + std::to_string(size);
+    if (!err.empty()) {
+        plog("cd: Four Fords not built (%s): BATTLE SELECT has the game's 46 maps\n", err.c_str());
+        return;
+    }
+    u64 h = 1469598103934665603ull;
+    for (u8 b : data) h = (h ^ b) * 1099511628211ull;
+    const size_t bytes = data.size();
+    const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    data.resize((size_t)(next - start) * 2048, 0);
+    s_extra_data = std::move(data);
+    s_extra_lba = s_dat + start;
+    s_extra_sectors = next - start;
+    s_extra_hash = h;
+    g_extra = true;
+    plog("cd: Four Fords (the 47th map) built from %s: %zu bytes, fnv %016llx, %lld ms\n", from.c_str(), bytes,
+         (unsigned long long)h, ms);
 }
 
 std::vector<u8> cd_read_file(const char* name) {
@@ -473,6 +644,9 @@ void cd_init() {
     s_setloc_pending = false;
     s_reading = s_playing = false;
     s_busy = false;
+    // a Four Fords pick of offline play is not the map of the session this reset may start (BATTLE SELECT picks
+    // again): without this, this machine would read the built level where the others read Quarry's
+    if (s_extra_on.exchange(false)) plog("cd: Four Fords: not picked (reset)\n");
     s_muted = s_adpcm_mute = false;
     s_vol_ll = 0x80; s_vol_lr = 0; s_vol_rl = 0; s_vol_rr = 0x80;
     s_pvol_ll = 0x80; s_pvol_lr = 0; s_pvol_rl = 0; s_pvol_rr = 0x80;

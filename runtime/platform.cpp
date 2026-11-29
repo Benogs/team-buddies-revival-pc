@@ -32,6 +32,22 @@ void* platform_hwnd() { return s_hwnd; }
 long long plat_ticks() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 long long plat_tick_hz() { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f.QuadPart; }
 void plat_sleep_ms(int ms) { Sleep((DWORD)ms); }
+// frame waits: a high-resolution waitable timer (Windows 10 1803 and later); without one, Sleep in whole ms
+// (timeBeginPeriod(1)) and a longer spin
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static HANDLE s_wait_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+void plat_sleep_us(long long us) {
+    if (us < 0) us = 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -us * 10; // relative, in 100 ns units
+    if (s_wait_timer && SetWaitableTimer(s_wait_timer, &due, 0, nullptr, nullptr, FALSE))
+        WaitForSingleObject(s_wait_timer, (DWORD)(us / 1000 + 50));
+    else
+        Sleep((DWORD)(us / 1000));
+}
+int plat_sleep_slack_us() { return s_wait_timer ? 500 : 2000; }
 void plat_yield() { YieldProcessor(); }
 // only for a debugger: with another program listening for debug output (seen while Valorant ran) each call
 // can block for seconds
@@ -39,10 +55,8 @@ void plat_debug_out(const char* s) { if (IsDebuggerPresent()) OutputDebugStringA
 void plat_error_box(const char* s) { MessageBoxA(nullptr, s, "Team Buddies", MB_OK | MB_ICONERROR); }
 void plat_exit(int code) { ExitProcess(code); }
 bool plat_focused() { return s_focus; }
-bool plat_key(PlatKey k) {
-    static const int vk[PK_COUNT] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, 'Z', 'X', 'A', 'S', 'Q', 'W', 'E', 'R',
-                                     VK_RETURN, VK_BACK, VK_RSHIFT, VK_TAB};
-    return (GetAsyncKeyState(vk[k]) & 0x8000) != 0;
+bool plat_key(int k) {
+    return k >= 0 && k < KEY_COUNT && (GetAsyncKeyState(key_info(k).vk) & 0x8000) != 0;
 }
 
 static void resize_swapchain();

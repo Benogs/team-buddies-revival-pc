@@ -16,9 +16,12 @@
 //   - The screen is drawn the same way, alone in the list (the table is emptied first): black, the screen's icon at
 //     the top left, the items and the button hints of the game's other menus. HOME keeps running under it, inert.
 // Online: both machines run the menu in lockstep on the shared pad state. Everything written to emulated memory here
-// follows from emulated memory only, so the machines stay identical; in a session the screen only offers LEAVE
-// SESSION. Typing an address uses the keyboard of this machine, and is only possible offline; so is the waiting room
-// (the players, their ping, the host's START): when everyone is in, every machine restarts the game into the session.
+// follows from emulated memory only, so the machines stay identical. What a session left behind (its settings, the
+// host's cards) the screen offers to drop with RESTART OFFLINE, after asking. Typing an address uses the keyboard of
+// this machine, and is only possible offline; so is the waiting room (the players, their ping, the host's START):
+// when everyone is in, every machine restarts the game into the session. In the session's BATTLE SELECT and TEAM
+// SELECT a player can leave the party, and player 1 can close it, from a dialog (flow_party); whoever leaves restarts
+// offline, and HOME then opens this screen with the reason.
 // Not on HOME, nothing is touched. Emulated time does not move while the port calls the game's functions.
 #include "psx.h"
 #include "platform_common.h"
@@ -427,15 +430,18 @@ void draw_icon(Prims& p, Game& g) {
 }
 
 // ---------------------------------------------------------------- state
-enum Screen { CLOSED, MENU, ADDRESS, ROOM };
+enum Screen { CLOSED, MENU, ADDRESS, ROOM, CONFIRM }; // CONFIRM: RESTART OFFLINE / LEAVE SESSION, yes or no
 enum Action { NONE, QUICK, HOST, JOIN, LEAVE, BACK };
 struct State {
     Screen screen = CLOSED;
     int item = 0;
     bool session = false; // in a session when the screen opened: its items stay, even when the other player leaves
     std::string address;
+    std::string note;     // over the items: why the game restarted into this screen (until X or triangle)
     int prev_state = -1, prev_sel = -1; // at the last main loop flip (-1 = not known)
 } s;
+bool s_reopen = false;   // left a session: HOME opens the screen after the soft reset (online_menu_reopen)
+std::string s_reopen_note;
 std::string s_typed; // keyboard, since the last frame (only while the address is typed)
 
 // pad entry: up/down change the last character through these
@@ -586,7 +592,7 @@ void draw_room(Prims& p, Game& g, const LobbyInfo& L) {
 int menu_items(const char** text, Action* act) {
     int n = 0;
     auto add = [&](const char* t, Action a) { text[n] = t; act[n] = a; n++; };
-    if (s.session) add("LEAVE SESSION", LEAVE);
+    if (s.session) add(netplay_active() ? "LEAVE SESSION" : "RESTART OFFLINE", LEAVE);
     else {
         if (!g_settings.match_server.empty()) add("QUICK MATCH", QUICK);
         add("HOST GAME", HOST);
@@ -606,18 +612,24 @@ bool main_loop_flip(CPU* c) {
 }
 
 Action screen_input(Game& g, u32 edge, const std::string& typed) {
+    if (s.screen == CONFIRM) { // X: the game restarts offline; triangle: back to the items
+        if (edge & B_CROSS) { s.screen = CLOSED; g.sound(SND_SELECT); return LEAVE; }
+        if (edge & B_TRIANGLE) { s.screen = MENU; g.sound(SND_BACK); }
+        return NONE;
+    }
     if (s.screen == MENU) {
         const char* text[4];
         Action acts[4];
         const int n = menu_items(text, acts);
         if (s.item >= n) s.item = n - 1;
+        if (edge & (B_CROSS | B_TRIANGLE)) s.note.clear();
         if (edge & B_UP) s.item = (s.item + n - 1) % n;          // HOME plays the move sound
         else if (edge & B_DOWN) s.item = (s.item + 1) % n;
         else if (edge & B_TRIANGLE) { s.screen = CLOSED; g.sound(SND_BACK); }
         else if (edge & B_CROSS) {
             const Action a = acts[s.item];
             if (a == BACK) { s.screen = CLOSED; g.sound(SND_BACK); }
-            else if (a == LEAVE) { s.screen = CLOSED; g.sound(SND_SELECT); return LEAVE; }
+            else if (a == LEAVE) { s.screen = CONFIRM; g.sound(SND_SELECT); } // asks first
             else if (a == JOIN) { s.screen = ADDRESS; s.address = g_settings.online_address.substr(0, MAX_ADDRESS); g.sound(SND_SELECT); }
             else { g.sound(SND_SELECT); return a; }
         }
@@ -665,10 +677,28 @@ Action screen_input(Game& g, u32 edge, const std::string& typed) {
 void draw_screen(Prims& p, Game& g, const LobbyInfo& L) {
     draw_icon(p, g);
     if (s.screen == ROOM) { draw_room(p, g, L); return; }
+    if (s.screen == CONFIRM) {
+        const Font f8 = font(FONT8), f12 = font(FONT12);
+        const bool live = netplay_active();
+        g.text(FONT12, 320, 66, printable(f12, live ? "LEAVE SESSION?" : "RESTART OFFLINE?").c_str(), F_CENTRED | F_SELECTED);
+        g.text(FONT8, 320, 96, printable(f8, "BACK TO YOUR OWN SETTINGS").c_str(), F_CENTRED);
+        g.text(FONT8, 320, 108, printable(f8, "AND MEMORY CARDS").c_str(), F_CENTRED);
+        g.sprite(SPR_CROSS, 64, 160);
+        g.text(FONT8, 80, 176, live ? "LEAVE" : "RESTART", F_CENTRED);
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+        return;
+    }
     if (s.screen == MENU) {
         const char* items[4];
         Action acts[4];
         const int n = menu_items(items, acts), y0 = 90 - 9 * (n - 1);
+        if (!s.note.empty()) { // a long reason (a bye's: up to 95 letters) on two lines
+            const Font f8 = font(FONT8);
+            const std::vector<std::string> lines = wrap(f8, printable(f8, s.note), 440, 2);
+            for (size_t i = 0; i < lines.size(); i++)
+                g.text(FONT8, 320, y0 - 26 - 12 * (int)(lines.size() - 1 - i), lines[i].c_str(), F_CENTRED, rgb(224, 112, 24));
+        }
         for (int i = 0; i < n; i++) g.text(FONT12, 320, y0 + 18 * i, items[i], F_CENTRED | (i == s.item ? F_SELECTED : 0));
         g.sprite(SPR_CROSS, 64, 160);
         g.text(FONT8, 80, 176, g.game_text(STR_SELECT), F_CENTRED);
@@ -693,7 +723,7 @@ void draw_screen(Prims& p, Game& g, const LobbyInfo& L) {
 void act(Action a) { // after the frame's work, the CPU state given back
     if (a == LEAVE) {
         plog("online menu: leave session\n");
-        if (netplay_needs_leave()) netplay_leave(); // the game restarts offline
+        if (netplay_needs_leave() && netplay_leave()) online_menu_reopen(""); // the game restarts offline, into this screen
         return;
     }
     if (a != QUICK && a != HOST && a != JOIN) return;
@@ -723,7 +753,6 @@ const int TS_TEAMS = 4;               // the teams the screen has; players 5 and
 const int FLOW_MAX = 6;
 const u32 TS_CURSOR = 0x800CF380, TS_EDIT = 0x800CF384;
 const u32 BS_TYPE = 0x800CD1D8, BS_MAP = 0x800CF392, BS_LIMIT = 0x800CF394, BS_TOYS = 0x800CF398, BS_OPT = 0x800CF39A;
-const u32 BS_ROW = 0x800CF390;        // the row the cursor is on, 0 the battle type
 const u32 BS_COUNTDOWN = 0x800CD558;  // s16, -1 until the battle is started
 const u32 BS_GHOSTS = 0x800CF396;     // s16, the GHOSTS row (Death Match)
 const u32 GHOSTS = 0x8004AA6C;        // the battle's GHOSTS: the game's START sets it from the row, BATTLE SELECT opens with it
@@ -740,7 +769,7 @@ const int QUIET_FRAMES = 20;          // after a session ended in these screens 
 
 const int FLOW_HINT_X = 320, FLOW_HINT_Y = 222; // the line under the battle screen
 const int FLOW_TEAMS_HINT_Y = 229;                // under the team screen (where its lower stars ended at 227)
-const int FLOW_TAG_DX = 123, FLOW_TAG_DY = -13; // HOST / READY, from a team's corner: behind its PLAYER n (the pictures
+const int FLOW_TAG_DX = 129, FLOW_TAG_DY = -13; // HOST / READY / LEFT, from a team's corner: after its PLAYER n (the pictures
                                                 // are drawn after the frame's list, over anything put on them)
 // 5 or 6 players: the screen's four panels make way (online_ts_hide) for six of the port's, three to a row (a row of
 // two between them), each the screen's panel at three quarters: name, picture, the arrows while the colour can still
@@ -771,6 +800,8 @@ struct Flow {
     int quiet = 0;           // menu frames left without any button (QUIET_FRAMES)
     int shown[2] = {-1, -1}; // players 5 and 6: the colour their picture shows, and its light (FLASH)
     u32 flash[2] = {WHITE, WHITE};
+    bool ask[FLOW_MAX] = {};  // by pad: the player's party dialog is open (flow_party)
+    bool left[FLOW_MAX] = {}; // by pad: left the party from it (the others count it as gone from that frame)
 } f;
 
 // Online every battle, toy and option is open, whatever the story: the game makes its lists as if every player had
@@ -801,6 +832,7 @@ void flow_open(CPU* c, bool all) {
 
 void flow_off(CPU* c) {
     if (f.phase != P_NONE && !netplay_active()) f.quiet = QUIET_FRAMES;
+    memset(f.ask, 0, sizeof f.ask);
     f.phase = P_NONE; f.tracking = false; g_pad_override.frames = 0;
     if (f.opened && !netplay_active() && !netplay_ghosts()) flow_open(c, false); // they stay open into the battle
 }
@@ -874,6 +906,52 @@ void flow_text(u32 off, const char* text) {
     w32(w.at, at);
 }
 
+// The party dialogs, in BATTLE SELECT and TEAM SELECT: triangle where it has no other use opens the player's own,
+// DISBAND THE PARTY for player 1 (BATTLE SELECT), LEAVE THE PARTY for the others (BATTLE SELECT, and TEAM SELECT
+// while not ready). X says yes, triangle no; meanwhile that pad does nothing else (its keys are taken out of in[]).
+// Every machine runs this on the shared pads, so all of them know who asks; only the asking player's machine shows
+// the dialog (flow_draw). Yes from player 1: every machine leaves the session (the host tells the others why, in
+// case its word comes first); from another player: that machine leaves, the others mark it LEFT from this frame.
+// Whoever leaves restarts offline, and HOME opens the ONLINE screen. true: this machine leaves (nothing else to do).
+bool flow_party(CPU* c, int n, Keys* in) {
+    const int me = netplay_local_slot();
+    for (int p = 0; p < n; p++) {
+        if (!f.ask[p]) continue;
+        if (f.left[p] || (p > 0 && netplay_player_gone(p))) { f.ask[p] = false; continue; }
+        const Keys k = in[p];
+        in[p] = Keys{};
+        if (k.edge & PAD_CROSS) {
+            f.ask[p] = false;
+            { Game g(c); g.sound(SND_SELECT); }
+            if (p == 0) {
+                plog("online menu: party closed by player 1\n");
+                if (netplay_leave(PARTY_CLOSED)) // a client that gets here first: the host ends it too (netplay.cpp)
+                    online_menu_reopen(me == 0 ? "You disbanded the party" : "The host disbanded the party");
+                return true;
+            }
+            f.left[p] = true;
+            plog("online menu: party: player %d left\n", p + 1);
+            if (p == me) {
+                if (netplay_leave()) online_menu_reopen("You left the party");
+                return true;
+            }
+        } else if (k.edge & PAD_TRIANGLE) {
+            f.ask[p] = false;
+            Game g(c);
+            g.sound(SND_BACK);
+        }
+    }
+    return false;
+}
+
+void flow_ask(CPU* c, int p) { // opens player p's dialog
+    if (f.ask[p] || f.left[p]) return;
+    f.ask[p] = true;
+    plog("online menu: party: player %d asks to %s\n", p + 1, p ? "leave" : "close it");
+    Game g(c);
+    g.sound(SND_SELECT);
+}
+
 void flow_pre(CPU* c) {
     f.nswaps = 0;
     f.draw = DRAW_NONE;
@@ -911,6 +989,11 @@ void flow_pre(CPU* c) {
 
     Keys in[FLOW_MAX], out[FLOW_MAX];
     flow_read(n, in);
+    if (f.phase != P_BATTLE && f.phase != P_TEAMS) memset(f.ask, 0, sizeof f.ask);
+    else if (flow_party(c, n, in)) { // this machine leaves: the game sees no button until the restart
+        flow_apply(n, out);
+        return;
+    }
     const Keys press_start{PAD_START, PAD_START};
     if (state == 0) { // HOME: on to MULTIPLAYER
         w16(HOME_SEL, (u16)SEL_MULTI);
@@ -965,10 +1048,11 @@ void flow_pre(CPU* c) {
         const u16 arrows = PAD_LEFT | PAD_RIGHT;
         bool all = true, sound = false;
         for (int i = 1; i < n; i++) {
-            if (netplay_player_gone(who[i])) { f.ready[i] = f.gone[i] = true; continue; } // nobody waits for it
+            if (netplay_player_gone(who[i]) || f.left[who[i]]) { f.ready[i] = f.gone[i] = true; continue; } // nobody waits for it
             const Keys k = in[who[i]];
             if (k.edge & PAD_CROSS) { f.ready[i] = !f.ready[i]; sound = true; }
             else if ((k.edge & PAD_TRIANGLE) && f.ready[i]) { f.ready[i] = false; sound = true; }
+            else if (k.edge & PAD_TRIANGLE) flow_ask(c, who[i]); // not ready: LEAVE THE PARTY
             if (f.ready[i]) continue;
             all = false;
             if (i < nt) out[who[i]] = Keys{(u16)(k.held & arrows), (u16)(k.edge & arrows)};
@@ -997,6 +1081,8 @@ void flow_pre(CPU* c) {
         return;
     }
     flow_open(c, true); // every frame: the game may make its lists again
+    for (int p = 0; p < n; p++) // triangle (BACK, which did nothing here): DISBAND / LEAVE THE PARTY
+        if ((in[p].edge & PAD_TRIANGLE) && !(p > 0 && netplay_player_gone(p))) { flow_ask(c, p); in[p].edge = 0; }
     if (in[0].edge & (PAD_CROSS | PAD_START)) { // NEXT
         flow_keep_battle();
         flow_apply(n, out);
@@ -1050,20 +1136,75 @@ void six_panel(Prims& p, Game& g, int i, int cx, int ty) {
     p.sprite(r.tpage, r.clut, r.u, r.v, r.w, r.h, px + SIX_PIC_W + SIX_ARROW_GAP, ay);
 }
 
+u32 prim_next() { const u32 rec = r32(DRAW_BUF); return ram_ptr(rec) ? r32(rec) & 0x1FFFFF : 0; }
+
+// Player p's party dialog, over the screen: a box with an orange rim (as wide as its words need), the question, what
+// it does, X DISBAND / LEAVE, triangle BACK.
+// The same on every machine (the button pictures become this machine's keys or buttons on the way to the GPU).
+// The packets the game's functions just added (built in [lo, hi)) are taken from the start of their depth's list,
+// where the game puts what it adds (drawn first there), and put after everything at depth 0 (drawn last of all),
+// in the order they were drawn in, deeper depths first.
+void draw_last(u32 lo, u32 hi) {
+    std::vector<u32> moved;
+    for (int d = OT_LEN - 1; d >= 0; d--) {
+        const u32 head = OT + 8 * d, start = head + 4; // oldest (drawn last), newest (drawn first)
+        for (u32 t = r32(start); t && (t & 0x1FFFFF) >= lo && (t & 0x1FFFFF) < hi && moved.size() < 256;) {
+            moved.push_back(t);
+            if (t == r32(head)) { w32(start, 0); break; } // the whole list was ours
+            t = 0x80000000u | (r32(t) & 0xFFFFFF);
+            w32(start, t);
+        }
+    }
+    for (const u32 t : moved) {
+        if (!r32(OT + 4)) { w32(OT + 4, t); w32(OT, t); w32(t, r32(t) | 0xFFFFFF); continue; }
+        const u32 last = r32(OT), after = r32(last) & 0xFFFFFF;
+        w32(last, (r32(last) & 0xFF000000) | (t & 0xFFFFFF));
+        w32(t, (r32(t) & 0xFF000000) | after);
+        w32(OT, t);
+    }
+}
+
+void party_dialog(Game& g, int p) {
+    const Font f8 = font(FONT8), f12 = font(FONT12);
+    const std::string title = printable(f12, p ? "LEAVE THE PARTY?" : "DISBAND THE PARTY?");
+    const std::string line = printable(f8, p ? "THE OTHERS PLAY ON" : "THE PARTY ENDS FOR EVERYONE");
+    const int w = std::max(300, std::max(text_width(f12, title, 2), text_width(f8, line, 2)) + 80) & ~1;
+    const int x = 320 - w / 2, y = 78, h = 92, rim = 2;
+    const u32 ORANGE = rgb(224, 112, 24);
+    Prims b;
+    if (!b.begin()) return;
+    b.tile(x, y, w, h, rgb(12, 12, 12));
+    b.tile(x, y, w, rim, ORANGE);
+    b.tile(x, y + h - rim, w, rim, ORANGE);
+    b.tile(x, y, rim, h, ORANGE);
+    b.tile(x + w - rim, y, rim, h, ORANGE);
+    b.flush_over(0); // over the screen
+    const u32 lo = prim_next();
+    g.text(FONT12, 320, y + 12, title.c_str(), F_CENTRED, ORANGE);
+    g.text(FONT8, 320, y + 36, line.c_str(), F_CENTRED);
+    g.sprite(SPR_CROSS, 238, y + 54);
+    g.text(FONT8, 254, y + 72, p ? "LEAVE" : "DISBAND", F_CENTRED);
+    g.sprite(SPR_TRIANGLE, 370, y + 54);
+    g.text(FONT8, 386, y + 72, g.game_text(STR_BACK), F_CENTRED);
+    draw_last(lo, prim_next()); // the words and buttons over the box
+}
+
 // DrawOTag of a frame of the two screens: who is ready, and what to do
 void flow_draw(CPU* c) {
     const int what = f.draw;
     f.draw = DRAW_NONE;
-    if (what == DRAW_NONE) return;
+    bool asks = false;
+    for (int i = 0; i < f.players && i < FLOW_MAX; i++) asks |= f.ask[i];
+    if (what == DRAW_NONE && !asks) return;
     Prims p;
     if (!p.begin()) return;
     const u32 env = p.rec + 56;
     if ((r32(c->r[5]) & 0xFFFFFF) != (env & 0xFFFFFF)) return;
     {
         Game g(c);
-        if (what == DRAW_BATTLE)
-            g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y,
-                   g_six && r16(BS_ROW) == 0 ? "5 OR 6 PLAYERS: NO CAPTURE" : "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
+        if (what == DRAW_NONE) {}
+        else if (what == DRAW_BATTLE)
+            g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y, "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
         else if (g_six) { // five or six: the port's panels
             bool all = true;
             const int n = f.players;
@@ -1085,8 +1226,17 @@ void flow_draw(CPU* c) {
             }
             g.text(FONT8, FLOW_HINT_X, FLOW_TEAMS_HINT_Y, all ? "PLAYER 1 CAN START THE BATTLE" : "PICK A COLOUR AND GET READY", F_CENTRED);
         }
+        p.flush_over(0);
+        // the open dialogs, each machine's GPU list without the other players' (online_view.cpp)
+        const int me = netplay_local_slot();
+        for (int i = 0; i < f.players && i < FLOW_MAX; i++) {
+            if (!f.ask[i]) continue;
+            const u32 lo = prim_next();
+            party_dialog(g, i);
+            const u32 hi = prim_next();
+            if (i != me) view_menu_hide(lo, hi);
+        }
     }
-    p.flush_over(0);
     if (!relink(env)) log_once("onlmenu_link", "online menu: the frame's list has no end\n");
 }
 
@@ -1141,8 +1291,15 @@ bool online_flow_idle() { return f.phase == P_NONE; }
 bool online_no_stars() { return netplay_active(); }
 bool online_ts_hide(u32 ra) { return g_six && ((ra >= 0x800C7FA4u && ra <= 0x800C8660u) || (ra >= 0x800C877Cu && ra <= 0x800C89D0u)); }
 bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
+bool online_flow_party() { return f.phase == P_BATTLE || f.phase == P_TEAMS; }
+void online_menu_reopen(const char* note) {
+    s_reopen = note != nullptr; // nullptr: no soft reset after all
+    s_reopen_note = note ? note : "";
+}
+bool online_menu_reopen_pending() { return s_reopen; }
 
 void online_menu_frame(CPU* c) {
+    view_menu_clear(); // this DrawOTag's list gets only the dialogs flow_draw adds now (online_view.cpp)
     if (r32(HOME_FN) != HOME_SIG0 || r32(HOME_FN + 4) != HOME_SIG1) { // not the menus
         s.screen = CLOSED;
         s.prev_state = s.prev_sel = -1;
@@ -1182,6 +1339,18 @@ void online_menu_frame(CPU* c) {
         s.item = 0;
         s.session = netplay_needs_leave();
     }
+    bool reopened = false;
+    if (s_reopen && !lobby && s.screen == CLOSED && !netplay_active()) { // back from a session: straight to the screen
+        s_reopen = false;
+        reopened = true;
+        w16(HOME_SEL, (u16)SEL_ONLINE);
+        s.screen = MENU;
+        s.item = 0;
+        s.session = netplay_needs_leave();
+        s.note = s_reopen_note;
+        plog("online menu: opened after the restart\n");
+        platform_restart_shown();
+    }
     {
         Game g(c);
         if (s.screen == ROOM) room_input(g, edge, L);
@@ -1194,6 +1363,7 @@ void online_menu_frame(CPU* c) {
                     s.screen = MENU;
                     s.item = 0;
                     s.session = netplay_needs_leave();
+                    s.note.clear();
                     g.sound(SND_SELECT);
                     plog("online menu: opened\n");
                 }
@@ -1205,7 +1375,7 @@ void online_menu_frame(CPU* c) {
                 draw_box(p, ONLINE_X, ONLINE_Y, sel == SEL_ONLINE);
             }
         } else {
-            action = screen_input(g, edge, typed);
+            action = screen_input(g, reopened ? 0 : edge, typed);
             if (s.screen == CLOSED) { g.gold_frame(ONLINE_X, ONLINE_Y); draw_box(p, ONLINE_X, ONLINE_Y, true); }
         }
         if (s.screen != CLOSED) {

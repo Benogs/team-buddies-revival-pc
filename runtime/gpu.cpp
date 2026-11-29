@@ -165,8 +165,9 @@ void gpu_vblank() {
     s_field ^= 1;
     if (g_renderer) {
         static bool held = false;
-        // an online session starting: the game runs ahead, the window keeps its picture (a fast load: most frames)
-        if (netplay_warping() || platform_loading_hold()) {
+        // an online session starting: the game runs ahead, the window keeps its picture (so does the restart after
+        // a session, up to the ONLINE screen; a fast load: most frames)
+        if (netplay_warping() || platform_restart_hidden() || platform_loading_hold()) {
             g_renderer->flush();
             platform_hold_frame();
             held = true;
@@ -385,6 +386,15 @@ static void finish_upload() {
     if (gpu_tracing()) plog("  write %d,%d %dx%d\n", s_up_x, s_up_y, s_up_w, s_up_h);
     shared_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data());
     g_renderer->vram_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data(), st);
+    icons_vram_changed();
+    hd_text_vram_changed();
+}
+
+// A rectangle of VRAM written from outside the GP0 stream (cdrom.cpp: the Four Fords label): what a finished upload
+// does, without touching a command or an upload the game has under way
+void gpu_vram_write(int x, int y, int w, int h, const u16* data) {
+    shared_write(x, y, w, h, data);
+    g_renderer->vram_write(x, y, w, h, data, st);
     icons_vram_changed();
     hd_text_vram_changed();
 }

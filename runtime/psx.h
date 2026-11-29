@@ -115,6 +115,7 @@ void gpu_dma_write(const u32* words, int n);
 void gpu_vblank();
 u16* gpu_vram();
 const u16* gpu_vram_shared(); // VRAM from uploads, fills and copies only: the same on every machine of a session
+void gpu_vram_write(int x, int y, int w, int h, const u16* data); // outside the GP0 stream, as an upload
 struct DisplayInfo {
     int x, y, w, h;      // in VRAM pixels (w is in 24-bit pixels when depth24)
     bool depth24;
@@ -268,6 +269,9 @@ void platform_loading_sound(const s16* stereo, int frames); // fast loading: nev
 bool platform_loading_frame();        // the frame that begins now is part of a load (the same on every machine online)
 void platform_loading_reset();        // an online session begins: no load is under way
 bool platform_loading_hold();         // fast loading: this frame is not shown (the loading screen is, 30 times a second)
+void platform_restart_hide();         // the soft reset that ends a session runs unseen, unpaced and silent...
+void platform_restart_shown();        // ...up to the ONLINE screen (online_menu.cpp), then the game shows again
+bool platform_restart_hidden();       // such a restart is under way (gpu.cpp: the window keeps its last picture)
 u64 gpu_flips();                      // frames the game has shown so far (its display start moved)
 void fps_game_frame();                // the game flipped to a new frame (FPS counter)
 extern Renderer* g_renderer;
@@ -335,7 +339,8 @@ struct LobbyInfo {
 LobbyInfo netplay_lobby();     // a copy, any time
 void netplay_lobby_start();    // the host: START
 void netplay_lobby_leave();    // BACK: leave the waiting room (or dismiss its error)
-void netplay_leave();          // leave the session: the game restarts offline
+bool netplay_leave(const char* reason = ""); // leave the session: the game restarts offline (reason: what the
+                                             // others are told, "" = this player left); false: nothing to leave
 bool netplay_needs_leave();    // a session (or what it left: its settings, the host's cards) is on
 bool netplay_lobby_held();     // a waiting room from the command line is open: the test scripts wait for the session
 // Discord Rich Presence (discord.cpp)
@@ -356,6 +361,8 @@ void view_build_end();
 bool view_list_begin();          // dma_run, a GPU list: true = ask view_packet() for each packet
 bool view_packet(u32 addr, u32* words, u32 n); // true = another player's view, do not draw; may move shared ones
 void view_list_end();
+void view_menu_hide(u32 lo, u32 hi); // the online menus: these primitives are another player's dialog, not drawn here
+void view_menu_clear();              // the flip's DrawOTag, before its own: earlier ones (a list never sent) dropped
 void platform_set_title(const char* text);
 bool platform_pump_messages(); // window messages only; false once the user closed the window
 void platform_watchdog_alive(); // the game thread waits on purpose (netplay's lockstep wait): the hang watchdog keeps quiet
@@ -377,3 +384,9 @@ void online_flow_post(CPU* c);              // and after it
 void online_flow_reset();                   // the machine was reset
 bool online_flow_idle();                    // not in the menus it runs (the boot, the title, a battle)
 bool online_flow_at_battle();               // BATTLE SELECT was reached
+bool online_flow_party();                   // in BATTLE SELECT or TEAM SELECT of a session (not starting the battle)
+// the reason in the bye of every machine that leaves because player 1 disbanded the party
+inline constexpr const char* PARTY_CLOSED = "the host disbanded the party";
+void online_menu_reopen(const char* note);  // after the coming soft reset, HOME opens the ONLINE screen with this line
+                                            // (nullptr: there is no soft reset after all)
+bool online_menu_reopen_pending();          // it will

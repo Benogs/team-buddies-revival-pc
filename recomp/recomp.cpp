@@ -620,6 +620,16 @@ static Patch k_patches[] = {
     {"ENG", 0x8006D2BCu, "- 20504u", "- (g_six ? 20048u : 20504u)"},
     {"ENG", 0x8006D348u, "- 20504u", "- (g_six ? 20048u : 20504u)"},
     {"ENG", 0x8006D2C0u, "- 912u", "- (g_six ? 1368u : 912u)"},
+    // CAPTURE: two neutral groups (six.cpp six_groups): the count the teams are set up with, the loop over the groups,
+    // the units of the level kept (groups below this number), and the other kinds' entries of the groups left out
+    {"ENG", 0x8006D100u, "(u32)mem_read16(c->r[22])", "(g_six ? six_groups(mem_read16(c->r[22])) : (u32)mem_read16(c->r[22]))"},
+    {"ENG", 0x8006D318u, "(u32)mem_read16(c->r[22])", "(g_six ? six_groups(mem_read16(c->r[22])) : (u32)mem_read16(c->r[22]))"},
+    {"ENG", 0x8006D3A8u, "mem_read32((c->r[2] - 15584u))", "(g_six ? six_groups(mem_read32((c->r[2] - 15584u))) : mem_read32((c->r[2] - 15584u)))"},
+    {"ENG", 0x8006D500u, nullptr, "if (g_six && six_dropped(mem_read8(c->r[17] + 2u))) goto L_8006D55C;"},
+    // and the zones of the groups: the team a unit is checked with (s2, team +52), as with four players
+    {"GAME", 0x800EA4F0u, nullptr, "if (g_six) c->r[18] = six_zone_team(c->r[18]);"},
+    // BATTLE SELECT's list of maps is in: with 5-6 players Battle Hill too (six.cpp)
+    {"MNU", 0x800CC0E4u, nullptr, "six_menu_maps();"},
     // the map's bases and the teams' first units: copies with a base and a row for every team
     {"GAME", 0x800E2F58u, nullptr, "if (g_six) six_bases(c);"},
     {"ENG", 0x8006EC10u, nullptr, "if (g_six) six_perm(c);"},
@@ -653,8 +663,8 @@ static Patch k_patches[] = {
     // a kill row holds four victims: teams 5 and 6 as victims have a table of their own
     {"ENG", 0x8007840Cu, "c->r[2] =", "if (g_six) six_kill(c); c->r[2] ="},
     {"ENG", 0x800A4228u, "(u32)mem_read16(c->r[17])", "(g_six ? six_kills(c) : (u32)mem_read16(c->r[17]))"},
-    // the awards hold four players
-    {"ENG", 0x80078604u, "c->r[4] + 0u", "(g_six && c->r[4] > 4u ? 4u : c->r[4] + 0u)"},
+    // the awards: the game's hold four teams, six.cpp's six
+    {"ENG", 0x80078600u, "c->r[29] = c->r[29] - 224u;", "if (g_six) { six_awards(c->r[4]); return; } c->r[29] = c->r[29] - 224u;"},
     // pads
     {"SYS", 0x80040A04u, "c->r[2] =", "if (g_six) six_pads(); c->r[2] ="},
     // the options of a player (button layout, vibration, cameras): players 5 and 6 have their own copy
@@ -684,10 +694,37 @@ static Patch k_patches[] = {
     {"ENG", 0x800779E8u, "c->r[5] + 0u", "(g_six ? six_fill(c) : c->r[5] + 0u)"},
     {"ENG", 0x80064D08u, nullptr, "if (g_six && six_full()) goto L_80064D54;"},
     {"ENG", 0x80064D44u, nullptr, "if (g_six && six_full()) goto L_80064D54;"},
-    // the battle types five or six teams cannot play (runtime/six.cpp six_type_open) have no open map then, so the TYPE
-    // row of BATTLE SELECT skips them
-    {"MNU", 0x800CC1B0u, nullptr, "if (g_six && !six_type_open(c->r[5])) c->r[4] = 0;"},
-    {"MNU", 0x800CC2D4u, nullptr, "if (g_six && !six_type_open(c->r[5])) c->r[4] = 0;"},
+    // Four Fords, a 47th map (file 46) in BATTLE SELECT (runtime/cdrom.cpp: built at start from the disc): the map list
+    // wraps after it for death match (the other types' lists end at 45 as before), and wherever the menu looks a map
+    // up (its levels, whether it is open, its name) file 46 is Quarry's (file 6), death match only; picking it stores
+    // file 6 and has Quarry's level read from the built one
+    {"MNU", 0x800C926Cu, "0x2Du", "extra_last_menu()"},
+    {"MNU", 0x800C98F8u, "0x2Du", "extra_last_menu()"},
+    {"MNU", 0x800C9994u, "0x2Du", "extra_last_menu()"},
+    {"MNU", 0x800CC18Cu, "0x2Du", "extra_last(c->r[5])"},   // 800CC158 / 800CC280: the next / previous map of type a1
+    {"MNU", 0x800CC268u, "0x2Du", "extra_last(c->r[5])"},
+    {"MNU", 0x800CC2B8u, "0x2Du", "extra_last(c->r[5])"},
+    {"MNU", 0x800CC260u, "0x2Eu", "(extra_last(c->r[5]) + 1u)"},
+    {"MNU", 0x800CC384u, "0x2Eu", "(extra_last(c->r[5]) + 1u)"},
+    {"MNU", 0x800CC19Cu, "c->r[7] << 2", "extra_file(c->r[7]) << 2"},
+    {"MNU", 0x800CC2C0u, "c->r[7] << 2", "extra_file(c->r[7]) << 2"},
+    {"MNU", 0x800CC1A8u, "c->r[7] + c->r[17]", "extra_file(c->r[7]) + c->r[17]"},
+    {"MNU", 0x800CC2CCu, "c->r[7] + c->r[17]", "extra_file(c->r[7]) + c->r[17]"},
+    {"MNU", 0x800CC1ECu, "(u32)mem_read8((c->r[3] + 1u))", "extra_type(c->r[7], (u32)mem_read8((c->r[3] + 1u)))"},
+    {"MNU", 0x800CC310u, "(u32)mem_read8((c->r[3] + 1u))", "extra_type(c->r[7], (u32)mem_read8((c->r[3] + 1u)))"},
+    {"MNU", 0x800CC0FCu, "c->r[4] << 2", "extra_file(c->r[4]) << 2"},
+    {"MNU", 0x800C9444u, "(u32)mem_read16((c->r[30] - 3182u))", "extra_file((u32)mem_read16((c->r[30] - 3182u)))"},
+    {"MNU", 0x800C94F0u, "mem_write16(", "if (g_extra) extra_pick(c); mem_write16("},
+    {"MNU", 0x800C9E44u, nullptr, "if (g_extra) extra_label(c);"},
+    {"EXE", 0x8001A1DCu, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"SYS", 0x8004253Cu, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"MNU", 0x800C3660u, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"MNU", 0x800C4ED8u, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"MNU", 0x800CB40Cu, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"ROT", 0x800C26FCu, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"ROT", 0x800C2750u, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"ROT", 0x800C282Cu, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
+    {"ROT", 0x800C87D0u, "mem_write16(", "if (g_extra) extra_off(); mem_write16("},
     // the units (buddies and ghosts): the game has 16 places at 80110058 and no RAM after them, so with g_six they live
     // at SIX_UNITS (runtime/rec.h), 24 places: six teams of four. Every function that finds a unit from its place number
     // (unit = 80110058 + place * 932) gets the new address; the list gets 24 places, the units 8 more colour tables
@@ -711,6 +748,9 @@ static Patch k_patches[] = {
     {"GAME", 0x800E0FA8u, "0xFu", "(g_six ? SIX_UNIT_PLACES - 1u : 0xFu)"},
     {"GAME", 0x800E1E20u, "0xFu", "(g_six ? SIX_UNIT_PLACES - 1u : 0xFu)"},
     {"GAME", 0x800E1E7Cu, "14912u", "(g_six ? SIX_UNIT_PLACES * 932u : 14912u)"},
+    // online: the radar's mark functions (entry hooks below) before they return
+    {"ENG", 0x80088F6Cu, nullptr, "online_radar_mark_end();"},
+    {"ENG", 0x80089234u, nullptr, "online_radar_mark_end();"},
 };
 // code run at a function's entry, and after the call (jal) at an address
 struct Hook { const char* img; u32 addr; const char* code; int used; };
@@ -727,6 +767,9 @@ static Hook k_entry_hooks[] = {
     {"MNU", 0x800C8B14u, "if (online_no_stars()) return;"},
     {"MNU", 0x800CAB78u, "if (online_ts_hide(c->r[31])) return;"},
     {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return;"},
+    // online: a mark on the radar (2 players, 3 or more); the other players' units are left out (online_view.cpp)
+    {"ENG", 0x80088A28u, "online_radar_mark(c->r[31], c->r[7]);"},
+    {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},
 };
 static Hook k_call_hooks[] = {
     {"ENG", 0x8006E274u, "if (g_six) six_spawn(c);"},
