@@ -25,3 +25,12 @@ bool level_gen(const char* design, const std::vector<u8>& donor, bool (*entry)(u
 // 36 u16 (144 4-bit texels). Integers only: the same texels on every machine. False with err set when the labels are
 // not in VRAM.
 bool level_label(const u16* vram, const u16 (*sprites)[7], std::vector<u16>& out, std::string& err);
+
+// Four Fords' loading picture (the game shows Quarry's, which has Quarry's name in it): the map from above, north
+// up, drawn from level (the built level, a BIND: its ground TIM and the .PND cells and heights) without the base
+// pads, and FOUR over FORDS in the game's letters, from quarry, flog, doggie = BUDDIES.DAT entries 367, 375 and 380
+// (the loading pictures of Quarrelsome Quarry, Flog Raw and Hot Doggie, 640 x 480 16-bit TIMs): O U R S from
+// Quarry's name, F from Flog Raw's, D from Hot Doggie's. out: 640 x 480 u16, PSX 15-bit. Integers only. False with
+// err set when the level or a picture is not the one expected.
+bool level_loading(const std::vector<u8>& level, const std::vector<u8>& quarry, const std::vector<u8>& flog,
+                   const std::vector<u8>& doggie, std::vector<u16>& out, std::string& err);

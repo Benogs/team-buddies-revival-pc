@@ -1303,6 +1303,221 @@ std::vector<u16> label(const u16* vram, const u16 (*recs)[7]) {
     return out;
 }
 
+// ---- the loading picture ----
+
+const s64 PW = 640, PH = 480;
+
+std::vector<u16> picture(const std::vector<u8>& t, const char* what) {   // a 16-bit TIM of 640 x 480 at (0, 0)
+    auto w16 = [&](size_t o) { return (u32)t[o] | (u32)t[o + 1] << 8; };
+    if (t.size() < (size_t)(20 + PW * PH * 2) || w16(0) != 0x10 || w16(2) || w16(4) != 2 || w16(6) || w16(12) || w16(14) ||
+        w16(16) != PW || w16(18) != PH)
+        fail(std::string(what) + " is not a 640 x 480 16-bit picture");
+    std::vector<u16> p((size_t)(PW * PH));
+    for (size_t i = 0; i < p.size(); i++) p[i] = (u16)w16(20 + 2 * i);
+    return p;
+}
+
+s64 chan(u16 c, int k) { return c >> (5 * k) & 31; }
+bool white5(u16 c) { return chan(c, 0) >= 25 && chan(c, 1) >= 25 && chan(c, 2) >= 25; }   // a letter's body
+s64 lum5(u16 c) { return 299 * chan(c, 0) + 587 * chan(c, 1) + 114 * chan(c, 2); }          // 0 .. 31000
+
+struct Blob { std::vector<s64> px; s64 x0, y0, x1, y1; };   // pixels (y * PW + x) and box (x1, y1 past the end)
+
+// the white areas (4-connected) inside a rectangle, in row order of their first pixel
+std::vector<Blob> blobs(const std::vector<u16>& p, s64 x0, s64 y0, s64 x1, s64 y1) {
+    std::vector<u8> seen((size_t)(PW * PH), 0);
+    std::vector<Blob> out;
+    for (s64 y = y0; y < y1; y++)
+        for (s64 x = x0; x < x1; x++) {
+            if (seen[(size_t)(y * PW + x)] || !white5(p[(size_t)(y * PW + x)])) continue;
+            Blob b{{}, x, y, x + 1, y + 1};
+            std::vector<s64> todo{y * PW + x};
+            seen[(size_t)(y * PW + x)] = 1;
+            while (!todo.empty()) {
+                const s64 i = todo.back(), X = i % PW, Y = i / PW;
+                todo.pop_back();
+                b.px.push_back(i);
+                b.x0 = std::min(b.x0, X); b.y0 = std::min(b.y0, Y); b.x1 = std::max(b.x1, X + 1); b.y1 = std::max(b.y1, Y + 1);
+                const s64 nx[4] = {X - 1, X + 1, X, X}, ny[4] = {Y, Y, Y - 1, Y + 1};
+                for (int k = 0; k < 4; k++) {
+                    const s64 j = ny[k] * PW + nx[k];
+                    if (nx[k] < x0 || nx[k] >= x1 || ny[k] < y0 || ny[k] >= y1 || seen[(size_t)j] || !white5(p[(size_t)j])) continue;
+                    seen[(size_t)j] = 1;
+                    todo.push_back(j);
+                }
+            }
+            out.push_back(std::move(b));
+        }
+    return out;
+}
+
+// d2[q]: the least squared distance from q to one of px, where it is at most r2 (else left as it was)
+void near(std::vector<s64>& d2, const std::vector<s64>& px, s64 r2) {
+    s64 r = 0;
+    while ((r + 1) * (r + 1) <= r2) r++;
+    for (s64 i : px) {
+        const s64 X = i % PW, Y = i / PW;
+        for (s64 dy = -r; dy <= r; dy++)
+            for (s64 dx = -r; dx <= r; dx++) {
+                const s64 x = X + dx, y = Y + dy, e = dx * dx + dy * dy;
+                if (e > r2 || x < 0 || x >= PW || y < 0 || y >= PH) continue;
+                s64& d = d2[(size_t)(y * PW + x)];
+                d = std::min(d, e);
+            }
+    }
+}
+
+// Four Fords from above, north up, as the game draws its ground (ENG 800A69B4, 8001ABEC): a cell is a quad of the
+// level's ground TIM (4-bit): u16 tile = the texel column (tile & ~255) + u, u = tile & 255, v = byte 2, corners 1..3
+// by the signed deltas in bytes 3..6 (1: +d0 +d1, 2: +d2 +d3, 3: both), palette byte 7. Each corner is shaded by its
+// vertex's light, from the heights (ENG 800A66EC lights the vertex normals; here 55 + 73 x the normal along a fixed
+// light, fitted to the game's values: flat ground 105 of 128). 10 pixels a cell, the middle 48 rows of cells. A base
+// pad (block 13, the plain one, in a team colour) gets the nearest grass cell of its column: no pads in the picture.
+s64 isqrt(s64 x) {   // floor of the square root, x >= 0
+    s64 r = 0;
+    for (s64 bit = (s64)1 << 60; bit; bit >>= 2)
+        if (x >= r + bit) { x -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+    return r;
+}
+
+std::vector<u16> ground(const Buf& level) {
+    const Parts parts = unpack(level, "Four Fords");
+    const Buf& tim = parts[part(parts, ".TIM")].data;
+    const Pnd pnd(parts[part(parts, ".PND")].data);
+    if (pnd.w != 65 || pnd.h != 65) fail("Four Fords: not 64 x 64 cells");
+    if (rd32(tim, 0, "TIM") != 0x10 || rd32(tim, 4, "TIM") != 8) fail("Four Fords: the ground is not a 4-bit TIM");
+    const s64 clen = rd32(tim, 8, "TIM"), cw = rd16(tim, 16, "TIM"), ch = rd16(tim, 18, "TIM"), io = 8 + clen;
+    const s64 iw = 4 * rd16(tim, io + 8, "TIM"), ih = rd16(tim, io + 10, "TIM");   // in texels
+    if (cw != 16 || clen < 12 + 2 * cw * ch) fail("Four Fords: the ground TIM has no 16-colour palettes");
+    need(tim, io + 12, iw * ih / 2, "TIM");
+    std::vector<s64> light(65 * 65);
+    for (s64 j = 0; j < 65; j++)
+        for (s64 i = 0; i < 65; i++) {
+            const s64 hx = -64 * (pnd.height(std::min<s64>(64, i + 1), j) - pnd.height(std::max<s64>(0, i - 1), j));
+            const s64 hz = -64 * (pnd.height(i, std::min<s64>(64, j + 1)) - pnd.height(i, std::max<s64>(0, j - 1)));
+            const s64 n = isqrt(hx * hx + 512 * 512 + hz * hz), dot = std::max<s64>(0, -hx * 1926 + 512 * 2792 - hz * 2296);
+            light[(size_t)(j * 65 + i)] = (55 * 4096 * n + 73 * dot) / (4096 * n);
+        }
+    std::vector<Buf> cells;
+    for (s64 j = 0; j < 64; j++)
+        for (s64 i = 0; i < 64; i++) cells.push_back(pnd.cell(i, j));
+    auto pad = [](const Buf& c) { return rd16(c, 0, "cell") / 64 == 13 && (u8)c[7] != 111 && (u8)c[7] != 105; };
+    const s64 S = 20;   // weights in 20ths of a cell: pixel centres at 1, 3 .. 19
+    std::vector<u16> p((size_t)(PW * PH), 0);
+    for (s64 j = 0; j < 64; j++)
+        for (s64 i = 0; i < 64; i++) {
+            const Buf* c = &cells[(size_t)(j * 64 + i)];
+            if (pad(*c)) {
+                static const s64 dj[6] = {2, -2, 3, -3, 4, -4};
+                for (s64 d : dj) {
+                    const s64 k = j + d;
+                    if (k < 0 || k >= 64) continue;
+                    const Buf& o = cells[(size_t)(k * 64 + i)];
+                    if (!pad(o) && (u8)o[7] == 111) { c = &o; break; }
+                }
+            }
+            const s64 tile = rd16(*c, 0, "cell");
+            if (tile == 0xFFFF) continue;
+            const s64 u0 = tile & 255, v0 = (u8)(*c)[2], pal = (u8)(*c)[7], col = tile & ~(s64)255;
+            const s64 d[4] = {(int8_t)(*c)[3], (int8_t)(*c)[4], (int8_t)(*c)[5], (int8_t)(*c)[6]};
+            const s64 U[4] = {u0, u0 + d[0], u0 + d[2], u0 + d[0] + d[2]}, V[4] = {v0, v0 + d[1], v0 + d[3], v0 + d[1] + d[3]};
+            const s64 L[4] = {light[(size_t)(j * 65 + i)], light[(size_t)(j * 65 + i + 1)], light[(size_t)((j + 1) * 65 + i)],
+                              light[(size_t)((j + 1) * 65 + i + 1)]};
+            if (pal >= ch) fail("Four Fords: a cell's palette is past the TIM's");
+            for (s64 sy = 0; sy < 10; sy++) {
+                const s64 y = 639 - (j * 10 + sy) - 80;   // north up, rows 80 .. 559 of the 640
+                if (y < 0 || y >= PH) continue;
+                for (s64 sx = 0; sx < 10; sx++) {
+                    const s64 fx = 2 * sx + 1, fy = 2 * sy + 1;
+                    const s64 w[4] = {(S - fx) * (S - fy), fx * (S - fy), (S - fx) * fy, fx * fy};   // sum S * S
+                    s64 u = 0, v = 0, l = 0;
+                    for (int k = 0; k < 4; k++) { u += U[k] * w[k]; v += V[k] * w[k]; l += L[k] * w[k]; }
+                    u = fdiv(u, S * S) & 255;
+                    v = fdiv(v, S * S) & 255;
+                    const s64 tx = col + u;
+                    if (tx >= iw || v >= ih) fail("Four Fords: a cell's texture is outside the ground TIM");
+                    const s64 byte = (u8)tim[(size_t)(io + 12 + v * (iw / 2) + tx / 2)];
+                    const u16 t = (u16)rd16(tim, 20 + 2 * (pal * cw + (tx & 1 ? byte >> 4 : byte & 15)), "TIM");
+                    u16 o = 0;
+                    for (int k = 0; k < 3; k++) o = (u16)(o | std::min<s64>(31, chan(t, k) * l / (S * S * 128)) << (5 * k));
+                    p[(size_t)(y * PW + i * 10 + sx)] = o;
+                }
+            }
+        }
+    return p;
+}
+
+struct Letter { int from; s64 x0, y0, x1, y1, n, dy; };   // picture (0 Quarry, 1 FLOG RAW, 2 HOT DOGGIE), body box, pixels, bounce
+
+// Four Fords from above (no pads) with FOUR over FORDS in the game's letters (see level_gen.h)
+std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3]) {
+    const std::vector<u16> pic[3] = {picture(*src[0], "entry 367"), picture(*src[1], "entry 375"), picture(*src[2], "entry 380")};
+    std::vector<u16> p = ground(level);
+    // the letters, as the coverage of their white (0 .. 256: black outline .. white), in two lines
+    static const Letter L[6] = {
+        {1, 243, 151, 273, 210, 1144, 1},   // F: FLOG RAW
+        {0, 451, 169, 498, 227, 1935, 1},   // O: QUARRELSOME
+        {0, 96, 169, 144, 229, 1934, 1},    // U
+        {0, 203, 168, 257, 228, 2015, 0},   // R
+        {2, 183, 217, 233, 274, 2081, 2},   // D: HOT DOGGIE
+        {0, 398, 169, 446, 230, 1801, 1},   // S
+    };
+    const char* words[2] = {"FOUR", "FORDS"};
+    const s64 TOP[2] = {168, 241}, GAP = 3, M = 3;
+    std::vector<s64> cover((size_t)(PW * PH), 0);
+    for (int row = 0; row < 2; row++) {
+        std::vector<const Letter*> ls;
+        s64 width = -GAP;
+        for (const char* c = words[row]; *c; c++) {
+            const Letter* l = &L[std::string("FOURDS").find(*c)];
+            ls.push_back(l);
+            width += l->x1 - l->x0 + GAP;
+        }
+        s64 x = PW / 2 - fdiv(width, 2);
+        for (const Letter* l : ls) {
+            const std::vector<Blob> bs = blobs(pic[l->from], l->x0 - M, l->y0 - M, l->x1 + M, l->y1 + M);
+            const Blob* b = nullptr;
+            for (const Blob& c : bs)
+                if (!b || c.px.size() > b->px.size()) b = &c;
+            if (!b || (s64)b->px.size() != l->n || b->x0 != l->x0 || b->y0 != l->y0 || b->x1 != l->x1 || b->y1 != l->y1)
+                fail("a letter of entry " + str(l->from == 0 ? 367 : l->from == 1 ? 375 : 380) + " is not the one expected");
+            std::vector<s64> e((size_t)(PW * PH), 1 << 30);
+            near(e, b->px, 2);
+            for (s64 y = l->y0 - M; y < l->y1 + M; y++)
+                for (s64 xx = l->x0 - M; xx < l->x1 + M; xx++) {
+                    if (e[(size_t)(y * PW + xx)] > 2) continue;
+                    const s64 c = std::min<s64>(256, lum5(pic[l->from][(size_t)(y * PW + xx)]) * 256 / 31000);
+                    const s64 X = x + xx - l->x0, Y = TOP[row] + l->dy + y - l->y0;
+                    s64& v = cover[(size_t)(Y * PW + X)];
+                    v = std::max(v, c);
+                }
+            x += l->x1 - l->x0 + GAP;
+        }
+    }
+    // the outline: black up to 4.3 from the white (half coverage or more), fading out to 5.3
+    std::vector<s64> body;
+    for (s64 i = 0; i < PW * PH; i++)
+        if (cover[(size_t)i] >= 128) body.push_back(i);
+    std::vector<s64> e((size_t)(PW * PH), 1 << 30);
+    near(e, body, 28);
+    s64 alpha[29];   // by squared distance: 256 x (5.3 - the distance), 0 .. 256
+    for (s64 d = 0; d <= 28; d++) {
+        s64 r = 0;   // 256 x the distance, rounded down
+        while ((r + 1) * (r + 1) <= d * 65536) r++;
+        alpha[d] = std::min<s64>(256, std::max<s64>(0, 1357 - r));
+    }
+    for (s64 i = 0; i < PW * PH; i++) {
+        const s64 d = e[(size_t)i], c = cover[(size_t)i], a = d <= 28 ? alpha[d] : 0;
+        if (!a && !c) continue;
+        u16 v = (u16)(p[(size_t)i] & 0x8000);
+        for (int k = 0; k < 3; k++)
+            v = (u16)(v | (chan(p[(size_t)i], k) * (256 - a) * (256 - c) + 31 * c * 256 + 32768) / 65536 << (5 * k));
+        p[(size_t)i] = v;
+    }
+    return p;
+}
+
 }   // namespace
 
 bool level_gen(const char* design, const std::vector<u8>& donor, bool (*entry)(u32 n, std::vector<u8>& out),
@@ -1333,6 +1548,22 @@ bool level_label(const u16* vram, const u16 (*sprites)[7], std::vector<u16>& out
         err = f.msg;
     } catch (const std::exception& e) {
         err = std::string("level_label: ") + e.what();
+    }
+    out.clear();
+    return false;
+}
+
+bool level_loading(const std::vector<u8>& level, const std::vector<u8>& quarry, const std::vector<u8>& flog,
+                   const std::vector<u8>& doggie, std::vector<u16>& out, std::string& err) {
+    err.clear();
+    try {
+        const std::vector<u8>* src[3] = {&quarry, &flog, &doggie};
+        out = loading(Buf(level.begin(), level.end()), src);
+        return true;
+    } catch (const Fail& f) {
+        err = f.msg;
+    } catch (const std::exception& e) {
+        err = std::string("level_loading: ") + e.what();
     }
     out.clear();
     return false;

@@ -198,6 +198,8 @@ bool cd_read_raw_sector(u32 lba, u8* out2352);
 bool cd_find_file(const char* name, u32& lba, u32& size);
 std::vector<u8> cd_read_file(const char* name);
 void cd_get_audio(s16* out, int frames);   // CD-DA / XA output at 44.1 kHz, stereo
+// an upload as the renderer should draw it (Four Fords' loading picture in place of Quarry's, else data itself)
+const u16* extra_loading(int x, int y, int w, int h, const u16* data);
 
 // ------------------------------------------------------------------ spu
 void spu_init();
@@ -256,6 +258,7 @@ int platform_refresh_hz();            // the monitor the window is on
 void platform_present_unlocked(int fps, bool (*draw)(double frac)); // frames between vblanks, then pacing (interp.cpp)
 void platform_frame_pace();
 void platform_pace_shift(int us);
+u64 platform_idle_us();              // microseconds the pacing and the presents waited since the last call (netplay)
 void platform_audio_push(const s16* stereo, int frames);
 int platform_audio_queued();         // frames waiting to be played
 void* platform_hwnd();

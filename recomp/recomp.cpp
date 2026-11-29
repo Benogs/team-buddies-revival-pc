@@ -628,23 +628,24 @@ static Patch k_patches[] = {
     {"ENG", 0x8006D500u, nullptr, "if (g_six && six_dropped(mem_read8(c->r[17] + 2u))) goto L_8006D55C;"},
     // and the zones of the groups: the team a unit is checked with (s2, team +52), as with four players
     {"GAME", 0x800EA4F0u, nullptr, "if (g_six) c->r[18] = six_zone_team(c->r[18]);"},
-    // BATTLE SELECT's list of maps is in: with 5-6 players Battle Hill too (six.cpp)
+    // BATTLE SELECT's list of maps is in: online with 3-6 players Battle Hill too (six.cpp)
     {"MNU", 0x800CC0E4u, nullptr, "six_menu_maps();"},
-    // the map's bases and the teams' first units: copies with a base and a row for every team
-    {"GAME", 0x800E2F58u, nullptr, "if (g_six) six_bases(c);"},
+    // the map's bases and the teams' first units: copies with a base and a row for every team (also on Battle Hill
+    // online with 3 or 4 teams: six_hill, set at the level's objects by six_hill_level)
+    {"GAME", 0x800E2F58u, nullptr, "if (g_six || six_hill()) six_bases(c);"},
     {"ENG", 0x8006EC10u, nullptr, "if (g_six) six_perm(c);"},
     // online, every battle: the order in which the teams get the bases (six.cpp: bases_online); 8006EC18 is on the way
     // of every battle type, 8006ED48 after the loop over the teams
     {"ENG", 0x8006EC18u, nullptr, "if (netplay_active()) bases_online(c);"},
     {"ENG", 0x8006ED48u, nullptr, "if (netplay_active()) bases_online_end(c);"},
     // the ground's animation records: room for the pads of 6 added bases (4 records of 16 bytes each)
-    {"ENG", 0x800A6138u, nullptr, "if (g_six) c->r[4] = c->r[4] + 384u;"},
+    {"ENG", 0x800A6138u, nullptr, "if (g_six || six_hill()) c->r[4] = c->r[4] + 384u;"},
     // the level's objects: a house and a flag pole for every added base
-    {"ENG", 0x800A5BC0u, nullptr, "if (g_six) six_objects(c);"},
-    {"ENG", 0x800A5CB8u, "c->r[16] =", "if (g_six) six_record(c); c->r[16] ="},
-    {"ENG", 0x800A5DF4u, "c->r[4] =", "if (g_six) six_records_end(c); c->r[4] ="},
-    {"ENG", 0x800A61FCu, nullptr, "if (g_six) six_ground();"},
-    {"GAME", 0x800E3214u, nullptr, "if (g_six) six_house(c);"},
+    {"ENG", 0x800A5BC0u, nullptr, "if (g_six || six_hill_level()) six_objects(c);"},
+    {"ENG", 0x800A5CB8u, "c->r[16] =", "if (g_six || six_hill()) six_record(c); c->r[16] ="},
+    {"ENG", 0x800A5DF4u, "c->r[4] =", "if (g_six || six_hill()) six_records_end(c); c->r[4] ="},
+    {"ENG", 0x800A61FCu, nullptr, "if (g_six || six_hill()) six_ground();"},
+    {"GAME", 0x800E3214u, nullptr, "if (g_six || six_hill()) six_house(c);"},
     // the level's crate drop zones: one for every added base, where the map gives each of its own one
     {"GAME", 0x800E2034u, nullptr, "if (g_six) c->r[18] = six_zones(c->r[2]);"},
     // the count of player teams at a battle's start
@@ -772,7 +773,7 @@ static Hook k_entry_hooks[] = {
     {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},
 };
 static Hook k_call_hooks[] = {
-    {"ENG", 0x8006E274u, "if (g_six) six_spawn(c);"},
+    {"ENG", 0x8006E274u, "if (g_six || six_hill()) six_spawn(c);"},
     // more land (six.cpp, Chocks Wahay! only, g_six or a hidden run's TB_MORE_LAND=1): after the zone map, the cliffs at
     // the map's edge become ground; the heights' bounds and the light are worked out again
     {"ENG", 0x800A5A88u, "six_more_land(c);"},

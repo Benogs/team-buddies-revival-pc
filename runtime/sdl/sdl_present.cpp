@@ -370,6 +370,7 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, sdl_window(), &swap, &sw, &sh))
             log_once("gpu acquire", "gpu: no swapchain texture (%s)\n", SDL_GetError());
         g_present_wait = plat_ticks() - t0;
+        g_present_waited += g_present_wait;
         if (swap) {
             draw(cmd, swap, (int)sw, (int)sh, s_pipe_window, tex, u0, v0, u1, v1, native_h, enabled, s_pipe_ov_window, ov);
             shown = true;

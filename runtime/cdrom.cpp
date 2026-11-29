@@ -266,6 +266,41 @@ static void cd_extra_level() {
          (unsigned long long)h, ms);
 }
 
+// Four Fords' loading screen. The game shows Quarry's loading picture (BUDDIES.DAT entry 367, uploaded whole to
+// (0,0) as the level loads), which has Quarry's name in it. While the 47th map is the one picked, that upload is
+// drawn with level_loading()'s picture instead: Four Fords' own map from above, no base pads, FOUR over FORDS in
+// the game's letters (made the first time it is needed, during the load, from the built level and the disc's
+// pictures). Only what the renderer shows changes: the VRAM a session shares (gpu.cpp) and the game's RAM
+// keep Quarry's picture, so the game runs the same on every machine whatever it shows.
+static u64 fnv16(const u16* p, size_t n) {
+    u64 h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (((h ^ (p[i] & 0xFFu)) * 1099511628211ull) ^ (p[i] >> 8)) * 1099511628211ull;
+    return h;
+}
+
+const u16* extra_loading(int x, int y, int w, int h, const u16* data) {
+    if (!g_extra || !s_extra_on.load(std::memory_order_relaxed) || x || y || w != 640 || h != 480) return data;
+    static int s_made;              // 0 not yet, 1 made, -1 failed (Quarry's picture stays)
+    static std::vector<u16> s_pic;  // Four Fords' picture
+    static u64 s_quarry;            // FNV-1a of Quarry's picture as the game uploads it
+    if (!s_made) {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<u8> quarry, flog, doggie;
+        std::string err;
+        if (!dat_entry(367, quarry) || !dat_entry(375, flog) || !dat_entry(380, doggie)) err = "entries 367, 375, 380 unreadable";
+        else if (level_loading(s_extra_data, quarry, flog, doggie, s_pic, err)) {
+            std::vector<u16> q((size_t)640 * 480);
+            for (size_t i = 0; i < q.size(); i++) q[i] = (u16)(quarry[20 + 2 * i] | quarry[21 + 2 * i] << 8);
+            s_quarry = fnv16(q.data(), q.size());
+        }
+        s_made = err.empty() ? 1 : -1;
+        const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (s_made > 0) plog("cd: Four Fords: loading picture made, %lld ms\n", ms);
+        else plog("cd: Four Fords: no loading picture (%s), Quarry's is shown\n", err.c_str());
+    }
+    return s_made > 0 && fnv16(data, (size_t)640 * 480) == s_quarry ? s_pic.data() : data;
+}
+
 std::vector<u8> cd_read_file(const char* name) {
     u32 lba, size;
     std::vector<u8> out;

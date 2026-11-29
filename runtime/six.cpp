@@ -19,6 +19,9 @@
 // (six_session), on with 5 or 6 players. Their pads are in a second multitap in port 2 (sio.cpp), pad slots 4 and 5.
 // The menus before the match know four players; six_humans makes the match one of all the session's players,
 // a team each.
+// Battle Hill online with 3 or 4 players (s_hill, g_six stays off): its Death Match is in BATTLE SELECT's list, and
+// with 3 or 4 teams the map gets bases for teams 3 and 4 (six_hill_level, six_hill), at the first two of the homes it
+// has for six, with their houses, flag poles and pads and the teams' first units; nothing else of the above.
 //
 // Test harness, without an online session: TB_SIX=1 turns it on. TB_SIX_TEAMS=2..8 and TB_SIX_HUMANS=2..6 (default 6),
 // TB_SIX_BASES="x,y;x,y": corners of the added bases, TB_SIX_HOUSES="x,y,turn,x,y,turn;...": their houses and flag poles
@@ -58,20 +61,22 @@ const u32 GHOSTS = 0x8004AA6Cu;  // the battle's GHOSTS (a Death Match's lives, 
 const u32 ZONES = 0x8000C400u, ZONES_SIZE = 0x800, CRATES = 0x8000CC00u, CRATES_ROW = 40, MAX_ZONES = 16;
 const int PAD_OF[6] = {0, 4, 1, 2, 3, 5};   // test harness: player -> pad slot (players 1 and 2 keep the real pads)
 int s_session;   // the players of the online session (5 or 6), 0 without one
+int s_hill;         // the players of an online session of 3 or 4, 0 without one: Battle Hill's Death Match is open
+int s_hill_teams;   // this level is that Death Match in such a session, with this many teams (3 or 4); else 0
 
 int env_count(const char* name, int max) {
     const char* e = getenv(name);
     const int n = e ? atoi(e) : 6;
     return n < 2 || n > max ? 6 : n;
 }
-int teams() { static const int n = env_count("TB_SIX_TEAMS", 8); return s_session ? s_session : n; }
+int teams() { static const int n = env_count("TB_SIX_TEAMS", 8); return s_session ? s_session : s_hill_teams ? s_hill_teams : n; }
 int humans() { static const int n = env_count("TB_SIX_HUMANS", 6); return s_session ? s_session : n; }
 
 // the teams the menus did not set up (test harness: 3 and up; a session: 5 and up) get a colour no other team has:
 // in a session the one its player picked on the team screen (online_menu.cpp), if it is still free
 void colours() {
     u32 used = 0;
-    const int own = s_session ? 4 : 2;
+    const int own = s_session || s_hill_teams ? 4 : 2;
     for (int i = 0; i < own; i++) used |= 1u << (mem_read32(TEAMS + i * TEAM_SIZE) & 15);
     for (int i = own; i < teams(); i++) {
         const int k = six_colour(used, s_session && i - own < 2 ? g_six_pick[i - own] : -1, 1);
@@ -316,8 +321,28 @@ void six_session(int players) {
     g_six_pick[0] = g_six_pick[1] = -1;
     s_session = players >= 5 && players <= 6 ? players : 0;
     g_six = players > 0 ? s_session != 0 : s_env;
+    s_hill = players >= 3 && players <= 4 ? players : 0;
+    s_hill_teams = 0;
     if (s_session) plog("six: a session of %d players\n", s_session);
+    if (s_hill) plog("six: a session of %d players: Battle Hill is in the Death Match list\n", s_hill);
 }
+
+// ENG 800A5BC0, the level's objects (before six_objects): is this Battle Hill's Death Match in an online session of
+// 3 or 4 (s_hill), with 3 or 4 teams? Then its two bases get one for every further team (six_bases: the first homes
+// of the map's row in MAPS), and the hooks of the added bases (recomp.cpp) run with six_hill() until the next level.
+// The same on every machine: the session, the match setup and the level's base list.
+bool six_hill_level() {
+    s_hill_teams = 0;
+    if (!s_hill || extra_on() || mem_read16(CFG + 18) != 1) return false;   // CFG +18: the battle type, 1 Death Match
+    const int t = mem_read16(CFG + 4);
+    const u32 list = base_list(8);
+    if (t < 3 || t > 4 || mem_read32(list) != 2 || (s16)mem_read16(list + 4) != 3328 || (s16)mem_read16(list + 6) != 2816)
+        return false;   // Battle Hill: two bases, the first at 3328, 2816
+    s_hill_teams = t;
+    plog("six: Battle Hill for %d teams: bases for teams 3 and up\n", t);
+    return true;
+}
+bool six_hill() { return s_hill_teams != 0; }
 
 // More land, a prototype on one map: on Chocks Wahay! the no-go band of cliffs along the map's edge becomes ground of
 // the islands next to it; the thin rims between the islands and the middle stay: the ways between them do not change.
@@ -1095,17 +1120,19 @@ u32 six_zone_team(u32 t) { return capture() && t >= 6 && t < 8 ? t - 2 : t; }
 
 // MNU 800CC0C0, BATTLE SELECT's list of maps is in (file 2): for each map from +4 a u16 count and a u16 first record,
 // records of 4 bytes (most players, battle type, u16 level). Battle Hill's death match (map 0: 2, 1, level 1) is for
-// two players; with g_six the menus know four, so it says four as the other maps' do. Without g_six (offline,
-// or a session of 2-4) it says two again, should the file in RAM still be the one a 5-6 player session changed.
+// two players; with g_six the menus know four, so it says four as the other maps' do, and so it does online with 3
+// or 4 players (s_hill: six_hill_level adds the bases). Otherwise (offline, or a session of 2) it says two again,
+// should the file in RAM still be the one a 3-6 player session changed.
 void six_menu_maps() {
     const u32 a = mem_read32(0x800CDBB4u) & 0x1FFFFF, t = 0x80000000u | a;
     if (!a || a >= 0x1FF000) return;
-    const u32 n = mem_read16(t + 4), first = mem_read16(t + 6), from = g_six ? 2 : 4, to = g_six ? 4 : 2;
+    const bool open = g_six || s_hill;   // online, 3 to 6 players
+    const u32 n = mem_read16(t + 4), first = mem_read16(t + 6), from = open ? 2 : 4, to = open ? 4 : 2;
     for (u32 k = 0; k < n && k < 8; k++) {
         const u32 r = t + (first + k) * 4;
         if (r >= 0x801FFFFCu || mem_read8(r) != from || mem_read8(r + 1) != 1 || mem_read16(r + 2) != 1) continue;
         mem_write8(r, to);
-        plog(g_six ? "six: Battle Hill is open for the session's players\n" : "six: Battle Hill is for two players again\n");
+        plog(open ? "six: Battle Hill is open for the session's players\n" : "six: Battle Hill is for two players again\n");
     }
 }
 

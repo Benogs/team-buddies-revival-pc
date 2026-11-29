@@ -407,6 +407,7 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     HRESULT pr = s_swap->Present(g_settings.vsync ? g_sync_interval : 0, 0);
     QueryPerformanceCounter(&p1);
     g_present_wait = p1.QuadPart - p0.QuadPart;
+    g_present_waited += g_present_wait;
     if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) // driver crash/update: tell the user instead of freezing
         fatal("The graphics device was lost (driver reset or GPU removed, reason %08lX).\nPlease restart the game.",
               (unsigned long)s_dev->GetDeviceRemovedReason());

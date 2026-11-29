@@ -63,6 +63,7 @@ const SOCKET INVALID_SOCKET = -1;
 #include <cstdarg>
 #include <cstddef>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <random>
@@ -84,12 +85,13 @@ std::string upnp_igd_forward(int port, bool add, const std::string& local_ip); /
 namespace {
 
 const u32 MAGIC = 0x504E4254; // "TBNP"
-const u16 PROTO = 11; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+const u16 PROTO = 12; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
                       // 10: 5 or 6 players: Death Match maps 1-6 as their map variants (six.cpp: variant)
                       // 11: the host's analog_stick for every player (Welcome: analog; sio.cpp)
+                      // 12: 3 or 4 players: Battle Hill's Death Match, with bases for teams 3 and 4 (six.cpp: s_hill)
 const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
 const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)
@@ -189,6 +191,15 @@ u32 s_hand[MAX_PLAYERS];        // frames of player j's input in hand: eighths x
 u8 s_peer_hand[MAX_PLAYERS];    // frames of this machine's input player j has in hand, as in the packet (0 = not told)
 bool s_hand_set = false;
 u64 s_stat_held_us;
+// log_level 2, the link line (log_link), since the last speed line: the packets that brought new frames of player j's
+// input, as they were read here (last: when the newest came; gaps: the packets after one, the time from that one)
+struct Arrivals { u64 last_us; u32 gaps, frames; u64 gap_sum, gap_sq, gap_max; };
+Arrivals s_arr[MAX_PLAYERS];
+u64 s_stat_t0_us;   // when the window began (0: not yet in this session)
+u64 s_in_at[MAX_PLAYERS][RING];   // when each frame of each player's input was stored here (now_us)
+// the spare: how long before a frame began here each player's input for it was here (us; below 0: it was waited for)
+long long s_spare_sum[MAX_PLAYERS], s_spare_min[MAX_PLAYERS];
+u32 s_spare_n[MAX_PLAYERS];
 // dropped players (see InputPkt): bits as in the packet
 u8 s_drop = 0, s_gone = 0, s_left = 0;
 u8 s_deaf = 0;                 // a client: what it tells the host this frame
@@ -239,6 +250,9 @@ bool s_settings_applied = false; // s_saved_* hold this machine's own settings
 bool s_foreign_cards = false;   // the cards in use are not this machine's own (they are never written back)
 
 template <class F> void publish(F f) { std::lock_guard<std::mutex> lk(s_lobby_mtx); f(s_lobby); }
+
+// microseconds from a fixed moment (the link line's gaps)
+u64 now_us() { return (u64)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // milliseconds, wrapping (differences of two readings are what count)
 u32 now_ms() {
@@ -1427,6 +1441,7 @@ bool match_session(int mode, const std::string& code, const std::string& server,
 void store(int slot, u32 frame, const NetInput& in) {
     s_in[slot][frame % RING] = in;
     s_in_frame[slot][frame % RING] = frame;
+    s_in_at[slot][frame % RING] = now_us();
 }
 bool have_input(int slot, u32 frame) { return s_in_frame[slot][frame % RING] == frame; }
 
@@ -1602,7 +1617,20 @@ void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
 void note_upto(int j, const InputPkt& p) {
     if (!p.count) return;
     const u32 last = p.first + p.count - 1;
-    if (last > s_rx_upto[j] && last <= s_frame + RING / 2) s_rx_upto[j] = last;
+    if (last > s_rx_upto[j] && last <= s_frame + RING / 2) {
+        Arrivals& a = s_arr[j];
+        const u64 t = now_us();
+        if (a.last_us) { // the first packet of a session only starts the count
+            const u64 g = t - a.last_us;
+            a.gaps++;
+            a.frames += last - s_rx_upto[j];
+            a.gap_sum += g;
+            a.gap_sq += g * g;
+            a.gap_max = (std::max)(a.gap_max, g);
+        }
+        a.last_us = t;
+        s_rx_upto[j] = last;
+    }
 }
 
 void check_hashes() {
@@ -2069,6 +2097,8 @@ static void activate() {
     memset(s_drop_at, 0, sizeof s_drop_at);
     memset(s_bye_at, 0, sizeof s_bye_at);
     memset(s_rx_upto, 0, sizeof s_rx_upto);
+    memset(s_arr, 0, sizeof s_arr);
+    s_stat_t0_us = 0;
     s_sent_at = 0;
     platform_loading_reset(); // the machine was just reset on every player's side: the same from here on
     // the first `delay` frames have no input from anyone yet: neutral pads
@@ -2430,6 +2460,16 @@ void netplay_sync() {
         }
         if (!idle(5)) return; // closing: the quit path ends the session
     }
+    if (s_active && !load) { // the link line's spare: how long before this frame began each player's input for it came
+        const long long start = (long long)std::chrono::duration_cast<std::chrono::microseconds>(stat_t0.time_since_epoch()).count();
+        for (int j = 0; j < s_players; j++) {
+            if (j == s_slot || dropped(j) || !have_input(j, s_frame)) continue;
+            const long long d = start - (long long)s_in_at[j][s_frame % RING];
+            s_spare_min[j] = s_spare_n[j] ? (std::min)(s_spare_min[j], d) : d;
+            s_spare_sum[j] += d;
+            s_spare_n[j]++;
+        }
+    }
     if (stat_for >= 0) {
         const u64 us = (u64)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - stat_t0).count();
         s_stat_wait_us[stat_for] += us;
@@ -2452,6 +2492,54 @@ void netplay_sync() {
 }
 
 // the log's speed line (every 60 frames, log_level 2): who this machine waited for, and whose input came early
+// log_level 2, after the net line: what tells a slow link (or relay) apart from a slow machine. For each player: the
+// way its packets come; how its new frames came since the last line (every so many ms on average, +- the spread, the
+// longest gap; frames a packet: over 1, packets were lost on the way); the spare (how long before this machine
+// needed them its frames were here, on average and the least; below 0 it was waited for); from the frames in hand
+// both ways (s_hand and its InputPkt::hand) how many frames that player is behind this machine. Last, this machine's
+// busy time a frame: the time less the pacing, the presents' waits for the monitor and the waits for the others.
+// Reading it: a machine too slow for the game is busy for more than a frame (16.7 ms) in its own log; in the
+// others' it is behind and has no spare (they wait for it, it does not wait for them) while its frames come evenly.
+// A link or relay too slow for the input delay: no spare both ways, nobody behind. A bad one: long gaps, bunches.
+void log_link(u64 window_us) {
+    std::string line = "    link:";
+    char b[200];
+    u64 waited = 0;
+    for (int j = 0; j < s_players; j++) {
+        waited += s_stat_wait_us[j];
+        if (j == s_slot || gone(j)) continue;
+        const Arrivals& a = s_arr[j];
+        snprintf(b, sizeof b, " player %d %s", j + 1,
+                 relayed(s_slot, j) ? "through the host" : s_has_to[j] && virt_slot(s_to[j]) >= 0 ? "through the server's relay" : "direct");
+        line += b;
+        if (a.gaps) {
+            const double avg = (double)a.gap_sum / a.gaps, spread = std::sqrt((std::max)(0.0, (double)a.gap_sq / a.gaps - avg * avg));
+            snprintf(b, sizeof b, ", frames every %.1f ms (+-%.1f, longest %.0f), %.2f a packet", avg / 1000.0, spread / 1000.0,
+                     a.gap_max / 1000.0, (double)a.frames / a.gaps);
+            line += b;
+        } else {
+            line += ", no new frames";
+        }
+        if (s_spare_n[j]) {
+            snprintf(b, sizeof b, ", spare %.1f ms (least %.0f)", s_spare_sum[j] / 1000.0 / s_spare_n[j], s_spare_min[j] / 1000.0);
+            line += b;
+        }
+        if (s_peer_hand[j]) {
+            const double behind = ((s_peer_hand[j] - 1) / 8.0 - s_hand[j] / 2048.0) / 2;
+            if (std::fabs(behind) < 0.5) {
+                line += ", level";
+            } else {
+                snprintf(b, sizeof b, ", %.1f frames %s", std::fabs(behind), behind > 0 ? "behind" : "ahead");
+                line += b;
+            }
+        }
+        line += ";";
+    }
+    const u64 idle = platform_idle_us(), busy = window_us > idle + waited ? window_us - idle - waited : 0;
+    snprintf(b, sizeof b, " this machine busy %.1f ms a frame\n", busy / 1000.0 / s_stat_frames);
+    plog("%s", (line + b).c_str());
+}
+
 void netplay_log_stats() {
     if (!s_active || !s_stat_frames) return;
     if (!s_warp) { // the warp's frames are unpaced: not counted
@@ -2467,7 +2555,13 @@ void netplay_log_stats() {
         }
         snprintf(b, sizeof b, " longest wait %.0f ms, held back %.1f ms\n", s_stat_wait_max_us / 1000.0, s_stat_held_us / 1000.0);
         plog("%s", (line + b).c_str());
+        if (s_stat_t0_us) log_link(now_us() - s_stat_t0_us);
     }
+    for (Arrivals& a : s_arr) a.gaps = a.frames = 0, a.gap_sum = a.gap_sq = a.gap_max = 0;
+    memset(s_spare_sum, 0, sizeof s_spare_sum);
+    memset(s_spare_n, 0, sizeof s_spare_n);
+    platform_idle_us(); // the next window starts now
+    s_stat_t0_us = now_us();
     s_stat_held_us = 0;
     memset(s_stat_wait_us, 0, sizeof s_stat_wait_us);
     memset(s_stat_ahead, 0, sizeof s_stat_ahead);

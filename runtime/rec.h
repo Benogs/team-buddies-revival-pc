@@ -172,6 +172,8 @@ void rt_hook_frustum_planes(CPU* c); // after ENG 800AAA14 (the recompiler's ret
 // more than four players (six.cpp); called from the recompiler's patches (recomp.cpp: k_patches), only with g_six on
 extern bool g_six;
 void six_session(int players);
+bool six_hill_level();   // Battle Hill online with 3 or 4 players (s_hill): the added bases' hooks run with these too
+bool six_hill();
 void six_more_land(CPU* c);
 void six_objects(CPU* c);
 void six_record(CPU* c);

@@ -332,6 +332,15 @@ bool platform_restart_hidden() { return s_restart_left > 0; }
 // netplay, a machine ahead of the others: the frames to come are due this much later
 void platform_pace_shift(int us) { if (s_freq) s_next += s_freq * us / 1000000; }
 
+// netplay's link line: the ticks this machine waited, in wait_until (the pacing) and in the presents (for the monitor)
+static long long s_paced;
+long long g_present_waited;
+u64 platform_idle_us() {
+    const long long t = s_paced + g_present_waited;
+    s_paced = g_present_waited = 0;
+    return s_freq && t > 0 ? (u64)(t * 1000000 / s_freq) : 0;
+}
+
 // Wait until tick t: sleep, then spin only for the last part (it used to spin for the last 1-2 ms: on Windows ~8 % of a
 // core at 30 fps, ~20 % at 144). That part follows how late the sleeps wake here (about the 90th percentile of their
 // oversleep, rising fast and falling slowly), at least plat_sleep_slack_us() and at most 2 ms (the old spin): an idle
@@ -340,6 +349,7 @@ void platform_pace_shift(int us) { if (s_freq) s_next += s_freq * us / 1000000; 
 static void wait_until(long long t) {
     long long now = plat_ticks();
     if (now >= t) return;
+    const long long from = now;
     static const char* fixed = getenv("TB_PACE_SLACK_US");
     static const long long floor_ = s_freq * (fixed ? std::clamp(atoi(fixed), 0, 5000) : plat_sleep_slack_us()) / 1000000;
     static const long long most = fixed ? floor_ : std::max(floor_, s_freq / 500);
@@ -357,6 +367,7 @@ static void wait_until(long long t) {
             now = plat_ticks();
         }
     }
+    s_paced += now - from;
     static const int stats = getenv("TB_PACE_STATS") ? std::max(1, atoi(getenv("TB_PACE_STATS"))) : 0;
     if (stats) {
         static long long n, sum, most, over;

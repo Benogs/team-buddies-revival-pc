@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Battle Hill can now be played online with 3 or 4 players in Death Match. Everyone needs this update to
+  play together.
+- When the game is slow online, the log file can now show whether the internet or the computer is the cause.
+
+### Fixed
+- Four Fords now has its own loading screen instead of showing Quarrelsome Quarry's.
+
 ## 0.6.0 - 2026-11-29
 
 ### Added

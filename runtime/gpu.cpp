@@ -385,7 +385,8 @@ static void finish_upload() {
     s_upload = false;
     if (gpu_tracing()) plog("  write %d,%d %dx%d\n", s_up_x, s_up_y, s_up_w, s_up_h);
     shared_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data());
-    g_renderer->vram_write(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data(), st);
+    // what the renderer draws may differ (cdrom.cpp: Four Fords' loading picture); the shared VRAM has the game's
+    g_renderer->vram_write(s_up_x, s_up_y, s_up_w, s_up_h, extra_loading(s_up_x, s_up_y, s_up_w, s_up_h, s_up_buf.data()), st);
     icons_vram_changed();
     hd_text_vram_changed();
 }

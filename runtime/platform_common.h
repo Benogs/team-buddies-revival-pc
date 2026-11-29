@@ -38,6 +38,7 @@ void write_png(const std::string& path, const u8* rgba, int w, int h, int pitch)
 extern int g_sync_interval;           // refreshes per present with vsync, chosen by the pacing
 extern int g_sync_interval_max;       // what the swapchain can do (DXGI 4, SDL GPU 1)
 extern long long g_present_wait;      // ticks the last present call took (it waits while the frame before is queued)
+extern long long g_present_waited;    // the same, summed (platform_idle_us reads and clears it)
 // the FPS counter (fps_counter.cpp, show_fps): the presenters count every frame they show and draw its chip
 struct FpsOverlay { const u32* rgba = nullptr; int x = 0, y = 0, w = 0, h = 0; unsigned version = 0; }; // premultiplied RGBA, 1:1
 void fps_frame_presented();
