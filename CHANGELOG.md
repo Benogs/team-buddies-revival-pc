@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 - 2026-11-30
 
 ### Added
 - Four Fords has a new layout: ponds around two of the fords, crates that drop on the fords, more pines on
