@@ -92,6 +92,7 @@ void settings_load(const std::string& path) {
     B("true_color", s.true_color);
     if (kv.count("cpu_cycles_per_instruction")) s.cpu_cpi = atof(kv["cpu_cycles_per_instruction"].c_str());
     I("volume", s.volume);
+    B("smooth_sound", s.smooth_sound);
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("analog_stick", s.analog_stick);
@@ -174,6 +175,8 @@ bool settings_save(const std::string& path) {
         f << "cpu_cycles_per_instruction = " << s.cpu_cpi << "\n";
         f << "; volume in percent, 0-200: above 100 is louder than the original\n";
         f << "volume = " << s.volume << "\n";
+        f << "; smoother sound: cubic interpolation of the game's samples (what you hear only; the game runs the same)\n";
+        f << "smooth_sound = " << b(s.smooth_sound) << "\n";
         f << "; emulate a multitap on port 1 for 4 players\n";
         f << "multitap = " << b(s.multitap) << "\n";
         f << "; controller rumble\n";

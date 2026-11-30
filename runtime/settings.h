@@ -48,6 +48,7 @@ struct Settings {
     bool true_color = true;    // skip 15-bit dithering in the hardware renderer
     double cpu_cpi = 2.0;      // emulated CPU cycles per instruction (lower = faster CPU)
     int volume = 100;          // percent, up to 200: above 100 is louder than the original (peaks softened)
+    bool smooth_sound = false; // cubic instead of linear sample interpolation, for the speakers only (spu.cpp)
     bool multitap = false;     // emulate a multitap in port 1 (4 players)
     bool vibration = true;     // controller rumble
     bool analog_stick = true;  // the pad is a DualShock in analog mode: the left stick steers in any direction

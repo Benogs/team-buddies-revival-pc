@@ -175,8 +175,8 @@ const Map MAPS[] = {
 // Four Fords: trees that move aside for bases 5 and 6 (the base, 0 or 1, x, z, then where to; the same ground height):
 // those where the houses go, and the two pines in front of base 6's pad (the view looks north)
 const s16 FORDS_TREES[][5] = {
-    {0, -13696, 10688, -14400, 9472}, {0, -11904, 10816, -12928, 7552}, {0, -13056, 11840, -14400, 7552},
-    {1, 13696, -10752, 14400, -9984}, {1, 11776, -10816, 12928, -7552}, {1, 12736, -11584, 14400, -7552},
+    {0, -13632, 10880, -14400, 9472}, {0, -11712, 10624, -12928, 7552}, {0, -12800, 11584, -14400, 7552},
+    {1, 13824, -10816, 14400, -9984}, {1, 11840, -10944, 12928, -7552}, {1, 12672, -11840, 14400, -7552},
     {1, 10688, -14592, 12416, -9216}, {1, 11648, -15040, 14336, -11264}};
 
 // Map variants: the Death Match maps with the ground, bases, houses, flag poles and crate drop zones a player laid out

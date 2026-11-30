@@ -226,6 +226,16 @@ static inline s32 vol(u16 v) {
     return (s16)(v << 1);
 }
 
+// smooth_sound: a voice's sample for the speakers only, by a Catmull-Rom cubic through four decoded samples (the
+// last three and the next) instead of the straight line between two. It is one decoded sample behind the emulated
+// one (the next block is not decoded yet); capture buffers, pitch modulation and the reverb input keep the linear
+// sample, so the emulated state (SPU RAM, RAM) is the same with the setting on or off.
+static s32 cubic(const Voice& v, s32 frac) {
+    const float p0 = v.hist[1], p1 = v.hist[2], p2 = v.hist[3], p3 = v.buf[v.buf_pos], t = frac / 4096.0f;
+    const float y = p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+    return (s32)std::clamp(y, -32768.0f, 32767.0f);
+}
+
 void spu_tick(int samples) {
     static std::vector<s16> out;
     static std::vector<s16> cd;
@@ -236,6 +246,7 @@ void spu_tick(int samples) {
     u32 pmon = R(0x190) | ((u32)R(0x192) << 16);
     u32 non = R(0x194) | ((u32)R(0x196) << 16);
     u32 eon = R(0x198) | ((u32)R(0x19A) << 16);
+    const bool smooth = g_settings.smooth_sound;
     for (int n = 0; n < samples; n++) {
         // noise generator
         int nshift = (cnt >> 10) & 0xF, nstep = ((cnt >> 8) & 3) + 4;
@@ -257,9 +268,14 @@ void spu_tick(int samples) {
             s32 smp = (s * v.level) >> 15;
             v.out = (s16)smp;
             s32 vl = (smp * vol(R(i * 16))) >> 15, vr = (smp * vol(R(i * 16 + 2))) >> 15;
+            if (eon & (1u << i)) { rl += vl; rr += vr; } // the reverb works in SPU RAM: the emulated sample
+            if (smooth && !(non & (1u << i))) {          // the dry mix only goes to the speakers
+                const s32 so = (cubic(v, frac) * v.level) >> 15;
+                vl = (so * vol(R(i * 16))) >> 15;
+                vr = (so * vol(R(i * 16 + 2))) >> 15;
+            }
             l += vl;
             r += vr;
-            if (eon & (1u << i)) { rl += vl; rr += vr; }
             if (i == 1) *(s16*)(s_ram + 0x800 + s_capture_pos) = (s16)smp;
             if (i == 3) *(s16*)(s_ram + 0xC00 + s_capture_pos) = (s16)smp;
             // advance

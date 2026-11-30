@@ -265,15 +265,15 @@ struct Random {
 
 // ---- the design ----
 
-// per character: 0..3 = level, 4 = water, 5 = ford bed at water height
+// per character: 0..3 = level, 4 = water, 5 = ford bed at water height (Y, Z: a crate zone on it)
 int level_of(char ch) {
     switch (ch) {
-    case '#': return 3;
+    case '#': case 'o': return 3;
     case '2': case 'x': case 'k': return 2;
     case '1': case 'T': case 'S': case 'F': case 'R': case 'P': return 1;
     case '.': case 't': case 'B': case 'y': case 'z': case 'g': case 's': case 'f': case 'r': case 'p': return 0;
     case '~': return 4;
-    case 'm': return 5;
+    case 'm': case 'Y': case 'Z': return 5;
     default: return -1;
     }
 }
@@ -290,7 +290,7 @@ std::vector<Kind> look_kinds(char ch) {
     switch (ch) {
     case 's': case 'S': v.push_back(Kind(13, 105)); break;
     case 'f': case 'F': v.push_back(Kind(2, 25)); v.push_back(Kind(2, 15)); v.push_back(Kind(2, 6)); break;
-    case 'm': v.push_back(Kind(12, 32)); break;
+    case 'm': case 'Y': case 'Z': v.push_back(Kind(12, 32)); break;
     case '2': case 'x': case 'k': v.push_back(Kind(13, 111)); break;   // plateau tops green, not blue
     default: break;
     }
@@ -356,23 +356,25 @@ std::vector<std::vector<u32>> design_lines(const char* text) {
     return lines;
 }
 
-// the quarter (16 lines of 16 after the line "quarter:") turned 3 times -> rows in file orientation (row 0 = south)
+// the quarter (16 lines of 16 after the line "quarter:") turned 3 times, or the whole map (32 lines of 32 after the
+// line "map:", north first: a map that is not the same all round) -> rows in file orientation (row 0 = south)
 Grid read_design(const char* text) {
     if (!text) fail("no design");
     const std::vector<std::vector<u32>> lines = design_lines(text);
-    const std::vector<u32> tag = {'q', 'u', 'a', 'r', 't', 'e', 'r', ':'};
+    const std::vector<u32> tag = {'q', 'u', 'a', 'r', 't', 'e', 'r', ':'}, whole = {'m', 'a', 'p', ':'};
     size_t at = 0;
-    while (at < lines.size() && lines[at] != tag) at++;
-    if (at == lines.size()) fail("the design has no line \"quarter:\"");
+    while (at < lines.size() && lines[at] != tag && lines[at] != whole) at++;
+    if (at == lines.size()) fail("the design has no line \"quarter:\" or \"map:\"");
+    const size_t n = lines[at] == whole ? 32 : 16;
     std::vector<std::vector<u32>> q;
-    for (size_t k = at + 1; k < lines.size() && q.size() < 16; k++) {
+    for (size_t k = at + 1; k < lines.size() && q.size() < n; k++) {
         bool blank = true;
         for (u32 c : lines[k]) if (!is_space(c)) { blank = false; break; }
         if (!blank) q.push_back(lines[k]);
     }
-    bool shape = q.size() == 16;
-    for (const std::vector<u32>& l : q) shape = shape && l.size() == 16;
-    if (!shape) fail("quarter must be 16 lines of 16 characters");
+    bool shape = q.size() == n;
+    for (const std::vector<u32>& l : q) shape = shape && l.size() == n;
+    if (!shape) fail(n == 16 ? "quarter must be 16 lines of 16 characters" : "map must be 32 lines of 32 characters");
     std::set<u32> bad;
     for (const std::vector<u32>& l : q)
         for (u32 c : l)
@@ -387,9 +389,9 @@ Grid read_design(const char* text) {
         fail(m);
     }
     Grid full;
-    for (int r = 0; r < 32; r++) for (int c = 0; c < 32; c++) full[r][c] = ' ';
-    for (int r = 0; r < 16; r++) for (int c = 0; c < 16; c++) full[r][16 + c] = (char)q[r][c];
-    for (int t = 0; t < 3; t++) {   // turn the whole map 90 degrees clockwise, keep what is set
+    for (int r = 0; r < 32; r++) for (int c = 0; c < 32; c++) full[r][c] = n == 32 ? (char)q[r][c] : ' ';
+    for (int r = 0; r < 16 && n == 16; r++) for (int c = 0; c < 16; c++) full[r][16 + c] = (char)q[r][c];
+    for (int t = 0; t < 3 && n == 16; t++) {   // turn the whole map 90 degrees clockwise, keep what is set
         Grid turned;
         for (int r = 0; r < 32; r++) for (int c = 0; c < 32; c++) turned[r][c] = full[31 - c][r];
         for (int r = 0; r < 32; r++) for (int c = 0; c < 32; c++) if (full[r][c] == ' ') full[r][c] = turned[r][c];
@@ -941,6 +943,60 @@ Walls walls_build(const Buf& zm, const std::vector<std::pair<s64, s64>>& seeds, 
     return w;
 }
 
+// ---- tunnels: PLD block 10 ----
+
+// 'o' = rock with a tunnel mouth on its face toward the ground character ('.' level 0) next to it. The mouth is the
+// cliff's half-cell row next to that ground, the character wide (next 'o's with the same face make one mouth). Each
+// mouth leads to the one turned half way round the map (the opposite corner). The game (80080520) takes the facing
+// from the slope; a unit that walks into a mouth facing the cliff comes out at the middle of the other one.
+// Block 10: u32 n, n x (u16 destination, u8 kind 0, u8 can enter 1, s16 x0, z0, x1, z1 in half-cells, inclusive).
+struct Mouth { int dir; s64 x0, z0, x1, z1; };
+
+Buf tunnels(const Grid& g) {
+    static const int DR[4] = {1, -1, 0, 0}, DC[4] = {0, 0, 1, -1};   // ground to the north, south, east, west
+    std::vector<Mouth> ms;
+    for (int rf = 0; rf < 32; rf++)
+        for (int c = 0; c < 32; c++) {
+            if (g[rf][c] != 'o') continue;
+            int dir = -1, n = 0;
+            for (int k = 0; k < 4; k++) {
+                const int r2 = rf + DR[k], c2 = c + DC[k];
+                if (r2 < 0 || r2 > 31 || c2 < 0 || c2 > 31 || g[r2][c2] == 'o' || level_of(g[r2][c2]) != 0) continue;
+                dir = k;
+                n++;
+            }
+            if (n != 1) fail("a tunnel mouth ('o') needs exactly one ground character next to it");
+            Mouth m = {dir, 4 * c, 4 * rf, 4 * c + 3, 4 * rf + 3};   // the character's half-cells
+            if (dir == 0) m.z0 = m.z1 = 4 * rf + 5;
+            if (dir == 1) m.z0 = m.z1 = 4 * rf - 2;
+            if (dir == 2) m.x0 = m.x1 = 4 * c + 5;
+            if (dir == 3) m.x0 = m.x1 = 4 * c - 2;
+            bool joined = false;
+            for (Mouth& o : ms) {
+                if (o.dir != dir) continue;
+                if (dir < 2 && o.z0 == m.z0 && o.x1 + 1 == m.x0) { o.x1 = m.x1; joined = true; break; }
+                if (dir >= 2 && o.x0 == m.x0 && o.z1 + 1 == m.z0) { o.z1 = m.z1; joined = true; break; }
+            }
+            if (!joined) ms.push_back(m);
+        }
+    Buf b;
+    pI(b, (s64)ms.size());
+    for (const Mouth& m : ms) {
+        s64 dest = -1;
+        for (size_t k = 0; k < ms.size(); k++)
+            if (ms[k].x0 == 127 - m.x1 && ms[k].z0 == 127 - m.z1 && ms[k].x1 == 127 - m.x0 && ms[k].z1 == 127 - m.z0) dest = (s64)k;
+        if (dest < 0) fail("a tunnel mouth has no other end half way round the map");
+        pH(b, dest);
+        pB(b, 0);
+        pB(b, 1);
+        ph(b, m.x0);
+        ph(b, m.z0);
+        ph(b, m.x1);
+        ph(b, m.z1);
+    }
+    return b;
+}
+
 // ---- the level ----
 
 struct Flat { s64 x, z, r; };
@@ -965,6 +1021,7 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
     std::vector<Flat> flat;
     std::vector<std::pair<s64, s64>> bases, goals;
     std::vector<s64> zones[3];   // crate zones x, y, z: half-cells
+    std::vector<std::array<int, 3>> on_fords;   // crate zones Y, Z on a ford: zone, row, column
     for (int rf = 0; rf < 32; rf++)
         for (int c = 0; c < 32; c++) {
             const char ch = g[rf][c];
@@ -996,8 +1053,9 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
                     for (int b = 0; b < 4; b++) zones[ch - 'x'].push_back((4 * rf + a) * 128 + 4 * c + b);
                 flat.push_back(Flat{x, z, 768});
             }
+            if (ch == 'Y' || ch == 'Z') on_fords.push_back(std::array<int, 3>{ch - 'X', rf, c});
         }
-    if (bases.size() != 4) fail("need one B in the quarter");
+    if (bases.size() != 4) fail("need 4 B on the map (one in the quarter)");
     // heights: a vertex takes the highest of its cells (flat levels, like the donor's)
     Heights hv(65);
     for (int j = 0; j < 65; j++)
@@ -1009,6 +1067,17 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
                     if (a >= 0 && a < 64 && b >= 0 && b < 64 && (!any || RAM[level[b][a]] < mn)) { mn = RAM[level[b][a]]; any = true; }
             hv[j][i] = mn;
         }
+    for (const std::array<int, 3>& f : on_fords) {   // a crate zone on a ford: the half-cells of its flat bed
+        size_t n = 0;
+        for (int a = 0; a < 4; a++)
+            for (int b = 0; b < 4; b++) {
+                const int j = 2 * f[1] + a / 2, i = 2 * f[2] + b / 2;
+                if (hv[j][i] != hv[j][i + 1] || hv[j][i] != hv[j + 1][i] || hv[j][i] != hv[j + 1][i + 1]) continue;
+                zones[f[0]].push_back((4 * f[1] + a) * 128 + 4 * f[2] + b);
+                n++;
+            }
+        if (!n) fail(std::string("crate zone ") + (char)('X' + f[0]) + " on a ford has no flat bed");
+    }
     for (const Flat& f : flat) {   // what must be flat is: every vertex around it at one height
         std::set<s64> near;
         for (int j = 0; j < 65; j++)
@@ -1146,6 +1215,7 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
     pH(blocks[6], 0);
     pH(blocks[6], d.sides);
     blocks[7] = w.b7;
+    blocks[10] = tunnels(g);
     parts[part(parts, ".PND")].data = pnd;
     parts[part(parts, ".PLD")].data = pld_pack(d.head, blocks);
     parts[part(parts, ".CL2")].data = w.cl2;

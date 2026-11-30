@@ -26,8 +26,10 @@ float4 ps_main(VO i) : SV_Target {
     float2 fp = float2(abs(ddx(i.uv.x)), abs(ddy(i.uv.y))) * size; // source texels per screen pixel
     if (max(fp.x, fp.y) <= 1.0) return float4(tex.SampleLevel(smp, i.uv, 0).rgb, 1); // one mip level only
     // drawn smaller than the source (an internal resolution above the window's): average the texels each pixel
-    // covers instead of picking one, so the extra resolution (and MSAA's blended edges) smooth the picture
-    int2 n = (int2)min(ceil(fp), 4.0);
+    // covers instead of picking one, so the extra resolution (and MSAA's blended edges) smooth the picture. One tap
+    // per texel of the footprint, so taps per pixel times pixels stay about the source's texel count (8x in a window
+    // smaller than 2x took 16 of 64 texels with the old cap of 4); 16 only bounds the loop
+    int2 n = (int2)min(ceil(fp), 16.0);
     float3 acc = 0;
     for (int y = 0; y < n.y; y++)
         for (int x = 0; x < n.x; x++)

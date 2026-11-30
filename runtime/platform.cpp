@@ -2,6 +2,7 @@
 // What the Linux (SDL3) platform layer shares with this one is in platform_common.cpp: logging, screenshots,
 // frame pacing, input and the hotkeys.
 #include "platform_d3d.h"
+#include <bcrypt.h>
 #include <dxgi1_6.h>
 #include <xaudio2.h>
 #include <mmdeviceapi.h>
@@ -10,6 +11,7 @@
 #include <timeapi.h>
 #include "platform_common.h"
 #include <cmath>
+#include <string>
 #include <vector>
 
 #pragma comment(lib, "d3d11.lib")
@@ -19,6 +21,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 // ---------------------------------------------------------------- window
 static HWND s_hwnd;
@@ -139,6 +142,7 @@ static OverlayTex s_ov[2];                // the FPS counter, the notices
 ID3D11Device* d3d_device() { return s_dev; }
 ID3D11DeviceContext* d3d_context() { return s_ctx; }
 
+// tools/build_shaders.py precompiles the shaders with the same flags (fxc /O3): change both together
 ID3DBlob* d3d_compile(const char* src, const char* entry, const char* target) {
     ID3DBlob* code = nullptr, * err = nullptr;
     HRESULT hr = D3DCompile(src, strlen(src), nullptr, nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
@@ -147,9 +151,56 @@ ID3DBlob* d3d_compile(const char* src, const char* entry, const char* target) {
     return code;
 }
 
+static bool sha256_hex(const void* data, size_t len, char out[65]) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    unsigned char d[32];
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) &&
+              BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0)) &&
+              BCRYPT_SUCCESS(BCryptHashData(h, (PUCHAR)data, (ULONG)len, 0)) &&
+              BCRYPT_SUCCESS(BCryptFinishHash(h, d, sizeof d, 0));
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    for (int i = 0; ok && i < 32; i++) snprintf(out + i * 2, 3, "%02x", d[i]);
+    return ok;
+}
+
+const DxbcSet* d3d_dxbc(const DxbcSet* set, const char* hlsl, const char* what) {
+    const char* force = getenv("TB_SHADER_SOURCE");
+    char sha[65] = "";
+    const char* why = !set ? "none in this build"
+                    : force && *force == '1' ? "TB_SHADER_SOURCE=1"
+                    : !sha256_hex(hlsl, strlen(hlsl), sha) ? "no SHA-256"
+                    : strcmp(sha, set->hlsl_sha256) ? "made from other HLSL" : nullptr;
+    if (why) plog("shaders: compiling the %s shaders (precompiled ones: %s)\n", what, why);
+    else plog("shaders: %s shaders precompiled\n", what);
+    return why ? nullptr : set;
+}
+
+ID3DBlob* d3d_shader(const DxbcSet* set, const char* hlsl, const char* entry, const char* target, const char* prefix) {
+    for (size_t i = 0; set && i < set->count; i++) {
+        const DxbcBlob& d = set->blobs[i];
+        if (strcmp(d.entry, entry) || strcmp(d.target, target) || strcmp(d.prefix, prefix)) continue;
+        ID3DBlob* b = nullptr;
+        if (FAILED(D3DCreateBlob(d.size, &b))) break;
+        memcpy(b->GetBufferPointer(), d.code, d.size);
+        return b;
+    }
+    if (set) plog("shaders: %s (%s) not precompiled, compiling it\n", entry, target);
+    return d3d_compile((std::string(prefix) + hlsl).c_str(), entry, target);
+}
+
 static const char* k_present_hlsl =
 #include "shaders/present_hlsl.inc"
     ;
+// the same shaders precompiled (tools/build_shaders.py, with the Windows SDK's fxc); without them, or when they were
+// made from other HLSL, they are compiled at start
+#if __has_include("shaders/present_dxbc.inc")
+#include "shaders/present_dxbc.inc"
+static const DxbcSet* const k_present_dxbc = &k_dxbc_present;
+#else
+static const DxbcSet* const k_present_dxbc = nullptr;
+#endif
 
 static void create_rtv() {
     ID3D11Texture2D* bb = nullptr;
@@ -250,9 +301,10 @@ static bool d3d_init() {
     dxdev->Release();
     if (FAILED(hr)) return false;
     create_rtv();
-    ID3DBlob* vs = d3d_compile(k_present_hlsl, "vs_main", "vs_5_0");
-    ID3DBlob* ps = d3d_compile(k_present_hlsl, "ps_main", "ps_5_0");
-    ID3DBlob* po = d3d_compile(k_present_hlsl, "ps_overlay", "ps_5_0");
+    const DxbcSet* pre = d3d_dxbc(k_present_dxbc, k_present_hlsl, "present");
+    ID3DBlob* vs = d3d_shader(pre, k_present_hlsl, "vs_main", "vs_5_0");
+    ID3DBlob* ps = d3d_shader(pre, k_present_hlsl, "ps_main", "ps_5_0");
+    ID3DBlob* po = d3d_shader(pre, k_present_hlsl, "ps_overlay", "ps_5_0");
     s_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &s_vs);
     s_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &s_ps);
     s_dev->CreatePixelShader(po->GetBufferPointer(), po->GetBufferSize(), nullptr, &s_ps_overlay);

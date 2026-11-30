@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Four Fords has a new layout: ponds around two of the fords, crates that drop on the fords, more pines on
+  the hill in the middle, and tunnels in the corners that take you to the opposite corner. Everyone needs
+  this update to play together.
+- Smooth sound: a new launcher setting that makes the game's sound a little softer. Off at first.
+
+### Changed
+- The game starts faster on Windows.
+- Smoother edges and less flicker when the game is drawn much sharper than your screen.
+- Battles take a little less work from the graphics card.
+- Online play connects players straight to each other more often, so fewer battles go through the
+  server. You can still play with friends on the older version.
+- The game can now open its online port on more kinds of home routers, on Windows, Linux and macOS.
+  It closes the port again when you leave.
+
+### Fixed
+- Fixed fast loading when you play alone against the computer.
+
 ## 0.6.1 - 2026-11-29
 
 ### Added

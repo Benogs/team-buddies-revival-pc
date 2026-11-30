@@ -19,7 +19,8 @@
 //      reach each other: their input goes through the host, which forwards it. Everyone boots at frame 0.
 //   Every 120 frames each machine adds a RAM fingerprint to its input; any mismatch, a player leaving or going
 //   silent ends the session for everyone, and every game continues offline.
-//   Every machine asks its router for a UDP port forward for its own port (UPnP) in the background.
+//   Every machine asks its router for a UDP port forward for its own port (UPnP, PCP or NAT-PMP, port_forward.cpp)
+//   in the background, and renews it while it lasts.
 // Matchmaking: --quick (Quick Match), --room [port] (host with a room code), --code CODE (join one) first ask the
 // server in match_server (server/tbmatch, protocol in server/tbmatch_proto.h; --server overrides it) for a room. Its
 // member 0 then hosts as above and the others join it; the server passes on the packets of players who cannot
@@ -29,7 +30,7 @@
 // every machine restarts the emulated console in place (soft reset, main.cpp) and netplay_machine_reset() puts the
 // session's settings, cards and first inputs in, so every game begins at power-on. Leaving restarts it the same
 // way with this machine's own cards and settings.
-// Windows: Winsock and its UPnP NAT API; elsewhere POSIX sockets and upnp_igd.cpp. The F9 dialog and message boxes:
+// Windows: Winsock; elsewhere POSIX sockets. The F9 dialog and message boxes:
 // netplay_ui.cpp (Windows), sdl/netplay_ui_sdl.cpp (the SDL build).
 // Test harness: TB_NET_START=n (host starts once n players are ready; hidden runs: 2), TB_NET_BLOCK=2-3[,2-4] (those clients
 // never reach each other directly: relayed), TB_NET_LOSS=percent, TB_NET_DESYNC=frame, TB_NET_RELAY=1 (matchmaking:
@@ -41,10 +42,7 @@
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
 #include <windows.h>
-#include <natupnp.h>
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "oleaut32.lib")
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -63,6 +61,8 @@ const SOCKET INVALID_SOCKET = -1;
 #include <cstdarg>
 #include <cstddef>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <cmath>
 #include <cstring>
 #include <mutex>
@@ -78,20 +78,21 @@ extern bool g_gpu_widescreen_hack; // gte.cpp
 extern u64 g_dbg_frames;           // sched.cpp
 void np_message(const char* text, bool warning); // a message box (any thread)
 void cards_open_own();                           // main.cpp: this machine's own memory cards
-#ifndef _WIN32
-std::string upnp_igd_forward(int port, bool add, const std::string& local_ip); // sdl/upnp_igd.cpp
-#endif
+std::string port_forward(int port, bool add, const std::string& local_ip, int* renew_s, int owner,
+                         const std::function<bool()>& wanted); // port_forward.cpp
 
 namespace {
 
 const u32 MAGIC = 0x504E4254; // "TBNP"
-const u16 PROTO = 12; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+const u16 PROTO = 14; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
                       // 10: 5 or 6 players: Death Match maps 1-6 as their map variants (six.cpp: variant)
                       // 11: the host's analog_stick for every player (Welcome: analog; sio.cpp)
                       // 12: 3 or 4 players: Battle Hill's Death Match, with bases for teams 3 and 4 (six.cpp: s_hill)
+                      // 13: Four Fords' tunnels (level_gen.cpp: tunnels, PLD block 10 of the generated level)
+                      // 14: Four Fords' new layout (fourfords.inc: a whole map, level_gen.cpp: read_design "map:")
 const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
 const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)
@@ -215,7 +216,9 @@ bool s_deaf_held = false;       // ... a tie keeps it gathering (logged once)
 u32 s_drop_at[MAX_PLAYERS], s_bye_at[MAX_PLAYERS]; // when it was dropped; when it was last told so
 double s_saved_cpi; bool s_saved_widescreen, s_saved_multitap, s_saved_analog;
 std::atomic<bool> s_upnp_done{false};
-std::mutex s_upnp_mx;          // s_upnp_info and s_upnp_gen: the UPnP thread writes, the main thread reads
+std::mutex s_upnp_mx;          // s_upnp_info, s_upnp_gen and s_upnp_port: the UPnP thread writes, the main thread reads
+std::condition_variable& s_upnp_cv = *new std::condition_variable; // wakes a waiting renewal (never destroyed: the
+                               // thread may still wait in it when the game exits)
 std::string s_upnp_info;
 int s_upnp_gen = 0;            // one per upnp_start
 int s_upnp_port = 0;           // the port this machine asked its router to forward (0 = none)
@@ -686,72 +689,49 @@ void upnp_result(int gen, const std::string& info) {
     }
     plog("netplay: %s\n", info.c_str());
 }
-#ifndef _WIN32
-void upnp_map(int port, bool add, int gen = 0) {
-    std::string info = upnp_igd_forward(port, add, add ? local_ip() : std::string());
-    if (add) upnp_result(gen, info);
-}
-#else
-void upnp_map(int port, bool add, int gen = 0) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IUPnPNAT* nat = nullptr;
-    IStaticPortMappingCollection* coll = nullptr;
-    std::string info = "no UPnP, forward the UDP port yourself for internet play";
-    if (SUCCEEDED(CoCreateInstance(__uuidof(UPnPNAT), nullptr, CLSCTX_ALL, __uuidof(IUPnPNAT), (void**)&nat)) &&
-        SUCCEEDED(nat->get_StaticPortMappingCollection(&coll)) && coll) {
-        BSTR proto = SysAllocString(L"UDP");
-        if (add) {
-            std::string ip = local_ip();
-            std::wstring wip(ip.begin(), ip.end());
-            BSTR bip = SysAllocString(wip.c_str()), desc = SysAllocString(L"Team Buddies online");
-            IStaticPortMapping* m = nullptr;
-            if (SUCCEEDED(coll->Add(port, proto, port, bip, VARIANT_TRUE, desc, &m)) && m) {
-                BSTR ext = nullptr;
-                info = "port forwarded";
-                if (SUCCEEDED(m->get_ExternalIPAddress(&ext)) && ext) {
-                    char b[64];
-                    WideCharToMultiByte(CP_UTF8, 0, ext, -1, b, sizeof b, nullptr, nullptr);
-                    info = std::string("public address ") + b + ":" + std::to_string(port);
-                    SysFreeString(ext);
-                }
-                m->Release();
-            } else {
-                info = "UPnP refused the port forward";
-            }
-            SysFreeString(bip);
-            SysFreeString(desc);
-        } else {
-            coll->Remove(port, proto);
-        }
-        SysFreeString(proto);
-        coll->Release();
+// the forward, then its renewals while this run uses that port (a later upnp_start, end_net or upnp_stop ends them)
+void upnp_thread(int port, int gen) {
+    std::string last;
+    for (;;) {
+        int renew = 0;
+        // still wanted once its turn comes (an upnp_stop / end_net removal may have gone first)
+        const std::string info = port_forward(port, true, local_ip(), &renew, gen, [&] {
+            std::lock_guard<std::mutex> l(s_upnp_mx);
+            return gen == s_upnp_gen && s_upnp_port == port;
+        });
+        if (info.empty()) return;
+        if (info != last) upnp_result(gen, info); // a renewal logs only a change
+        last = info;
+        std::unique_lock<std::mutex> l(s_upnp_mx);
+        if (renew <= 0 || s_upnp_cv.wait_for(l, std::chrono::seconds(renew), [&] { return gen != s_upnp_gen || s_upnp_port != port; }))
+            return;
     }
-    if (nat) nat->Release();
-    CoUninitialize();
-    if (add) upnp_result(gen, info);
 }
-#endif
 // every machine forwards its own port; never in test runs (they must not touch the router), unless the test
-// points it at a stand-in gateway (TB_UPNP_LOCATION, linux-port/netplay_linux.sh -u; Windows' NAT API has none)
+// points it at a stand-in gateway (TB_UPNP_LOCATION, linux-port/netplay_linux.sh -u; TB_GATEWAY, port_forward.cpp)
 void upnp_start(int port) {
-#ifdef _WIN32
-    const bool stand_in = false;
-#else
-    const bool stand_in = getenv("TB_UPNP_LOCATION") != nullptr;
-#endif
+    const bool stand_in = getenv("TB_UPNP_LOCATION") != nullptr || getenv("TB_GATEWAY") != nullptr;
     int gen;
     {
         std::lock_guard<std::mutex> l(s_upnp_mx);
         gen = ++s_upnp_gen;
         s_upnp_done = false; // a second host in one run asks again
         if (hidden_run() && !stand_in) { s_upnp_info = "not asked (test run)"; s_upnp_done = true; return; }
+        s_upnp_port = port;
     }
-    s_upnp_port = port;
-    std::thread([port, gen] { upnp_map(port, true, gen); }).detach();
+    s_upnp_cv.notify_all(); // an older renewal ends
+    std::thread([port, gen] { upnp_thread(port, gen); }).detach();
 }
 void upnp_stop() {
-    if (s_upnp_port) upnp_map(s_upnp_port, false);
-    s_upnp_port = 0;
+    int port, gen;
+    {
+        std::lock_guard<std::mutex> l(s_upnp_mx);
+        port = s_upnp_port;
+        gen = s_upnp_gen;
+        s_upnp_port = 0;
+    }
+    s_upnp_cv.notify_all();
+    if (port) port_forward(port, false, std::string(), nullptr, gen, nullptr);
 }
 // main thread only: its own copy, so the text stays valid while the UPnP thread writes a new one
 const char* router() {
@@ -918,12 +898,15 @@ bool host_session(int port, int forced_delay, u64 disc) {
         if (const char* why = mm_fatal()) { fail(why); bye_all(); return false; }
         if (s_mm.on && !start_at && now - last_punch > 300) {
             last_punch = now;
-            const Hdr punch = {MAGIC, P_PUNCH}; // players ignore it: it only opens the way
+            const Hdr punch = {MAGIC, P_PUNCH}; // it opens the way; a player also learns where it comes from
             for (int m = 1; m < tbm::ROOM_SLOTS; m++) {
                 if (!member_present(m)) continue;
                 const sockaddr_in pub = from_addr4(s_mm.info.m[m].pub), mlan = from_addr4(s_mm.info.m[m].lan);
+                sockaddr_in own = pub; // its own port at its public address: open when its router forwards it
+                own.sin_port = mlan.sin_port;
                 send_to(punch, pub);
                 if (mlan.sin_addr.s_addr && !same_addr(mlan, pub)) send_to(punch, mlan);
+                if (own.sin_port && !same_addr(own, pub) && !same_addr(own, mlan)) send_to(punch, own);
             }
         }
         while (int n = recv_one(buf, sizeof buf, from)) {
@@ -1081,9 +1064,12 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
     std::string hostname = target;
     int port = DEFAULT_PORT;
     sockaddr_in host = {};
-    // matchmaking: the host is not known yet, only its addresses in the server's room: LAN, public, and after
-    // RELAY_AFTER its relay. HELLO goes to all of them; the first that answers is the host.
+    // matchmaking: the host is not known yet, only its addresses in the server's room: LAN, public, its own port at
+    // the public address (open when its router forwards it), the address its punches come from (its NAT may give
+    // each destination a port of its own), and after RELAY_AFTER its relay. HELLO goes to all of them; the first
+    // that answers is the host.
     bool have_host = !s_mm.on;
+    sockaddr_in seen = {}; // where the host's punches come from (0: none yet)
     static const bool relay_only = getenv("TB_NET_RELAY") && atoi(getenv("TB_NET_RELAY")) != 0;
     u32 info_at = 0;
     if (s_mm.on) {
@@ -1111,6 +1097,14 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
         if (!relay_only) {
             if (lan.sin_addr.s_addr && !same_addr(lan, pub)) out[n++] = lan;
             out[n++] = pub;
+            sockaddr_in own = pub;
+            own.sin_port = lan.sin_port;
+            if (lan.sin_port && !same_addr(own, pub) && !same_addr(own, lan)) out[n++] = own;
+            if (seen.sin_addr.s_addr) {
+                bool known = false;
+                for (int i = 0; i < n; i++) known = known || same_addr(seen, out[i]);
+                if (!known) out[n++] = seen;
+            }
         }
         if (relay_only || now - info_at >= RELAY_AFTER) out[n++] = virt(0);
         return n;
@@ -1185,7 +1179,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
             hi.t = now;
             hi.id = my_id;
             hi.lan = my_lan;
-            sockaddr_in to[3];
+            sockaddr_in to[5];
             const int n = have_host ? (to[0] = host, 1) : candidates(to);
             for (int i = 0; i < n; i++) send_to(hi, to[i]);
             if (phase == 0) last_send = now;
@@ -1216,10 +1210,23 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
                 if (j == me || blocked(me, j)) continue;
                 send_punch(j, rm[j].has_addr ? rm[j].addr : rm[j].pub, now, 0);
                 if (!rm[j].has_addr && rm[j].lan.sin_addr.s_addr && !same_addr(rm[j].lan, rm[j].pub)) send_punch(j, rm[j].lan, now, 0);
+                sockaddr_in own = rm[j].pub; // its own port at its public address: open when its router forwards it
+                own.sin_port = rm[j].lan.sin_port;
+                if (!rm[j].has_addr && own.sin_port && !same_addr(own, rm[j].pub) && !same_addr(own, rm[j].lan)) send_punch(j, own, now, 0);
             }
         }
         while (int n = recv_one(buf, sizeof buf, from)) {
             const u8 type = buf[4];
+            if (type == P_PUNCH && n < (int)sizeof(Punch)) { // the host's (no slot): it opens the way, and says from where
+                if (!have_host && !relay_only && member_present(0) && virt_slot(from) < 0 && !same_addr(from, seen)) {
+                    const sockaddr_in pub = from_addr4(s_mm.info.m[0].pub), lan = from_addr4(s_mm.info.m[0].lan);
+                    if (from.sin_addr.s_addr == pub.sin_addr.s_addr || from.sin_addr.s_addr == lan.sin_addr.s_addr) {
+                        seen = from;
+                        plog("netplay: the host's punches come from %s\n", addr_str(from).c_str());
+                    }
+                }
+                continue;
+            }
             if (type == P_PUNCH) {
                 Punch p = read_pkt<Punch>(buf, n);
                 int j = p.slot;
@@ -1236,10 +1243,16 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
                 continue;
             }
             if (!have_host && (type == P_WELCOME || type == P_REJECT)) {
-                sockaddr_in to[3];
+                sockaddr_in to[5];
                 const int nc = candidates(to);
+                // a direct answer may come from another port of an address that was tried (the host's NAT gives each
+                // destination a port of its own): that port is the one to use
                 for (int i = 0; i < nc && !have_host; i++)
-                    if (same_addr(from, to[i])) { host = from; have_host = true; plog("netplay: the host answers at %s\n", addr_str(from).c_str()); }
+                    if (same_addr(from, to[i]) || (virt_slot(to[i]) < 0 && virt_slot(from) < 0 && from.sin_addr.s_addr == to[i].sin_addr.s_addr)) {
+                        host = from;
+                        have_host = true;
+                        plog("netplay: the host answers at %s\n", addr_str(from).c_str());
+                    }
             }
             if (!have_host || !same_addr(from, host)) continue;
             last_rx = now;
@@ -2026,9 +2039,16 @@ bool netplay_player_gone(int slot) { return s_active && slot >= 0 && slot < MAX_
 // ---------------------------------------------------------------- the waiting room
 // the socket, the router's port forward and the server's room let go (the session over, or never begun)
 static void end_net() {
-    const int p = s_upnp_port;
-    s_upnp_port = 0;
-    if (p) std::thread([p] { upnp_map(p, false); }).detach(); // the router may take a while
+    int p, g;
+    {
+        std::lock_guard<std::mutex> l(s_upnp_mx);
+        p = s_upnp_port;
+        g = s_upnp_gen;
+        s_upnp_port = 0;
+    }
+    s_upnp_cv.notify_all(); // its renewal ends
+    // the router may take a while; a later session's forward (another owner) stays
+    if (p) std::thread([p, g] { port_forward(p, false, std::string(), nullptr, g, nullptr); }).detach();
     mm_leave();
     s_mm = {};
     close_socket();

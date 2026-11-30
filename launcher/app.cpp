@@ -440,7 +440,7 @@ enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 
     ID_MIN = 1, ID_CLOSE, ID_SAVES, ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW,
     ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
-    ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD,
+    ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH,
     ID_ICONS = 70, ID_VIBRATION, ID_ANALOG,
     ID_UPDATE = 80, ID_UPDATE_AUTO, ID_UPDATE_PAGE, ID_UPDATE_BAR,
     ID_BIND_DEV = 90, ID_BIND = 100, // ID_BIND + action * 8 + 0/1: key slots, 2/3: their clear buttons, 4: controller
@@ -709,7 +709,7 @@ static void reset_tab() {
     switch (s_tab) {
     case 0: s.renderer = d.renderer; s.scale = d.scale; s.anti_aliasing = d.anti_aliasing; s.frame_rate = d.frame_rate; s.true_color = d.true_color; s.texture_filter = d.texture_filter; s.hd_text = d.hd_text; break;
     case 1: s.display = d.display; s.window_w = d.window_w; s.window_h = d.window_h; s.fullscreen_w = d.fullscreen_w; s.fullscreen_h = d.fullscreen_h; s.aspect = d.aspect; s.bilinear = d.bilinear; s.widescreen = d.widescreen; s.vsync = d.vsync; s.show_fps = d.show_fps; break;
-    case 2: s.skip_intro = d.skip_intro; s.cpu_cpi = d.cpu_cpi; s.volume = d.volume; s.check_updates = d.check_updates; s.discord = d.discord; break;
+    case 2: s.skip_intro = d.skip_intro; s.cpu_cpi = d.cpu_cpi; s.volume = d.volume; s.smooth_sound = d.smooth_sound; s.check_updates = d.check_updates; s.discord = d.discord; break;
     case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick; break;
     case 4: s.bind = d.bind; break;
     }
@@ -915,7 +915,7 @@ static void page_settings() {
     fill({ix + 8, ty + 45, iw - 16, 3}, col::primary, 1.5f);
 
     bool hw = s.renderer == 1;
-    s_rows = s_tab <= 1 ? 7 : 6;
+    s_rows = s_tab <= 2 ? 7 : 6; // Graphics, Display and Game have 7 rows
     switch (s_tab) {
     case 0: {
         std::vector<std::wstring> ren = {L"Hardware", L"Software"};
@@ -1054,8 +1054,9 @@ static void page_settings() {
         static int saved_volume = -1;
         if (!held(ID_VOLUME) && saved_volume != s.volume) { if (saved_volume >= 0) save(); saved_volume = s.volume; } // one write per drag
         text(std::to_wstring(s.volume) + L"%", {vr.r() - 48, vr.y, 48, vr.h}, F_LABEL, col::on_surface, A_RIGHT);
-        if (toggle(ID_UPDATE_AUTO, row(4, L"Check for updates", L"Looks for a new version on GitHub when the launcher opens", 52), s.check_updates)) save();
-        if (toggle(ID_DISCORD, row(5, L"Discord status", L"Your Discord profile shows you're playing, and where: menus or battle", 52), s.discord)) save();
+        if (toggle(ID_SMOOTH, row(4, L"Smooth sound", L"Softens the harsh edge of the game's sound; what you hear only", 52), s.smooth_sound)) save();
+        if (toggle(ID_UPDATE_AUTO, row(5, L"Check for updates", L"Looks for a new version on GitHub when the launcher opens", 52), s.check_updates)) save();
+        if (toggle(ID_DISCORD, row(6, L"Discord status", L"Your Discord profile shows you're playing, and where: menus or battle", 52), s.discord)) save();
         break;
     }
     case 3: {

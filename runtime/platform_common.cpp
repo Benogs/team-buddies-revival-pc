@@ -254,8 +254,13 @@ bool platform_fast() { return s_fast; }
 // Online too: there the frames of a load (platform_loading_frame) are part of the protocol, see netplay_sync. They
 // follow from the game's own state alone, so they are the same frames on every machine; this machine's setting and
 // its sound only decide how fast it goes through them.
+// Offline a load also keeps its long quiet stretches: a battle of one player against the computer works up to ~460
+// frames at a time between reads, showing nothing (about 13 seconds at normal pace). There the boost lasts until the
+// game shows a frame, LOAD_SOLO_MOST frames at most after the last read.
 static const int LOAD_HOLD = 24;
 static int s_load_quiet = LOAD_HOLD;
+static const int LOAD_SOLO_MOST = 1800;
+static int s_load_solo = LOAD_SOLO_MOST; // the same count for offline: frames since the last read, while nothing is shown
 static u64 s_load_flips;
 static bool s_loading;
 static bool s_load_sound; // the game made an audible sound since the last frame
@@ -264,11 +269,15 @@ static long long s_load_shown; // when the last frame of a fast load was shown
 
 static void loading_tick() {
     const u64 flips = gpu_flips();
-    if (g_ram[0x10218] & 1) s_load_quiet = 0;
-    else if (s_load_quiet < LOAD_HOLD) s_load_quiet = flips != s_load_flips ? LOAD_HOLD : s_load_quiet + 1;
+    if (g_ram[0x10218] & 1) s_load_quiet = s_load_solo = 0;
+    else {
+        if (s_load_quiet < LOAD_HOLD) s_load_quiet = flips != s_load_flips ? LOAD_HOLD : s_load_quiet + 1;
+        if (s_load_solo < LOAD_SOLO_MOST) s_load_solo = flips != s_load_flips ? LOAD_SOLO_MOST : s_load_solo + 1;
+    }
     s_load_flips = flips;
     const bool was = s_loading;
-    s_loading = g_settings.fast_loading && s_load_quiet < LOAD_HOLD && !s_load_sound;
+    const bool load = netplay_active() ? s_load_quiet < LOAD_HOLD : s_load_solo < LOAD_SOLO_MOST;
+    s_loading = g_settings.fast_loading && load && !s_load_sound;
     s_load_sound = false;
     extern u64 g_dbg_frames;
     if (s_loading != was && g_settings.log_level >= 2)
@@ -283,6 +292,7 @@ bool platform_loading_frame() { return s_load_quiet < LOAD_HOLD; }
 // an online session begins (the machine was just reset, on every player's side): no load is under way
 void platform_loading_reset() {
     s_load_quiet = LOAD_HOLD;
+    s_load_solo = LOAD_SOLO_MOST;
     s_load_flips = gpu_flips();
 }
 

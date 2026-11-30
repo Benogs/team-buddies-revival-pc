@@ -45,6 +45,7 @@ del /q "%ROOT%build\gen\*.obj" 2>nul
 cl %CFLAGS% /MP /c "%ROOT%generated\*.cpp" /Fo"%ROOT%build\gen\\" || exit /b 1
 
 :runtime
+call :shaders || exit /b 1
 echo === compiling runtime
 cl %CFLAGS% /I"%ROOT%third_party\SDL3\include" /MP /c "%ROOT%runtime\*.cpp" /Fo"%ROOT%build\obj\\" || exit /b 1
 del /q "%ROOT%build\obj\recomp.obj" 2>nul
@@ -85,3 +86,22 @@ rc /nologo /fo "%ROOT%build\game.res" "%ROOT%runtime\game.rc" || exit /b 1
 link /nologo /DEBUG /PDBALTPATH:%%_PDB%% /OUT:"%ROOT%build\TeamBuddiesSDL.exe" /STACK:33554432 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /MANIFEST:EMBED "%ROOT%build\sdl\*.obj" "%ROOT%build\gen\*.obj" "%ROOT%build\game.res" "%ROOT%third_party\SDL3\lib\x64\SDL3.lib" user32.lib || exit /b 1
 xcopy /d /y /q "%ROOT%third_party\SDL3\lib\x64\SDL3.dll" "%ROOT%build\" >nul || exit /b 1
 echo === done: %ROOT%build\TeamBuddiesSDL.exe
+exit /b 0
+
+rem the precompiled Direct3D shaders must be made from the HLSL the game embeds: the game would skip stale ones and
+rem compile at start (seconds), so a build with them stops here
+:shaders
+for %%s in (gpu present) do (
+    set "HS="
+    set "DS=none"
+    for /f "tokens=3" %%h in ('findstr /b /i /c:"#define %%s_HLSL_SHA256 " "%ROOT%runtime\shaders\%%s_hlsl.inc"') do set "HS=%%~h"
+    if exist "%ROOT%runtime\shaders\%%s_dxbc.inc" (
+        for /f "tokens=3" %%h in ('findstr /b /i /c:"#define %%s_DXBC_SHA256 " "%ROOT%runtime\shaders\%%s_dxbc.inc"') do set "DS=%%~h"
+        if not "!DS!"=="!HS!" (
+            echo error: runtime\shaders\%%s_dxbc.inc was not made from the HLSL in runtime\shaders\%%s_hlsl.inc
+            echo        run tools\build_shaders.py ^(it needs fxc.exe from the Windows SDK^), then build again
+            exit /b 1
+        )
+    ) else echo note: no runtime\shaders\%%s_dxbc.inc, the game compiles those shaders at start ^(tools\build_shaders.py makes it^)
+)
+exit /b 0

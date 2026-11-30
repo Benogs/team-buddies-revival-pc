@@ -6,6 +6,14 @@
 static const char* k_hlsl =
 #include "shaders/gpu_hlsl.inc"
     ;
+// the same shaders precompiled (tools/build_shaders.py, with the Windows SDK's fxc); without them, or when they were
+// made from other HLSL, they are compiled at start (seconds)
+#if __has_include("shaders/gpu_dxbc.inc")
+#include "shaders/gpu_dxbc.inc"
+static const DxbcSet* const k_gpu_dxbc = &k_dxbc_gpu;
+#else
+static const DxbcSet* const k_gpu_dxbc = nullptr;
+#endif
 
 struct D3DRenderer : HwRenderer {
     ID3D11Device* dev;
@@ -51,8 +59,9 @@ struct D3DRenderer : HwRenderer {
     explicit D3DRenderer(u16* v) : HwRenderer(v) {
         dev = d3d_device();
         ctx = d3d_context();
+        const DxbcSet* pre = d3d_dxbc(k_gpu_dxbc, k_hlsl, "renderer");
         ID3DBlob* b;
-        b = d3d_compile(k_hlsl, "vs_main", "vs_5_0");
+        b = d3d_shader(pre, k_hlsl, "vs_main", "vs_5_0");
         dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs);
         D3D11_INPUT_ELEMENT_DESC il[] = {
             {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -63,27 +72,28 @@ struct D3DRenderer : HwRenderer {
         };
         dev->CreateInputLayout(il, 5, b->GetBufferPointer(), b->GetBufferSize(), &layout);
         b->Release();
-        b = d3d_compile(k_hlsl, "vs_rect", "vs_5_0");
+        b = d3d_shader(pre, k_hlsl, "vs_rect", "vs_5_0");
         dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs_rect);
         b->Release();
-        b = d3d_compile(k_hlsl, "vs_full", "vs_5_0");
+        b = d3d_shader(pre, k_hlsl, "vs_full", "vs_5_0");
         dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs_full);
         b->Release();
-        auto mkps = [&](const char* src, const char* e, ID3D11PixelShader** out) {
-            ID3DBlob* x = d3d_compile(src, e, "ps_5_0");
+        // prefix: text before the HLSL; the precompiled shaders were made with the same (tools/build_shaders.py)
+        auto mkps = [&](const char* prefix, const char* e, ID3D11PixelShader** out) {
+            ID3DBlob* x = d3d_shader(pre, k_hlsl, e, "ps_5_0", prefix);
             dev->CreatePixelShader(x->GetBufferPointer(), x->GetBufferSize(), nullptr, out);
             x->Release();
         };
-        mkps(k_hlsl, "ps_main", &ps);
-        mkps(k_hlsl, "ps_upload", &ps_upload);
-        mkps(k_hlsl, "ps_fill", &ps_fill);
-        mkps(k_hlsl, "ps_down", &ps_down);
-        mkps(k_hlsl, "ps_copy", &ps_copy);
-        mkps(k_hlsl, "ps_resolve", &ps_resolve);
-        mkps(k_hlsl, "ps_copy_ms", &ps_copy_ms);
-        mkps(k_hlsl, "ps_fxaa", &ps_fxaa);
-        mkps(k_hlsl, "ps_glyph", &ps_glyph);
-        mkps((std::string("#define PER_SAMPLE 1\n") + k_hlsl).c_str(), "ps_main", &ps_sample);
+        mkps("", "ps_main", &ps);
+        mkps("", "ps_upload", &ps_upload);
+        mkps("", "ps_fill", &ps_fill);
+        mkps("", "ps_down", &ps_down);
+        mkps("", "ps_copy", &ps_copy);
+        mkps("", "ps_resolve", &ps_resolve);
+        mkps("", "ps_copy_ms", &ps_copy_ms);
+        mkps("", "ps_fxaa", &ps_fxaa);
+        mkps("", "ps_glyph", &ps_glyph);
+        mkps("#define PER_SAMPLE 1\n", "ps_main", &ps_sample);
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;

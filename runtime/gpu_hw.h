@@ -343,6 +343,9 @@ struct HwRenderer : Renderer {
     }
 
     void vram_copy(int sx, int sy, int dx, int dy, int w, int h, const GpuDrawState& st) override {
+        // a copy onto itself without the mask bit changes no pixel (the game does a 2x1 one twice a frame): no flush,
+        // and no resolve of the whole multisampled target
+        if (sx == dx && sy == dy && !st.set_mask) return;
         flush();
         // keep the CPU copy coherent
         std::vector<u16> tmp((size_t)w * h);
