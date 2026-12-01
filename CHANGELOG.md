@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Recommended button on the launcher's Graphics tab: picks good picture settings for your screen in one click.
+- AI texture filter: a new "AI" choice next to xBR that makes menus, pictures and characters much sharper.
+- Sharper movies: the intro and other movies look cleaner and sharper.
+- Steadier 3D: models and the ground no longer wobble.
+
+### Changed
+- Smoother picture on Mac and Linux with V-Sync on, alone and online.
+- The xBR texture filter is lighter on your PC.
+- The park map's titles now look sharp with HD text.
+
+### Fixed
+- The game no longer uses more and more memory while minimised on Mac and Linux.
+- With widescreen on, menus, loading screens and movies are no longer stretched.
+
 ## 0.7.0 - 2026-11-30
 
 ### Added

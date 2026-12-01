@@ -3,6 +3,7 @@
 #include "psx.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 static u16* s_vram;           // CPU-visible copy of VRAM (1024x512, 15-bit)
 Renderer* g_renderer;
@@ -17,6 +18,9 @@ static u32 s_disp_x, s_disp_y, s_hrange = 0xC60260, s_vrange = 0x3FC10, s_dmode;
 static bool s_disp_off = true;
 static u64 s_flips; // frames the game has shown (display start moved)
 u64 gpu_flips() { return s_flips; }
+static void w2_vblank(); // widescreen 2D (below)
+static void w2_flip();
+static void w2_flush(bool world = false);
 static u32 s_dma_dir;
 static bool s_irq;
 static u32 s_field;
@@ -162,6 +166,7 @@ DisplayInfo gpu_display() {
 }
 
 void gpu_vblank() {
+    w2_vblank();
     s_field ^= 1;
     if (g_renderer) {
         static bool held = false;
@@ -175,6 +180,7 @@ void gpu_vblank() {
             if (held) interp_reset(); // nothing of the frames nobody saw is blended in
             held = false;
             DisplayInfo d = gpu_display();
+            g_renderer->next_frame(); // xBR cache / AI upkeep, however the picture is shown
             if (!interp_present(d)) g_renderer->present(d); // frame_rate 60: an in-between frame instead
         }
     }
@@ -192,11 +198,186 @@ static void set_texpage(u32 v) {
 }
 
 
+// ---------------------------------------------------------------- widescreen 2D (presentation only)
+// The widescreen hack squeezes the 3D world's projected X (gte.cpp) and the picture is stretched to 16:9, so what the
+// game draws in 2D came out a third too wide. Frames without 3D (menus, loading screens, movies) are shown at 4:3 in
+// the middle of the picture (gpu_frame_flat, picture_size). In 3D frames the hardware renderer narrows the HUD by the
+// same factor (GpuDrawState::w2k about w2c). A polygon or line is the 3D world's when two or more of its vertices are
+// screen positions RTPS / RTPT produced lately (gte.cpp marks them; one alone can be a HUD corner that lands on a
+// mark); the rest, and every rectangle, is 2D. 2D primitives drawn one after another that touch (a string, an icon
+// with its number) form a group. Groups are held until it is
+// known what they are: when the 3D world goes on drawing in the same area they belong to it (shadows, sprites) and
+// are narrowed about their own middle; otherwise (the frame ends, anything else is drawn) they are the HUD and keep
+// their distance to the left or right edge of the drawing area when their middle is in that third, else to its
+// middle. Primitives as wide as most of the area (fades, tints) and drawing areas that are not the screen or half of
+// it (pictures drawn into VRAM for later use) stay as they are. Nothing emulated reads any of this; offline, a
+// read-back of the frame would see the 2D where it is drawn.
+struct W2Prim { u8 kind, n; bool fx, fy; int flags; Vertex v[4]; s32 w, h; u32 col; GpuDrawState ds; };
+struct W2Group { size_t first; int x0, y0, x1, y1; }; // its first primitive in s_w2, bounds (VRAM pixels, inclusive)
+enum { W2_POLY, W2_RECT, W2_LINE };
+static std::vector<W2Prim> s_w2;           // 2D primitives of a 3D frame not drawn yet, in order
+static std::vector<W2Group> s_w2g;         // their groups
+static int s_w2_flat_run, s_w2_vbl;        // frames in a row without 3D; vblanks since the last frame
+static bool s_w2_flat;                     // the frame shown has no 3D
+
+static bool w2_marked(s32 x, s32 y) {
+    const u32 k = ((u32)x & 0x7FF) | ((u32)y & 0x7FF) << 11;
+    return ((g_gte_marks[0][k >> 6] | g_gte_marks[1][k >> 6]) >> (k & 63)) & 1;
+}
+static bool w2_frame3d() { return g_gte_mark_n[0] + g_gte_mark_n[1] >= 64; } // 3D for this frame or the last one
+
+// a frame shown (or 4 vblanks without one: screens drawn in place): whether it had 3D, and the older marks make room
+static void w2_flip() {
+    s_w2_vbl = 0;
+    g_gte_frame++; // PGXP: what RTPS / RTPT left before the last frame is stale
+    if (!g_wide2d) return;
+    s_w2_flat_run = w2_frame3d() ? 0 : s_w2_flat_run + 1;
+    s_w2_flat = s_w2_flat_run >= 2; // two in a row: one odd frame does not switch
+    g_gte_mark_cur ^= 1;
+    memset(g_gte_marks[g_gte_mark_cur], 0, sizeof g_gte_marks[0]);
+    g_gte_mark_n[g_gte_mark_cur] = 0;
+}
+
+bool gpu_frame_flat() { return g_wide2d && s_w2_flat; }
+
+static void w2_emit(const W2Prim& p) {
+    const GpuDrawState& ds = p.ds;
+    if (p.kind == W2_RECT) {
+        const Vertex& a = p.v[0];
+        if (g_interp_on) interp_rec_rect(a.x, a.y, p.w, p.h, p.col, a.u, a.v, p.flags, ds, p.fx, p.fy);
+        g_renderer->rect(a.x, a.y, p.w, p.h, (u8)p.col, (u8)(p.col >> 8), (u8)(p.col >> 16), a.u, a.v, p.flags, ds, p.fx, p.fy);
+        return;
+    }
+    if (p.kind == W2_LINE) {
+        if (g_interp_on) interp_rec_line(p.v[0], p.v[1], p.flags, ds);
+        g_renderer->line(p.v[0], p.v[1], p.flags, ds);
+        return;
+    }
+    auto big = [](const Vertex& a, const Vertex& b, const Vertex& c) {
+        s32 minx = std::min(a.x, std::min(b.x, c.x)), maxx = std::max(a.x, std::max(b.x, c.x));
+        s32 miny = std::min(a.y, std::min(b.y, c.y)), maxy = std::max(a.y, std::max(b.y, c.y));
+        return (maxx - minx) >= 1024 || (maxy - miny) >= 512;
+    };
+    if (g_interp_on) interp_rec_poly(p.v, p.n, p.flags, ds);
+    if (!big(p.v[0], p.v[1], p.v[2])) g_renderer->triangle(p.v, p.flags, ds);
+    if (p.n == 4) {
+        Vertex t[3] = {p.v[1], p.v[2], p.v[3]};
+        if (!big(t[0], t[1], t[2])) g_renderer->triangle(t, p.flags, ds);
+    }
+}
+
+// draws what is held: in the world (narrowed about each group's middle) or the HUD (anchored to an edge or the middle)
+static void w2_flush(bool world) {
+    if (s_w2.empty()) return;
+    const float k = g_gpu_widescreen_q16 / 65536.f;
+    const GpuDrawState& a = s_w2[0].ds; // one drawing area for all of them
+    const float left = a.clip_x1, w = (float)(a.clip_x2 - a.clip_x1 + 1);
+    for (size_t g = 0; g < s_w2g.size(); g++) {
+        const W2Group& gr = s_w2g[g];
+        const size_t end = g + 1 < s_w2g.size() ? s_w2g[g + 1].first : s_w2.size();
+        const float mid = (gr.x0 + gr.x1 + 1) * 0.5f;
+        const float pivot = world ? mid : mid - left < w / 3 ? left : mid - left > w * 2 / 3 ? left + w : left + w / 2;
+        const bool wide = (gr.x1 - gr.x0 + 1) * 5 >= w * 3; // pieces of a background or a bar across: as they are
+        if (gpu_tracing())
+            plog("  w2 %s %d: %d,%d-%d,%d anchor %.0f\n", wide ? "wide" : world ? "world" : "hud", (int)(end - gr.first), gr.x0, gr.y0,
+                 gr.x1, gr.y1, pivot);
+        for (size_t i = gr.first; i < end; i++) {
+            W2Prim& p = s_w2[i];
+            if (!wide) {
+                p.ds.w2k = k;
+                p.ds.w2c = pivot;
+            }
+            w2_emit(p);
+        }
+    }
+    s_w2.clear();
+    s_w2g.clear();
+}
+
+// a primitive ready to draw: now, or held with the 2D group it belongs to
+static void w2_submit(const W2Prim& p) {
+    s32 x0 = p.v[0].x, y0 = p.v[0].y, x1 = x0, y1 = y0;
+    if (p.kind == W2_RECT) {
+        x1 = x0 + p.w - 1;
+        y1 = y0 + p.h - 1;
+    } else {
+        for (int k = 1; k < p.n; k++) {
+            x0 = std::min(x0, p.v[k].x); x1 = std::max(x1, p.v[k].x);
+            y0 = std::min(y0, p.v[k].y); y1 = std::max(y1, p.v[k].y);
+        }
+    }
+    const GpuDrawState& ds = p.ds;
+    const int aw = ds.clip_x2 - ds.clip_x1 + 1, ah = ds.clip_y2 - ds.clip_y1 + 1;
+    bool live = g_wide2d && g_renderer->wide2d() && w2_frame3d() && ah >= 64;
+    if (live) {
+        const int dw = gpu_display().w; // the screen or half of it (split screen)
+        live = std::abs(aw - dw) <= 16 || std::abs(aw * 2 - dw) <= 16;
+    }
+    int marked = 0; // the 3D world's own primitive: two or more vertices from RTPS / RTPT
+    if (live && p.kind != W2_RECT)
+        for (int k = 0; k < p.n && marked < 2; k++) marked += w2_marked(p.v[k].x - s_offx, p.v[k].y - s_offy);
+    const bool world = marked >= 2;
+    const bool same = !s_w2.empty() && ds.clip_x1 == s_w2[0].ds.clip_x1 && ds.clip_x2 == s_w2[0].ds.clip_x2 &&
+                      ds.clip_y1 == s_w2[0].ds.clip_y1 && ds.clip_y2 == s_w2[0].ds.clip_y2;
+    if (!live || world || (x1 - x0 + 1) * 5 >= aw * 3) {
+        w2_flush(world && same); // the world drawing on in the same area: what was held is in it
+        w2_emit(p);
+        return;
+    }
+    if (!s_w2.empty() && (!same || s_w2.size() >= 1024)) w2_flush(false); // another area (split screen): the HUD
+    if (!s_w2g.empty()) {
+        W2Group& g = s_w2g.back();
+        const int gap = std::max(4, aw / 40);
+        if (s_w2.size() - g.first < 256 && x0 <= g.x1 + gap && x1 >= g.x0 - gap && y0 <= g.y1 + gap && y1 >= g.y0 - gap) {
+            g.x0 = std::min(g.x0, x0); g.y0 = std::min(g.y0, y0);
+            g.x1 = std::max(g.x1, x1); g.y1 = std::max(g.y1, y1);
+            s_w2.push_back(p);
+            return;
+        }
+    }
+    s_w2g.push_back(W2Group{s_w2.size(), x0, y0, x1, y1});
+    s_w2.push_back(p);
+}
+
+// every vblank: draw what is left, follow the settings, count vblanks without a new frame
+static void w2_vblank() {
+    w2_flush();
+    const bool on = g_gpu_widescreen_hack && g_settings.widescreen_2d && g_gpu_widescreen_q16 < 65536;
+    if (on != g_wide2d) {
+        g_wide2d = on;
+        memset(g_gte_marks, 0, sizeof g_gte_marks);
+        g_gte_mark_n[0] = g_gte_mark_n[1] = 0;
+        s_w2_flat_run = 0;
+        s_w2_flat = false;
+    }
+    g_pgxp = g_settings.pgxp;
+    if (++s_w2_vbl >= 4) w2_flip();
+}
+
+// PGXP: vertices at a screen position RTPS / RTPT gave lately take their sub-pixel place; with all of them found the
+// polygon also gets perspective. One found alone is not trusted (a 2D corner that happens to sit on a 3D vertex).
+static void pgxp_apply(Vertex* v, int n) {
+    const PgxpEntry* e[4] = {};
+    int found = 0;
+    for (int k = 0; k < n; k++) {
+        const u32 key = ((u32)(v[k].x - s_offx) & 0x7FF) | ((u32)(v[k].y - s_offy) & 0x7FF) << 11;
+        const PgxpEntry& p = g_pgxp_tab[pgxp_slot(key)];
+        if (p.key == key && p.w > 0 && g_gte_frame - p.gen <= 1) { e[k] = &p; found++; }
+    }
+    if (found < 2) return;
+    for (int k = 0; k < n; k++) {
+        if (!e[k]) continue;
+        v[k].px = e[k]->dx;
+        v[k].py = e[k]->dy;
+        if (found == n) v[k].pw = e[k]->w;
+    }
+}
+
 static void draw_polygon() {
     u32 cmd = s_cmd[0] >> 24;
     bool gouraud = cmd & 0x10, quad = cmd & 0x08, tex = cmd & 0x04, semi = cmd & 0x02, raw = cmd & 0x01;
     int n = quad ? 4 : 3;
-    Vertex v[4];
+    Vertex v[4] = {};
     int i = 1;
     u32 col0 = s_cmd[0] & 0xFFFFFF;
     u32 uvw[4] = {0, 0, 0, 0};
@@ -215,15 +396,11 @@ static void draw_polygon() {
         set_texpage(uvw[1] >> 16);
     }
     if (g_gpu_skip_draw) return; // online: another player's view (the state above is still set, as the game expects)
+    if (g_pgxp) pgxp_apply(v, n);
     int flags = (tex ? PF_TEXTURED : 0) | (semi ? PF_SEMI : 0) | (raw && tex ? PF_RAW : 0) | (gouraud ? PF_GOURAUD : 0);
     if (tex && (s_e1 & 0x800) && s_tex_disable_allowed) flags &= ~PF_TEXTURED;
     GpuDrawState ds = st;
     ds.dither = (s_e1 & 0x200) && ((flags & PF_GOURAUD) || ((flags & PF_TEXTURED) && !(flags & PF_RAW)));
-    auto big = [](const Vertex& a, const Vertex& b, const Vertex& c) {
-        s32 minx = std::min(a.x, std::min(b.x, c.x)), maxx = std::max(a.x, std::max(b.x, c.x));
-        s32 miny = std::min(a.y, std::min(b.y, c.y)), maxy = std::max(a.y, std::max(b.y, c.y));
-        return (maxx - minx) >= 1024 || (maxy - miny) >= 512;
-    };
     if (tex) {
         int u0 = 255, v0 = 255, u1 = 0, v1 = 0, x0 = 1 << 20, y0 = 1 << 20, x1 = -(1 << 20), y1 = -(1 << 20);
         for (int k = 0; k < n; k++) {
@@ -233,12 +410,7 @@ static void draw_polygon() {
         icons_trace(quad ? "quad" : "tri", x0, y0, x1 - x0, y1 - y0, u0, v0, u1 + 1, v1 + 1, flags, ds);
         if (quad) { icons_apply(ds, u0, v0, u1 - u0, v1 - v0); if (ds.icon < 0) icons_apply(ds, u0, v0, u1 - u0 + 1, v1 - v0 + 1); }
     }
-    if (g_interp_on) interp_rec_poly(v, n, flags, ds);
-    if (!big(v[0], v[1], v[2])) g_renderer->triangle(v, flags, ds);
-    if (quad) {
-        Vertex t[3] = {v[1], v[2], v[3]};
-        if (!big(t[0], t[1], t[2])) g_renderer->triangle(t, flags, ds);
-    }
+    w2_submit(W2Prim{W2_POLY, (u8)n, false, false, flags, {v[0], v[1], v[2], v[3]}, 0, 0, 0, ds});
 }
 
 static void draw_rect() {
@@ -269,8 +441,7 @@ static void draw_rect() {
     }
     if (!tex && gpu_tracing()) plog("  rect color %06X\n", col);
     icons_trace("rect", x, y, w, h, u, vv, u + w, vv + h, flags, ds);
-    if (g_interp_on) interp_rec_rect(x, y, w, h, col, u, vv, flags, ds, (s_e1 >> 12) & 1, (s_e1 >> 13) & 1);
-    g_renderer->rect(x, y, w, h, (u8)col, (u8)(col >> 8), (u8)(col >> 16), u, vv, flags, ds, (s_e1 >> 12) & 1, (s_e1 >> 13) & 1);
+    w2_submit(W2Prim{W2_RECT, 1, ((s_e1 >> 12) & 1) != 0, ((s_e1 >> 13) & 1) != 0, flags, {Vertex{x, y, 0, 0, 0, u, vv}}, w, h, col, ds});
 }
 
 static void draw_line_seg(u32 c0, u32 xy0, u32 c1, u32 xy1, bool semi, bool gouraud) {
@@ -286,8 +457,7 @@ static void draw_line_seg(u32 c0, u32 xy0, u32 c1, u32 xy1, bool semi, bool gour
     GpuDrawState ds = st;
     ds.dither = (s_e1 & 0x200) && gouraud;
     int flags = (semi ? PF_SEMI : 0) | (gouraud ? PF_GOURAUD : 0);
-    if (g_interp_on) interp_rec_line(a, b, flags, ds);
-    g_renderer->line(a, b, flags, ds);
+    w2_submit(W2Prim{W2_LINE, 2, false, false, flags, {a, b}, 0, 0, 0, ds});
 }
 
 static int cmd_length(u32 w) {
@@ -316,6 +486,7 @@ static int cmd_length(u32 w) {
 static void exec_command() {
     u32 w = s_cmd[0];
     u32 c = w >> 24;
+    if (c > 0x01 && (c < 0x20 || c >= 0x80) && (c < 0xE1 || c > 0xE6)) w2_flush(); // fills, copies, transfers: the HUD first
     if (c >= 0x20 && c < 0x40) { draw_polygon(); return; }
     if (c >= 0x60 && c < 0x80) { draw_rect(); return; }
     if (c >= 0x40 && c < 0x60) {
@@ -394,6 +565,7 @@ static void finish_upload() {
 // A rectangle of VRAM written from outside the GP0 stream (cdrom.cpp: the Four Fords label): what a finished upload
 // does, without touching a command or an upload the game has under way
 void gpu_vram_write(int x, int y, int w, int h, const u16* data) {
+    w2_flush();
     shared_write(x, y, w, h, data);
     g_renderer->vram_write(x, y, w, h, data, st);
     icons_vram_changed();
@@ -446,6 +618,7 @@ void gpu_gp0(u32 w) {
 }
 
 void gpu_gp1(u32 v) {
+    w2_flush();
     u32 c = (v >> 24) & 0x3F;
     switch (c) {
     case 0x00: gpu_reset(); break;
@@ -460,6 +633,7 @@ void gpu_gp1(u32 v) {
             interp_flip(gpu_display());
             fps_game_frame();
             s_flips++;
+            w2_flip();
         }
         if (gpu_tracing()) {
             plog("  display %d,%d\n", s_disp_x, s_disp_y);

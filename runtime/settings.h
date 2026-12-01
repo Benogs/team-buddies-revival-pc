@@ -15,9 +15,10 @@ inline int aa_samples(int m) {
     return m == AA_MSAA2 || m == AA_SSAA2 ? 2 : m == AA_MSAA4 || m == AA_SSAA4 ? 4 : m == AA_MSAA8 || m == AA_SSAA8 ? 8 : 1;
 }
 inline bool aa_per_sample(int m) { return m >= AA_SSAA2 && m <= AA_SSAA8; }
-// texture filtering (hardware renderer): the original's nearest texels, bilinear blending, or xBR, which
-// redraws the pixel art's edges smooth at any size (letters, sprites, textures)
-enum TexFilter { TEX_NEAREST = 0, TEX_BILINEAR, TEX_XBR, TEX_COUNT };
+// texture filtering (hardware renderer): the original's nearest texels, bilinear blending, xBR, which redraws
+// the pixel art's edges smooth at any size (letters, sprites, textures), or AI: xBR, and 2D art (sprites, the
+// menus' pictures) redrawn at 4x by a small neural network on the CPU (ai_upscale.cpp)
+enum TexFilter { TEX_NEAREST = 0, TEX_BILINEAR, TEX_XBR, TEX_AI, TEX_COUNT };
 extern const char* const k_tex_filter_names[TEX_COUNT]; // ini values
 
 // the keys and the controller button of each PlayStation button and fast-forward (key_* / pad_* in the ini)
@@ -41,10 +42,14 @@ struct Settings {
                                // FRAME_RATE_MONITOR = the monitor's refresh rate (hardware renderer)
     int anti_aliasing = AA_OFF;
     bool widescreen = false;   // GTE widescreen hack
+    bool widescreen_2d = true; // with it: frames without 3D at 4:3, the HUD at its proper width (gpu.cpp)
+    bool pgxp = true;          // steadier 3D: sub-pixel vertices, perspective-correct textures (gte.cpp, gpu.cpp)
     int aspect = ASPECT_4_3;   // 16:9 stretches; wide fills the window's shape; pixels = whole-number scaling
     bool bilinear = false;     // smooth output when upscaling the final image
     int texture_filter = TEX_NEAREST;
     bool hd_text = true;       // the game's letters drawn from smooth high-resolution reconstructions (hardware renderer)
+    bool fmv_sharp = true;     // fmv_filter = sharp: movies deblocked and scaled with sharp edges (hardware renderer)
+    int xbr_cache_mb = 64;     // video memory for textures xBR redrew, kept instead of redrawn every frame; 0 = off
     bool true_color = true;    // skip 15-bit dithering in the hardware renderer
     double cpu_cpi = 2.0;      // emulated CPU cycles per instruction (lower = faster CPU)
     int volume = 100;          // percent, up to 200: above 100 is louder than the original (peaks softened)

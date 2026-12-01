@@ -8,8 +8,9 @@ SDL_Window* sdl_window();   // nullptr in hidden test runs
 SDL_GPUDevice* sdl_gpu();   // nullptr when no GPU device could be made (frames are then only screenshots)
 void sdl_present_init();
 void sdl_present_shutdown();
-// a CPU-made picture to the window (software renderer, 24-bit movies); false without a GPU device
-bool sdl_present_image(const u32* rgba, int w, int h, int stride, bool enabled);
+// a CPU-made picture to the window (software renderer, 24-bit movies); false without a GPU device. movie: a
+// hardware renderer movie frame, filtered first with fmv_filter = sharp
+bool sdl_present_image(const u32* rgba, int w, int h, int stride, bool enabled, bool movie = false);
 // draw a region of a texture to the window with the configured aspect ratio and filtering, take a screenshot
 // if one is due and present; false when minimized. sdl_present_texture also waits for the next vblank (frame
 // pacing, input).

@@ -629,7 +629,7 @@ void draw(const Frame& A, const Frame& B, float t) {
         const Prim* a = b.match >= 0 ? &A.prims[b.match] : nullptr; // matched: the colours blend too
         auto vert = [&](int k) {
             const Vertex& p = b.v[k];
-            VertexF o{p.x + b.dx[k] * back + dx, p.y + b.dy[k] * back + dy, p.r, p.g, p.b, p.u, p.v};
+            VertexF o{p.x + p.px + b.dx[k] * back + dx, p.y + p.py + b.dy[k] * back + dy, p.r, p.g, p.b, p.u, p.v, p.pw};
             if (a) {
                 o.r = (u8)std::lround(a->v[k].r + (p.r - a->v[k].r) * t);
                 o.g = (u8)std::lround(a->v[k].g + (p.g - a->v[k].g) * t);
@@ -735,6 +735,16 @@ int target_fps() {
     return std::max(fps, 60);
 }
 
+// One picture per vblank only fits the screen when the game follows it. When it does not (online, or a screen the
+// game cannot follow), 59.84 vblanks/s against 60 refreshes shows one picture in ~375 for two refreshes: a hitch
+// every ~6 s. With V-Sync at the screen's own rate each refresh then gets the moment it is shown instead (the
+// unlocked path at the refresh rate). TB_DRIFT_BLEND=0: the old way (test harness).
+static bool drift_blend(int fps) {
+    static const bool off = getenv("TB_DRIFT_BLEND") && !atoi(getenv("TB_DRIFT_BLEND"));
+    return !off && settings_vsync(g_settings) && fps == platform_refresh_hz() && platform_refresh_exact() > 0 &&
+           platform_pace_ratio() == 1.0;
+}
+
 // The picture for the moment `frac` of the way from the previous vblank to this one (below 0 when it is shown
 // a refresh late: up to a refresh before the previous vblank). The picture runs (period - 1) vblanks behind the
 // game: one vblank in gameplay, none in 60 fps menus. The game's next frame is computed before its vblank is due
@@ -768,6 +778,7 @@ bool draw_at(double frac) {
 bool interp_present(const DisplayInfo& d) {
     const int fps = target_fps();
     const bool want = fps > 0 && g_renderer && g_renderer->interp_supported();
+    const bool unlocked = fps > 60 || (fps > 0 && drift_blend(fps));
     if (want != g_interp_on) { reset(); g_interp_on = want; }
     if (!want) return false;
     s_vcount++;
@@ -782,7 +793,7 @@ bool interp_present(const DisplayInfo& d) {
         s_have_cur = true;
         s_period = s_have_prev ? (int)std::clamp<long long>(s_cur.c - s_prev.c, 1, 1000) : 1;
         s_matched = 0;
-        if (s_have_prev && s_period <= 4 && (s_period >= 2 || fps > 60)) { // 60 fps frames need no blend at 60
+        if (s_have_prev && s_period <= 4 && (s_period >= 2 || unlocked)) { // 60 fps frames need no blend at 60 (one picture per vblank)
             auto t0 = std::chrono::steady_clock::now();
             match();
             s_stat_match_ms = std::max(s_stat_match_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
@@ -801,7 +812,7 @@ bool interp_present(const DisplayInfo& d) {
     // movies, a blank screen or a buffer we did not record: the renderer shows it as usual
     if (d.depth24 || !d.enabled || !s_have_cur || d.x != s_cur.ox || d.y != s_cur.oy || !g_renderer->interp_ready(d)) return false;
     s_disp = d;
-    if (fps > 60) {
+    if (unlocked) {
         platform_present_unlocked(fps, draw_at);
         return true;
     }

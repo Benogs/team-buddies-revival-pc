@@ -93,6 +93,7 @@ void platform_get_window_size(int& w, int& h) {
 void platform_set_title(const char* text) { if (s_window) SDL_SetWindowTitle(s_window, text); }
 
 // refresh rate of the display the window is on (checked at most once a second)
+static double s_hz_exact = 0; // 0: the screen does not say
 int platform_refresh_hz() {
     static int hz = 60;
     static Uint64 last = 0;
@@ -101,8 +102,18 @@ int platform_refresh_hz() {
     last = now;
     SDL_DisplayID d = s_window ? SDL_GetDisplayForWindow(s_window) : SDL_GetPrimaryDisplay();
     if (const SDL_DisplayMode* m = d ? SDL_GetCurrentDisplayMode(d) : nullptr)
-        if (m->refresh_rate > 1) hz = (int)std::lround(m->refresh_rate);
+        if (m->refresh_rate > 1) {
+            hz = (int)std::lround(m->refresh_rate);
+            s_hz_exact = m->refresh_rate_denominator > 0 ? (double)m->refresh_rate_numerator / m->refresh_rate_denominator : (double)m->refresh_rate;
+        }
     return hz;
+}
+
+// the same, not rounded; 0 when the game has no window on a screen (hidden test runs)
+double platform_refresh_exact() {
+    if (!s_window || hidden_run()) return 0;
+    platform_refresh_hz();
+    return s_hz_exact;
 }
 
 // ---------------------------------------------------------------- events
@@ -158,14 +169,16 @@ bool platform_pump() {
 // ---------------------------------------------------------------- presentation
 // software renderer frames and the 24-bit movies; with the GPU presenter (sdl_present.cpp) they go to the
 // window like the hardware renderer's, otherwise (no GPU) only screenshots are taken
-void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled) {
-    if (!sdl_present_image(rgba, w, h, stride, enabled)) {
+static void present_image(const u32* rgba, int w, int h, int stride, bool enabled, bool movie) {
+    if (!sdl_present_image(rgba, w, h, stride, enabled, movie)) {
         if (shot_due()) shot_save((const u8*)rgba, w, h, stride * 4);
         g_present_wait = 0;
     }
     platform_frame_pace();
     platform_pump();
 }
+void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled) { present_image(rgba, w, h, stride, enabled, false); }
+void platform_present_movie(const u32* rgba, int w, int h, int stride, bool enabled) { present_image(rgba, w, h, stride, enabled, true); }
 
 void platform_reshow(bool shot) { sdl_reshow(shot); }
 
@@ -180,12 +193,14 @@ static SDL_AudioStream* s_audio;
 static const int AUDIO_FRAMES = 512, AUDIO_MAX_QUEUED = 8 * AUDIO_FRAMES; // as the XAudio2 path: ~93 ms at most
 static s16 s_abuf[AUDIO_FRAMES * 2];
 static int s_afill;
+static double s_aratio = 1.0; // the stream plays this much faster: the game following the screen (platform_pace_ratio)
 
 static bool audio_init() {
     if (hidden_run()) return false; // silent
     const SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
     s_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (!s_audio) return false;
+    s_aratio = 1.0;
     SDL_ResumeAudioStreamDevice(s_audio);
     return true;
 }
@@ -211,7 +226,25 @@ void platform_audio_push(const s16* stereo, int frames) {
         s_abuf[s_afill * 2 + 1] = stereo[i * 2 + 1];
         if (++s_afill == AUDIO_FRAMES) {
             s_afill = 0;
-            if (platform_audio_take(platform_audio_queued(), AUDIO_MAX_QUEUED)) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
+            const int queued = platform_audio_queued();
+            double ratio = platform_pace_ratio();
+            // the game following the screen loses the time of every refresh the screen loses: the queue is held
+            // half full by playing up to 0.4% faster or slower (not audible), or it would run empty
+            if (ratio != 1.0) ratio *= 1.0 + 0.004 * std::clamp((double)queued / (AUDIO_MAX_QUEUED / 2) - 1.0, -1.0, 1.0);
+            if (ratio != s_aratio && SDL_SetAudioStreamFrequencyRatio(s_audio, (float)ratio)) s_aratio = ratio;
+            const bool take = platform_audio_take(queued, AUDIO_MAX_QUEUED);
+            if (take) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
+            if (g_settings.log_level >= 2) { // about once a second: how full the device's queue was, what did not fit
+                static int lo = 1 << 30, hi, dropped, n;
+                lo = std::min(lo, queued);
+                hi = std::max(hi, queued);
+                dropped += !take;
+                if (++n >= 44100 / AUDIO_FRAMES) {
+                    plog("    audio queue %d..%d frames, %d blocks dropped, speed %.4f\n", lo, hi, dropped, s_aratio);
+                    lo = 1 << 30;
+                    hi = dropped = n = 0;
+                }
+            }
         }
     }
 }

@@ -438,7 +438,7 @@ static void cleanup_tick() {
 // ---------------------------------------------------------------- drawing: shared pieces
 enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 1000)
     ID_MIN = 1, ID_CLOSE, ID_SAVES, ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW,
-    ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT,
+    ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT, ID_RECOMMEND,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
     ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH,
     ID_ICONS = 70, ID_VIBRATION, ID_ANALOG,
@@ -718,6 +718,37 @@ static void reset_tab() {
     snack(std::wstring(names[s_tab]) + L" settings are back to their defaults.");
 }
 
+// what the picture is shown on: the window, or the screen at the Display tab's resolution (the game works the
+// multiple out again from the real window, and as it resizes)
+static void picture_size(const Settings& s, int& ow, int& oh) {
+    ow = s.window_w;
+    oh = s.window_h;
+    if (s.display == DISPLAY_FULLSCREEN && s.fullscreen_w > 0) { ow = s.fullscreen_w; oh = s.fullscreen_h; }
+    else if (s.display != DISPLAY_WINDOW && screen_modes().desk_w > 0) { ow = screen_modes().desk_w; oh = screen_modes().desk_h; }
+}
+
+// "Recommended": a good picture for this machine in one click. The hardware renderer at the resolution that fills
+// the window or screen, MSAA 4x (the game lowers the samples at high resolutions), xBR up to 4x and Smooth above
+// (xBR gets heavy there), the monitor's frame rate with V-Sync, HD text and true color. Each stays changeable.
+static void recommend() {
+    Settings& s = g_settings;
+    int ow, oh;
+    picture_size(s, ow, oh);
+    const int fill = screen_scale(s, ow, oh, false);
+    const bool xbr = fill <= 4;
+    s.renderer = 1;
+    s.scale = SCALE_SCREEN;
+    s.anti_aliasing = AA_MSAA4;
+    s.texture_filter = xbr ? TEX_XBR : TEX_BILINEAR;
+    s.frame_rate = FRAME_RATE_MONITOR;
+    s.vsync = true;
+    s.hd_text = true;
+    s.true_color = true;
+    save();
+    snack(L"Recommended: " + std::to_wstring(fill) + L"x, MSAA 4x, " + (xbr ? L"xBR" : L"Smooth") + L" textures, " +
+          std::to_wstring(monitor_hz()) + L" fps with V-Sync.");
+}
+
 // ---------------------------------------------------------------- settings: the Buttons tab
 static int s_bind_dev;            // what the Buttons tab shows: 0 = the keyboard's keys, 1 = the controller's buttons
 static int s_cap_action = -1;     // the key slot waiting for its key (action, slot); -1 = none
@@ -896,6 +927,10 @@ static void page_settings() {
     Settings& s = g_settings;
     page_header(L"Settings", L"Saved to teambuddies.ini as you change them; the game reads them when it starts.");
     if (button_text(ID_RESET, {content_x() + content_w() - 120, 40, 120, 40}, L"Reset tab", ic::reset)) reset_tab();
+    if (s_tab == 0) { // one click to a good picture for this machine
+        const float w = text_width(L"Recommended", F_LABEL) + 26 + 48;
+        if (button_tonal(ID_RECOMMEND, {content_x() + content_w() - 128 - w, 40, w, 40}, L"Recommended", ic::check)) recommend();
+    }
     // M3 primary tabs
     const wchar_t* tabs[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Buttons"};
     float tx = content_x(), ty = 130;
@@ -921,12 +956,10 @@ static void page_settings() {
         std::vector<std::wstring> ren = {L"Hardware", L"Software"};
         int v = hw ? 0 : 1;
         if (segmented(ID_RENDERER, row(0, L"Renderer", L"Hardware upscales on your GPU; Software draws the original picture", segmented_width(ren)), ren, v)) { s.renderer = v == 0; save(); }
-        // first "screen": the multiple that fills what the picture is shown on, the window or the screen at the
-        // Display tab's resolution (the game works it out again from the real window, and as it resizes)
+        // first "screen": the multiple that fills what the picture is shown on
         const bool win = s.display == DISPLAY_WINDOW;
-        int ow = s.window_w, oh = s.window_h;
-        if (!win && s.display == DISPLAY_FULLSCREEN && s.fullscreen_w > 0) { ow = s.fullscreen_w; oh = s.fullscreen_h; }
-        else if (!win && screen_modes().desk_w > 0) { ow = screen_modes().desk_w; oh = screen_modes().desk_h; }
+        int ow, oh;
+        picture_size(s, ow, oh);
         const int fill = screen_scale(s, ow, oh, false);
         std::vector<std::wstring> sc = {(win ? L"Window · " : L"Screen · ") + std::to_wstring(ow) + L" × " + std::to_wstring(oh)};
         for (int k = 1; k <= 8; k++) sc.push_back(std::to_wstring(k) + L"x · " + std::to_wstring(320 * k) + L" × " + std::to_wstring(240 * k) + (k == 1 ? L" (original)" : L""));
@@ -960,10 +993,11 @@ static void page_settings() {
                           : settings_vsync(s) && s.frame_rate > mhz ? L"V-Sync holds it to your monitor's " + std::to_wstring(mhz) + L" Hz"
                           : L"Draws in-between frames; the game keeps its speed (F10)";
         if (dropdown(ID_FRAMERATE, row(3, L"Frame rate", fsub, 240, hw), fr, fv, hw)) { s.frame_rate = rv[fv]; save(); }
-        std::vector<std::wstring> tf = {L"Off", L"Smooth", L"xBR"};
+        std::vector<std::wstring> tf = {L"Off", L"Smooth", L"xBR", L"AI"};
         int tv = std::clamp(s.texture_filter, 0, TEX_COUNT - 1);
         static const wchar_t* tf_sub[] = {L"The original's sharp texture pixels (F7)", L"Blends texture pixels; text and small sprites stay sharp (F7)",
-                                          L"Redraws pixel art with smooth edges; heavy above 4x resolution (F7)"};
+                                          L"Redraws pixel art with smooth edges; heavy above 4x (F7)",
+                                          L"Menus and sprites redrawn by a neural network (F7)"};
         if (segmented(ID_TEXFILTER, row(4, L"Texture filtering", hw ? tf_sub[tv] : L"Needs the hardware renderer", segmented_width(tf), hw), tf, tv, hw)) {
             s.texture_filter = tv;
             save();

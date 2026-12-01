@@ -134,6 +134,14 @@ static ID3D11Buffer* s_cb;
 static ID3D11Texture2D* s_sw_tex;
 static ID3D11ShaderResourceView* s_sw_srv;
 static int s_sw_w, s_sw_h;
+// movies with fmv_filter = sharp (present.hlsl ps_fmv_*): the frame deblocked at its own size (0), scaled to the
+// size it takes in the window (1), sharpened (2)
+static ID3D11PixelShader* s_ps_fmv[3];
+static ID3D11Texture2D* s_fmv_tex[3];
+static ID3D11ShaderResourceView* s_fmv_srv[3];
+static ID3D11RenderTargetView* s_fmv_rtv[3];
+static int s_fmv_w[3], s_fmv_h[3];
+static bool s_show_exact; // the picture is already at its size in the window: sampled 1:1 with the point sampler
 static ID3D11PixelShader* s_ps_overlay;   // the chips over the picture
 static ID3D11BlendState* s_blend_premul;
 struct OverlayTex { ID3D11Texture2D* tex; ID3D11ShaderResourceView* srv; int w, h; unsigned version; };
@@ -311,6 +319,13 @@ static bool d3d_init() {
     vs->Release();
     ps->Release();
     po->Release();
+    static const char* const fmv_entry[3] = {"ps_fmv_deblock", "ps_fmv_scale", "ps_fmv_sharpen"};
+    for (int i = 0; i < 3; i++) { // without them movies are shown as with fmv_filter = off
+        ID3DBlob* b = d3d_shader(pre, k_present_hlsl, fmv_entry[i], "ps_5_0");
+        if (FAILED(s_dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s_ps_fmv[i])))
+            s_ps_fmv[i] = nullptr;
+        b->Release();
+    }
     D3D11_BLEND_DESC bl = {};
     bl.RenderTarget[0].BlendEnable = TRUE;
     bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
@@ -411,11 +426,11 @@ void d3d_present_texture(ID3D11ShaderResourceView* srv, float u0, float v0, floa
 }
 
 // the last picture shown, for platform_reshow (the texture keeps it while no frame runs)
-static struct { ID3D11ShaderResourceView* srv; float u0, v0, u1, v1; int w, h, native_h; bool enabled, set; } s_last;
+static struct { ID3D11ShaderResourceView* srv; float u0, v0, u1, v1; int w, h, native_h; bool enabled, exact, set; } s_last;
 static bool s_reshow, s_reshow_shot;
 
 bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float v1, int src_w, int src_h, int native_h, bool enabled) {
-    if (!s_reshow) s_last = {srv, u0, v0, u1, v1, src_w, src_h, native_h, enabled, true};
+    if (!s_reshow) s_last = {srv, u0, v0, u1, v1, src_w, src_h, native_h, enabled, s_show_exact, true};
     if (s_reenter_exclusive && s_focus) {
         s_reenter_exclusive = false;
         BOOL fs = FALSE;
@@ -442,7 +457,7 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
         s_ctx->VSSetConstantBuffers(0, 1, &s_cb);
         s_ctx->PSSetShader(s_ps, nullptr, 0);
         s_ctx->PSSetShaderResources(0, 1, &srv);
-        ID3D11SamplerState* smp = g_settings.bilinear ? s_linear : s_point;
+        ID3D11SamplerState* smp = g_settings.bilinear && !s_show_exact ? s_linear : s_point;
         s_ctx->PSSetSamplers(0, 1, &smp);
         s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
         s_ctx->OMSetDepthStencilState(nullptr, 0);
@@ -472,13 +487,16 @@ void platform_reshow(bool shot) {
     const long long wait = g_present_wait; // the pacing reads the real presents' only
     s_reshow = true;
     s_reshow_shot = shot;
+    s_show_exact = s_last.exact;
     d3d_show(s_last.srv, s_last.u0, s_last.v0, s_last.u1, s_last.v1, s_last.w, s_last.h, s_last.native_h,
              s_last.enabled);
+    s_show_exact = false;
     s_reshow = false;
     g_present_wait = wait;
 }
 
-void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled) {
+// a CPU-made picture into s_sw_tex
+static void sw_upload(const u32* rgba, int w, int h, int stride) {
     if (w != s_sw_w || h != s_sw_h || !s_sw_tex) {
         if (s_sw_srv) s_sw_srv->Release();
         if (s_sw_tex) s_sw_tex->Release();
@@ -502,7 +520,99 @@ void platform_present_image(const u32* rgba, int w, int h, int stride, bool enab
         for (int y = 0; y < h; y++) memcpy((u8*)m.pData + y * m.RowPitch, rgba + y * stride, w * 4);
         s_ctx->Unmap(s_sw_tex, 0);
     }
+}
+
+void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled) {
+    sw_upload(rgba, w, h, stride);
     d3d_present_texture(s_sw_srv, 0, 0, 1, 1, w, h, h, enabled);
+}
+
+static bool fmv_target(int i, int w, int h) {
+    if (s_fmv_tex[i] && s_fmv_w[i] == w && s_fmv_h[i] == h) return true;
+    if (s_fmv_rtv[i]) s_fmv_rtv[i]->Release();
+    if (s_fmv_srv[i]) s_fmv_srv[i]->Release();
+    if (s_fmv_tex[i]) s_fmv_tex[i]->Release();
+    s_fmv_rtv[i] = nullptr;
+    s_fmv_srv[i] = nullptr;
+    s_fmv_tex[i] = nullptr;
+    s_fmv_w[i] = s_fmv_h[i] = 0;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    HRESULT hr = s_dev->CreateTexture2D(&td, nullptr, &s_fmv_tex[i]);
+    if (SUCCEEDED(hr)) hr = s_dev->CreateShaderResourceView(s_fmv_tex[i], nullptr, &s_fmv_srv[i]);
+    if (SUCCEEDED(hr)) hr = s_dev->CreateRenderTargetView(s_fmv_tex[i], nullptr, &s_fmv_rtv[i]);
+    if (FAILED(hr)) {
+        if (s_fmv_srv[i]) s_fmv_srv[i]->Release();
+        if (s_fmv_tex[i]) s_fmv_tex[i]->Release();
+        s_fmv_srv[i] = nullptr;
+        s_fmv_tex[i] = nullptr;
+        s_fmv_rtv[i] = nullptr;
+        log_once("gpu fmv", "gpu: no movie filter texture %dx%d (%08lX)\n", w, h, (unsigned long)hr);
+        return false;
+    }
+    s_fmv_w[i] = w;
+    s_fmv_h[i] = h;
+    return true;
+}
+
+static void fmv_pass(int i, ID3D11ShaderResourceView* src) {
+    s_ctx->OMSetRenderTargets(1, &s_fmv_rtv[i], nullptr);
+    D3D11_VIEWPORT vp = {0, 0, (float)s_fmv_w[i], (float)s_fmv_h[i], 0, 1};
+    s_ctx->RSSetViewports(1, &vp);
+    s_ctx->PSSetShader(s_ps_fmv[i], nullptr, 0);
+    s_ctx->PSSetShaderResources(0, 1, &src);
+    s_ctx->Draw(4, 0);
+    ID3D11ShaderResourceView* none = nullptr;
+    s_ctx->PSSetShaderResources(0, 1, &none);
+}
+
+// fmv_filter = sharp: the movie frame in s_sw_tex (w x h) through the three passes at the size the picture takes
+// in the window; nullptr (shown as it is) when the filter is off, missing, or the picture is not drawn larger
+static ID3D11ShaderResourceView* fmv_filter(int w, int h, int& ow, int& oh) {
+    if (!g_settings.fmv_sharp || !s_ps_fmv[0] || !s_ps_fmv[1] || !s_ps_fmv[2] || !s_sw_srv) return nullptr;
+    int ww, wh;
+    platform_get_window_size(ww, wh);
+    if (ww <= 0 || wh <= 0) return nullptr;
+    double vw, vh;
+    picture_size(ww, wh, h, vw, vh);
+    ow = std::min((int)std::lround(vw), 16384);
+    oh = std::min((int)std::lround(vh), 16384);
+    if (ow <= w && oh <= h) return nullptr;
+    if (!fmv_target(0, w, h) || !fmv_target(1, ow, oh) || !fmv_target(2, ow, oh)) return nullptr;
+    float rect[4] = {0, 0, 1, 1};
+    s_ctx->UpdateSubresource(s_cb, 0, nullptr, rect, 0, 0);
+    s_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    s_ctx->IASetInputLayout(nullptr);
+    s_ctx->VSSetShader(s_vs, nullptr, 0);
+    s_ctx->VSSetConstantBuffers(0, 1, &s_cb);
+    s_ctx->PSSetSamplers(0, 1, &s_point);
+    s_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    s_ctx->OMSetDepthStencilState(nullptr, 0);
+    s_ctx->RSSetState(nullptr);
+    fmv_pass(0, s_sw_srv);
+    fmv_pass(1, s_fmv_srv[0]);
+    fmv_pass(2, s_fmv_srv[1]);
+    return s_fmv_srv[2];
+}
+
+void platform_present_movie(const u32* rgba, int w, int h, int stride, bool enabled) {
+    sw_upload(rgba, w, h, stride);
+    int ow = 0, oh = 0;
+    ID3D11ShaderResourceView* f = enabled ? fmv_filter(w, h, ow, oh) : nullptr;
+    if (!f) {
+        d3d_present_texture(s_sw_srv, 0, 0, 1, 1, w, h, h, enabled);
+        return;
+    }
+    s_show_exact = true;
+    d3d_present_texture(f, 0, 0, 1, 1, ow, oh, h, enabled);
+    s_show_exact = false;
 }
 
 void platform_hold_frame() {
@@ -527,6 +637,10 @@ int platform_refresh_hz() {
         hz = (int)dm.dmDisplayFrequency;
     return hz;
 }
+
+// the exact rate, for the game to follow the screen (platform_common.cpp pace_hz): 0 = not here, the game keeps its
+// own rate (DXGI's pacing is already even)
+double platform_refresh_exact() { return 0; }
 
 bool platform_pump_messages() {
     MSG msg;

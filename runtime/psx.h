@@ -125,6 +125,17 @@ struct DisplayInfo {
 DisplayInfo gpu_display();
 extern bool g_gpu_widescreen_hack;
 extern int g_gpu_widescreen_q16;
+extern bool g_wide2d;                  // widescreen 2D (gpu.cpp): gte.cpp marks the screen positions it projects
+extern u64 g_gte_marks[2][1 << 16];    // SXY bitmaps (2048 x 2048): this frame's [g_gte_mark_cur], the last one's
+extern u32 g_gte_mark_n[2];
+extern int g_gte_mark_cur;
+// PGXP (gte.cpp, gpu.cpp): the sub-pixel part of the screen positions RTPS / RTPT produced, by integer position
+// (11 + 11 bits; newest wins), with the camera depth. Nothing emulated reads it.
+struct PgxpEntry { u32 key, gen; float dx, dy, w; };
+extern bool g_pgxp;
+extern PgxpEntry g_pgxp_tab[1 << 16];
+extern u32 g_gte_frame; // frames shown (gpu.cpp): an entry from this frame or the last one is current
+inline u32 pgxp_slot(u32 key) { return (key * 2654435761u) >> 16; }
 int render_scale(); // the hardware renderer's multiple: resolution_scale, or what "screen" picks for the window
 
 // ------------------------------------------------------------------ renderer backend
@@ -132,6 +143,7 @@ struct Vertex {
     s32 x, y;
     u8 r, g, b;
     u8 u, v;
+    float px = 0, py = 0, pw = 1; // PGXP (gpu.cpp): sub-pixel offset of x and y, perspective w (1 = none)
 };
 struct GpuDrawState {
     u16 texpage;           // GP0(E1) style bits 0-11
@@ -143,12 +155,14 @@ struct GpuDrawState {
     s8 icon = -1;          // >= 0: draw from the button-glyph atlas slot instead of VRAM (icons.cpp)
     u8 icon_u = 0, icon_v = 0, icon_w = 0, icon_h = 0; // texel rectangle the glyph replaces
     s16 glyph = -1;        // >= 0: a letter of the game's fonts, drawn from its HD reconstruction (hd_text.cpp)
+    float w2k = 1.f, w2c = 0.f; // widescreen 2D (gpu.cpp): a HUD primitive's x drawn at w2c + (x - w2c) * w2k
 };
 enum PrimFlags { PF_TEXTURED = 1, PF_SEMI = 2, PF_RAW = 4, PF_GOURAUD = 8 };
 struct VertexF {             // sub-pixel position, for in-between frames
     float x, y;
     u8 r, g, b;
     u8 u, v;
+    float w = 1.f;           // perspective (PGXP), 1 = none
 };
 struct Renderer {
     virtual ~Renderer() {}
@@ -161,6 +175,8 @@ struct Renderer {
     virtual void vram_read(int x, int y, int w, int h) = 0;   // make CPU copy (gpu_vram) current
     virtual void present(const DisplayInfo& d) = 0;
     virtual void flush() {}
+    virtual void next_frame() {} // once per shown vblank, before present() or an in-between frame
+    virtual bool wide2d() const { return false; } // draws GpuDrawState::w2k (widescreen 2D)
     // frame interpolation (interp.cpp): redraw a recorded frame into a separate target and show that.
     // VRAM coordinates as usual; nothing here touches emulated VRAM.
     virtual bool interp_supported() const { return false; }
@@ -255,6 +271,8 @@ bool platform_init();
 void platform_shutdown();
 bool platform_pump();                // false when the user closed the window
 int platform_refresh_hz();            // the monitor the window is on
+double platform_refresh_exact();    // the same, not rounded; 0 when the game has no window on a screen
+double platform_pace_ratio();       // the game follows the screen: this much faster than its own rate (1 = not)
 void platform_present_unlocked(int fps, bool (*draw)(double frac)); // frames between vblanks, then pacing (interp.cpp)
 void platform_frame_pace();
 void platform_pace_shift(int us);
@@ -265,6 +283,9 @@ void* platform_hwnd();
 void platform_get_window_size(int& w, int& h);
 void platform_toggle_fullscreen();
 void platform_present_image(const u32* rgba, int w, int h, int stride, bool enabled); // a CPU-made picture (software renderer, 24-bit movies)
+// a 24-bit movie frame from the hardware renderer: platform_present_image, or with fmv_filter = sharp deblocked,
+// scaled and sharpened on the GPU to its size in the window (present.hlsl)
+void platform_present_movie(const u32* rgba, int w, int h, int stride, bool enabled);
 void platform_hold_frame();           // a frame that is not shown: the window keeps its picture
 void platform_reshow(bool shot);      // the last picture again with the chips as they are now (a wait: no frame, no
                                       // pacing, not counted); shot: saved as a screenshot (test harness)
@@ -276,6 +297,7 @@ void platform_restart_hide();         // the soft reset that ends a session runs
 void platform_restart_shown();        // ...up to the ONLINE screen (online_menu.cpp), then the game shows again
 bool platform_restart_hidden();       // such a restart is under way (gpu.cpp: the window keeps its last picture)
 u64 gpu_flips();                      // frames the game has shown so far (its display start moved)
+bool gpu_frame_flat();                // widescreen 2D: the frame shown has no 3D (shown at 4:3)
 void fps_game_frame();                // the game flipped to a new frame (FPS counter)
 extern Renderer* g_renderer;
 extern std::string g_base_dir;
@@ -304,6 +326,7 @@ struct HdGlyph {
     u8 w, h;                // texels
     u8 lo, hi;              // palette entries of the dark rim (coverage 0) and of the letter (coverage 1)
     u8 style;               // 0 anti-aliased letter (an even rim is drawn), 1 / 2 drawn outline 1 / 2 texels wide (kept)
+    u8 fill, f0, f1;        // fill = 1: a gradient letter (font E) whose inside is drawn from palette entries f0..f1
     std::vector<u8> idx;    // w*h palette indices
     u16 pal[16];
 };
@@ -311,7 +334,7 @@ void hd_text_apply(GpuDrawState& ds, int u0, int v0, int w, int h); // sets ds.g
 void hd_text_vram_changed();
 const HdGlyph* hd_text_glyph(int id);
 // input of the GPU reconstruction: fw x fh pairs (opacity, coverage 0 rim .. 255 letter), rows pitch pairs apart
-void hd_text_source(const HdGlyph& g, u8* rg, int pitch, int& fw, int& fh);
+void hd_text_source(const HdGlyph& g, u8* rgba, int pitch, int& fw, int& fh);
 bool gamepad_init();
 void gamepad_shutdown();
 int gamepad_poll(int first_player); // returns the InputDevice family used this frame, or -1

@@ -9,12 +9,14 @@
 // gpu_d3d11.cpp): the palette's brightness gives every texel's coverage, Catmull-Rom interpolation turns it into
 // a smooth field, half coverage is the letter's edge and the field's foot just outside it a dark rim of even
 // width. Same shapes and colours as the original, with hard, smooth edges at any internal resolution.
+// Gradient letters (font E, the park map's titles): an outline drawn like the others around a fill whose colour
+// runs through palette entries 1..7 with the row; the fill gets its own edge and a smooth position field.
 #include "psx.h"
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
 
-struct KnownGlyph { u64 hash; u8 w, h, style; }; // style: see HdGlyph
+struct KnownGlyph { u64 hash; u8 w, h, style; }; // style: see HdGlyph; + 4 = a gradient font (entries 1..7 the fill)
 static const KnownGlyph k_glyphs[] = {
 #include "glyph_hashes.inc"
 };
@@ -43,9 +45,9 @@ const HdGlyph* hd_text_glyph(int id) { return id >= 0 && id < (int)s_glyphs.size
 
 static int lum(u16 c) { return (c & 31) + ((c >> 5) & 31) + ((c >> 10) & 31); }
 
-// every opaque colour the letter uses lies (within a step of 5-bit rounding) on the line from the rim colour to
-// the letter colour, so drawing it with those two blended by coverage keeps its look; a gradient through other
-// colours (the park map's red-to-yellow titles) keeps the game's sprite
+// every opaque colour the letter uses (but a gradient letter's fill) lies (within a step of 5-bit rounding) on the
+// line from the rim colour to the letter colour, so drawing it with those two blended by coverage keeps its look;
+// a letter whose shades run through other colours keeps the game's sprite
 static bool two_tone(const HdGlyph& g) {
     auto rgb = [](u16 c, int* o) { o[0] = c & 31; o[1] = (c >> 5) & 31; o[2] = (c >> 10) & 31; };
     int a[3], b[3], d[3], p[3];
@@ -54,7 +56,7 @@ static bool two_tone(const HdGlyph& g) {
     for (int k = 0; k < 3; k++) d[k] = b[k] - a[k];
     const int dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     for (u8 k : g.idx) {
-        if (!g.pal[k]) continue;
+        if (!g.pal[k] || (g.fill && k >= g.f0 && k <= g.f1)) continue;
         rgb(g.pal[k], p);
         const float t = dd ? std::clamp(((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / (float)dd, 0.0f, 1.0f) : 0.0f;
         float e = 0;
@@ -89,7 +91,8 @@ static int find(u16 texpage, u16 clut, int u0, int v0, int w, int h) {
         }
     const auto kn = known.find(x);
     if (kn == known.end()) return -1;
-    g.style = kn->second;
+    g.style = kn->second & 3;
+    const bool grad = (kn->second & 4) != 0;
     const int cx = (clut & 0x3F) * 16, cy = (clut >> 6) & 0x1FF;
     u64 key = x;
     for (int k = 0; k < 16; k++) {
@@ -98,16 +101,23 @@ static int find(u16 texpage, u16 clut, int u0, int v0, int w, int h) {
     }
     auto it = s_by_key.find(key);
     if (it != s_by_key.end()) return it->second;
-    // rim and letter colours: the darkest and brightest opaque entries the letter uses
-    int lo = -1, hi = -1;
+    // rim and letter colours: the darkest and brightest opaque entries the letter uses (a gradient letter's
+    // fill, entries 1..7, aside: f0..f1)
+    int lo = -1, hi = -1, f0 = 16, f1 = -1;
     for (u8 k : g.idx) {
         if (!g.pal[k]) continue; // 0x0000 is see-through
+        if (grad && k >= 1 && k <= 7) { f0 = std::min<int>(f0, k); f1 = std::max<int>(f1, k); continue; }
         if (lo < 0 || lum(g.pal[k]) < lum(g.pal[lo])) lo = k;
         if (hi < 0 || lum(g.pal[k]) > lum(g.pal[hi])) hi = k;
     }
     if (lo < 0 || s_glyphs.size() >= MAX_GLYPHS) return -1;
     g.lo = (u8)lo;
     g.hi = (u8)hi;
+    if (f1 >= 0) {
+        g.fill = 1;
+        g.f0 = (u8)f0;
+        g.f1 = (u8)f1;
+    }
     if (!two_tone(g)) return s_by_key[key] = -1;
     s_glyphs.push_back(std::move(g));
     s_by_key[key] = (int)s_glyphs.size() - 1;
@@ -127,22 +137,49 @@ void hd_text_apply(GpuDrawState& ds, int u0, int v0, int w, int h) {
 }
 
 // ---------------------------------------------------------------- reconstruction source
-// The renderer redraws each letter at HD_TEXT_K times its size on the GPU (ps_glyph in gpu_d3d11.cpp) from these
-// per-texel pairs: opacity and coverage, the latter being the brightness between the rim and the letter colour.
+// The renderer redraws each letter at HD_TEXT_K times its size on the GPU (ps_glyph in gpu.hlsl) from these
+// per-texel values: opacity, coverage (the brightness between the rim and the letter colour; 1 in a fill), fill
+// (a gradient letter's inside) and the fill's position from entry f0 (0) to f1 (255), carried out from the
+// nearest fill texel over the whole grid so its interpolation never pulls towards the outline.
 // The letter's texels sit HD_TEXT_PAD texels in from the padded grid, which has two more zero texels on every
 // side so the interpolation never reads outside it.
-void hd_text_source(const HdGlyph& g, u8* rg, int pitch, int& fw, int& fh) {
+void hd_text_source(const HdGlyph& g, u8* rgba, int pitch, int& fw, int& fh) {
     const int P = HD_TEXT_PAD;
     fw = g.w + 2 * P + 4;
     fh = g.h + 2 * P + 4;
-    for (int j = 0; j < fh; j++) memset(rg + j * pitch * 2, 0, fw * 2);
+    for (int j = 0; j < fh; j++) memset(rgba + j * pitch * 4, 0, fw * 4);
     const int l0 = lum(g.pal[g.lo]), l1 = lum(g.pal[g.hi]);
     for (int j = 0; j < g.h; j++)
         for (int i = 0; i < g.w; i++) {
             const u16 col = g.pal[g.idx[j * g.w + i]];
             if (!col) continue; // 0x0000 is see-through
-            u8* t = rg + ((j + P + 2) * pitch + i + P + 2) * 2;
+            const u8 k = g.idx[j * g.w + i];
+            u8* t = rgba + ((j + P + 2) * pitch + i + P + 2) * 4;
             t[0] = 255;
+            if (g.fill && k >= g.f0 && k <= g.f1) {
+                t[1] = t[2] = 255;
+                continue;
+            }
             t[1] = l1 > l0 ? (u8)std::clamp((lum(col) - l0) * 255 / (l1 - l0), 0, 255) : 255;
+        }
+    if (!g.fill) return;
+    // the fill's position: at a fill texel its entry, elsewhere the nearest fill texel's
+    struct Pt { int x, y; u8 pos; };
+    std::vector<Pt> fill;
+    for (int j = 0; j < g.h; j++)
+        for (int i = 0; i < g.w; i++) {
+            const u8 k = g.idx[j * g.w + i];
+            if (g.pal[k] && k >= g.f0 && k <= g.f1)
+                fill.push_back({i + P + 2, j + P + 2, (u8)(g.f1 > g.f0 ? (k - g.f0) * 255 / (g.f1 - g.f0) : 0)});
+        }
+    for (int j = 0; j < fh; j++)
+        for (int i = 0; i < fw; i++) {
+            int best = 1 << 30;
+            u8 pos = 0;
+            for (const Pt& q : fill) {
+                const int d = (q.x - i) * (q.x - i) + (q.y - j) * (q.y - j);
+                if (d < best) { best = d; pos = q.pos; }
+            }
+            rgba[(j * pitch + i) * 4 + 3] = pos;
         }
 }

@@ -8,6 +8,15 @@ static u32 FLAG;
 static u8 s_unr[0x101];
 bool g_gpu_widescreen_hack = false;
 int g_gpu_widescreen_q16 = 49152; // horizontal squeeze of projected X: 3/4 = 16:9, smaller for wider windows
+// widescreen 2D (gpu.cpp): the screen positions RTPS / RTPT produced for this frame and the last one, so the
+// renderer can tell the 3D world from the game's 2D drawing. Marks only: nothing emulated reads them.
+bool g_wide2d = false;
+u64 g_gte_marks[2][1 << 16];
+u32 g_gte_mark_n[2];
+int g_gte_mark_cur;
+bool g_pgxp = false;
+PgxpEntry g_pgxp_tab[1 << 16];
+u32 g_gte_frame = 2;
 
 // The game skips anything outside its view frustum. f_ENG_800AAA14 builds the four planes from the camera's field
 // of view into the scratchpad (x, y, z as s16, 8 bytes each): 0 and 1 are the left and right sides (y = 0), 2 and 3
@@ -114,6 +123,11 @@ static void push_sxy(s32 x, s32 y) {
     if (x > 0x3FF) { x = 0x3FF; FLAG |= F_SX; }
     if (y < -0x400) { y = -0x400; FLAG |= F_SY; }
     if (y > 0x3FF) { y = 0x3FF; FLAG |= F_SY; }
+    if (g_wide2d) {
+        const u32 k = ((u32)x & 0x7FF) | ((u32)y & 0x7FF) << 11;
+        g_gte_marks[g_gte_mark_cur][k >> 6] |= 1ull << (k & 63);
+        g_gte_mark_n[g_gte_mark_cur]++;
+    }
     D[12] = D[13]; D[13] = D[14];
     D[14] = ((u32)x & 0xFFFF) | ((u32)y << 16);
 }
@@ -150,6 +164,28 @@ static void interp_color(s64 m1, s64 m2, s64 m3, int shift, bool lm) {
     for (int i = 0; i < 3; i++) set_mac_ir(i + 1, (s64)IR(i + 1) * IR(0) + in[i], shift, lm);
 }
 
+// PGXP: where RTPS / RTPT would put the vertex without rounding (camera space before it is cut to whole units, a
+// float divide), kept as the offset from the integer position the game gets. Reads the GTE only; skipped when the
+// integer result was clamped, saturated or the divide overflowed (the integers are all there is then).
+static void pgxp_put(const s64* r, int shift, bool lm, s64 sx, s64 sy) {
+    const s32 ix = (s32)(sx >> 16), iy = (s32)(sy >> 16);
+    if (ix < -0x400 || ix > 0x3FF || iy < -0x400 || iy > 0x3FF) return;
+    const s64 sz = r[2] >> 12;
+    const u32 h = C[26] & 0xFFFF;
+    if (sz <= 0 || sz > 0xFFFF || h >= (u32)sz * 2) return;
+    const double d = 1.0 / (double)(1 << shift), x = (double)r[0] * d, y = (double)r[1] * d;
+    if (x < (lm ? 0.0 : -32768.0) || x > 32767.0 || y < (lm ? 0.0 : -32768.0) || y > 32767.0) return;
+    const double z = (double)r[2] / 4096.0;
+    double px = x * h / z, py = y * h / z;
+    if (g_gpu_widescreen_hack) px = px * g_gpu_widescreen_q16 / 65536.0;
+    px += (double)(s32)C[24] / 65536.0;
+    py += (double)(s32)C[25] / 65536.0;
+    const float dx = (float)(px - ix), dy = (float)(py - iy);
+    if (!(dx > -1.0f && dx < 2.0f && dy > -1.0f && dy < 2.0f)) return; // far from the game's own value: not used
+    const u32 key = ((u32)ix & 0x7FF) | ((u32)iy & 0x7FF) << 11;
+    g_pgxp_tab[pgxp_slot(key)] = PgxpEntry{key, g_gte_frame, dx, dy, (float)(z / 4096.0)};
+}
+
 static void rtp(int n, int shift, bool lm, bool last) {
     s32 tr[3] = {(s32)C[5], (s32)C[6], (s32)C[7]};
     s32 v[3] = {VX(n), VY(n), VZ(n)};
@@ -179,6 +215,7 @@ static void rtp(int n, int shift, bool lm, bool last) {
     sx = chkmac0(sx + (s32)C[24]);
     s64 sy = chkmac0((s64)q * IR(2) + (s32)C[25]);
     push_sxy((s32)(sx >> 16), (s32)(sy >> 16));
+    if (g_pgxp) pgxp_put(r, shift, lm, sx, sy);
     if (last) {
         s64 dq = chkmac0((s64)q * (s16)C[27] + (s32)C[28]);
         D[24] = (u32)(s32)dq;

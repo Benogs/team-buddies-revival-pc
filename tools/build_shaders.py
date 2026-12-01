@@ -34,9 +34,14 @@ SPIRV = [
     ("ps_copy", "gpu.hlsl", "ps_copy", "ps", []),
     ("ps_fxaa", "gpu.hlsl", "ps_fxaa", "ps", []),
     ("ps_glyph", "gpu.hlsl", "ps_glyph", "ps", []),
+    ("vs_bake", "gpu.hlsl", "vs_bake", "vs", ["VERTEX"]),  # xBR cache cells
+    ("ps_bake", "gpu.hlsl", "ps_bake", "ps", []),
     ("vs_present", "present.hlsl", "vs_main", "vs", ["VERTEX"]),
     ("ps_present", "present.hlsl", "ps_main", "ps", []),
     ("ps_overlay", "present.hlsl", "ps_overlay", "ps", []),
+    ("ps_fmv_deblock", "present.hlsl", "ps_fmv_deblock", "ps", []),  # movies, fmv_filter = sharp
+    ("ps_fmv_scale", "present.hlsl", "ps_fmv_scale", "ps", []),
+    ("ps_fmv_sharpen", "present.hlsl", "ps_fmv_sharpen", "ps", []),
 ]
 # the Direct3D 11 shaders, as the game builds them (gpu_d3d11.cpp, platform.cpp): set, source, then per shader the
 # entry point, the target and the text the game puts before the HLSL. The game looks a precompiled shader up by
@@ -47,8 +52,10 @@ DXBC = [
         ("ps_main", "ps_5_0", ""), ("ps_main", "ps_5_0", "#define PER_SAMPLE 1\n"),  # SSAA: shaded per sample
         ("ps_upload", "ps_5_0", ""), ("ps_fill", "ps_5_0", ""), ("ps_down", "ps_5_0", ""), ("ps_copy", "ps_5_0", ""),
         ("ps_resolve", "ps_5_0", ""), ("ps_copy_ms", "ps_5_0", ""), ("ps_fxaa", "ps_5_0", ""), ("ps_glyph", "ps_5_0", ""),
+        ("vs_bake", "vs_5_0", ""), ("ps_bake", "ps_5_0", ""),  # xBR cache cells
     ]),
-    ("present", "present.hlsl", [("vs_main", "vs_5_0", ""), ("ps_main", "ps_5_0", ""), ("ps_overlay", "ps_5_0", "")]),
+    ("present", "present.hlsl", [("vs_main", "vs_5_0", ""), ("ps_main", "ps_5_0", ""), ("ps_overlay", "ps_5_0", ""),
+                             ("ps_fmv_deblock", "ps_5_0", ""), ("ps_fmv_scale", "ps_5_0", ""), ("ps_fmv_sharpen", "ps_5_0", "")]),
 ]
 PIECE = 15000  # MSVC takes at most ~16 KB per string literal; the pieces are joined by the compiler
 

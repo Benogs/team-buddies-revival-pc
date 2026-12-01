@@ -11,7 +11,7 @@
 
 namespace {
 
-enum Prog { P_MAIN, P_SAMPLE, P_UPLOAD, P_FILL, P_COPY, P_DOWN, P_GLYPH, P_FXAA, P_COPY_FULL, P_COUNT };
+enum Prog { P_MAIN, P_SAMPLE, P_UPLOAD, P_FILL, P_COPY, P_DOWN, P_GLYPH, P_FXAA, P_COPY_FULL, P_BAKE, P_COUNT };
 struct ProgDesc { const char* vs; const char* ps; SDL_GPUPrimitiveType prim; bool vertices; };
 const ProgDesc k_progs[P_COUNT] = {
     {"vs_main", "ps_main", SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, true},
@@ -23,8 +23,9 @@ const ProgDesc k_progs[P_COUNT] = {
     {"vs_full", "ps_glyph", SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, false},
     {"vs_full", "ps_fxaa", SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, false},
     {"vs_full", "ps_copy", SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, false},  // a whole target from copy (in-between frames)
+    {"vs_bake", "ps_bake", SDL_GPU_PRIMITIVETYPE_TRIANGLELIST, true},   // xBR cache cells (gpu_hw.h)
 };
-const int SLOTS = 7;                     // gpu.hlsl's texture slots: every one a shader declares must be bound
+const int SLOTS = 8;                     // gpu.hlsl's texture slots: every one a shader declares must be bound
 const Uint32 RING = 8u << 20;            // bytes in each upload ring
 const int VB_CHUNK = (1 << 17) / 6 * 6;  // vertices per draw: whole triangles (and rectangles)
 const SDL_GPUTextureFormat RGBA8 = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -58,6 +59,7 @@ struct SdlGpuRenderer : HwRenderer {
     SDL_GPUTexture* icon = nullptr;      // button glyph atlas (icon_atlas.cpp), with a mip chain
     SDL_GPUTexture* glyph_tex = nullptr; // HD letters: the atlas (mip chain) and one letter's texels (ps_glyph's input)
     SDL_GPUTexture* glyph_src = nullptr;
+    SDL_GPUTexture* xc_tex = nullptr;    // the xBR cache's atlas (gpu_hw.h), drawn by ps_bake
     SDL_GPUTexture* post = nullptr;      // FXAA output: the displayed area at the internal resolution
     int post_w = 0, post_h = 0;
     // in-between frames (interp.cpp) are drawn into irt, multisampled like rt; irt_res is then its resolved picture
@@ -112,7 +114,7 @@ struct SdlGpuRenderer : HwRenderer {
     ~SdlGpuRenderer() override {
         for (auto& p : pipes) if (p.second) SDL_ReleaseGPUGraphicsPipeline(dev, p.second);
         for (auto& s : shaders) if (s.second) SDL_ReleaseGPUShader(dev, s.second);
-        for (SDL_GPUTexture* t : {rt, copy, up, down_rt, dummy, icon, glyph_tex, glyph_src, post, irt, irt_res})
+        for (SDL_GPUTexture* t : {rt, copy, up, down_rt, dummy, icon, glyph_tex, glyph_src, post, irt, irt_res, xc_tex})
             if (t) SDL_ReleaseGPUTexture(dev, t);
         for (SDL_GPUTransferBuffer* b : {vring.tb, uring.tb, dl}) if (b) SDL_ReleaseGPUTransferBuffer(dev, b);
         if (vbuf) SDL_ReleaseGPUBuffer(dev, vbuf);
@@ -158,6 +160,8 @@ struct SdlGpuRenderer : HwRenderer {
             {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 12},      // TEXCOORD
             {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT2, 20},       // ATTR
             {4, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4, 28},      // BOX
+            {5, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT, 32},        // XC
+            {6, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, 36},       // PW
         };
         SDL_GPUGraphicsPipelineCreateInfo pi = {};
         pi.vertex_shader = shaders[p.vs];
@@ -166,7 +170,7 @@ struct SdlGpuRenderer : HwRenderer {
             pi.vertex_input_state.vertex_buffer_descriptions = &vbd;
             pi.vertex_input_state.num_vertex_buffers = 1;
             pi.vertex_input_state.vertex_attributes = va;
-            pi.vertex_input_state.num_vertex_attributes = 5;
+            pi.vertex_input_state.num_vertex_attributes = 7;
         }
         pi.primitive_type = p.prim;
         pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
@@ -329,9 +333,9 @@ struct SdlGpuRenderer : HwRenderer {
     }
 
     void create_glyph_atlas() {
-        const SDL_GPUTextureFormat f = SDL_GPU_TEXTUREFORMAT_R8G8_UNORM;
+        const SDL_GPUTextureFormat f = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         if (!SDL_GPUTextureSupportsFormat(dev, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
-            plog("hd text: the GPU cannot draw into two-channel textures\n");
+            plog("hd text: the GPU cannot draw into RGBA8 textures\n");
             return;
         }
         int levels = 1;
@@ -350,11 +354,11 @@ struct SdlGpuRenderer : HwRenderer {
 
     // reconstruct letter g into the atlas cell at x, y (w x h pixels) on the GPU
     void glyph_draw(const HdGlyph& g, int x, int y, int w, int h) override {
-        u8 src[GLYPH_SRC_W * GLYPH_SRC_H * 2];
+        u8 src[GLYPH_SRC_W * GLYPH_SRC_H * 4];
         int fw, fh;
         hd_text_source(g, src, GLYPH_SRC_W, fw, fh);
-        if (fw > 0 && fh > 0) upload(glyph_src, 0, 0, fw, fh, src, GLYPH_SRC_W, 2);
-        SDL_GPUGraphicsPipeline* p = pipe(P_GLYPH, 0, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, 1);
+        if (fw > 0 && fh > 0) upload(glyph_src, 0, 0, fw, fh, src, GLYPH_SRC_W, 4);
+        SDL_GPUGraphicsPipeline* p = pipe(P_GLYPH, 0, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1);
         SDL_GPURenderPass* rp = p ? begin(glyph_tex) : nullptr;
         if (!rp) return;
         const SDL_GPUViewport vp = {(float)x, (float)y, (float)w, (float)h, 0, 1};
@@ -371,8 +375,55 @@ struct SdlGpuRenderer : HwRenderer {
 
     void glyph_clear() override { if (glyph_tex) clear(glyph_tex); }
 
+    void xc_upload(int x, int y, int w, int h, const u32* rgba) override {
+        if (!xc_tex || w <= 0) return;
+        const int rows = std::max(1, (int)(RING / 2 / ((Uint32)w * 4))); // in pieces that fit the upload ring
+        for (int r = 0; r < h; r += rows) upload(xc_tex, x, y + r, w, std::min(rows, h - r), rgba + (size_t)r * w, w, 4);
+    }
+
+    bool xc_create(int side) override {
+        release(dev, xc_tex);
+        if (side <= 0 || !pipe(P_BAKE, 0, RGBA8, 1)) return false;
+        xc_tex = make_texture(side, side, RGBA8, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        if (!xc_tex) plog("xbr cache: %s\n", SDL_GetError());
+        return xc_tex != nullptr;
+    }
+
+    // the queued xBR cache cells, drawn from copy before the batch that samples them
+    void bake_cells() {
+        SDL_GPUGraphicsPipeline* p = xc_tex ? pipe(P_BAKE, 0, RGBA8, 1) : nullptr;
+        for (size_t done = 0; p && done < xc_bakes.size();) {
+            const size_t n = std::min(xc_bakes.size() - done, (size_t)VB_CHUNK);
+            Uint32 off;
+            bool cycled;
+            if (!stage(vring, xc_bakes.data() + done, (Uint32)(n * sizeof(HwVertex)), off, cycled)) break;
+            SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(sdl_cmd());
+            const SDL_GPUTransferBufferLocation src = {vring.tb, off};
+            const SDL_GPUBufferRegion dst = {vbuf, off, (Uint32)(n * sizeof(HwVertex))};
+            SDL_UploadToGPUBuffer(cp, &src, &dst, cycled);
+            SDL_EndGPUCopyPass(cp);
+            done += n;
+            SDL_GPURenderPass* rp = begin(xc_tex);
+            if (!rp) continue;
+            const SDL_GPUViewport vp = {0, 0, (float)xc_side, (float)xc_side, 0, 1};
+            SDL_SetGPUViewport(rp, &vp);
+            const SDL_Rect sc = {0, 0, xc_side, xc_side};
+            SDL_SetGPUScissor(rp, &sc);
+            SDL_BindGPUGraphicsPipeline(rp, p);
+            const SDL_GPUBufferBinding vb = {vbuf, off};
+            SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+            const float r[4] = {(float)xc_side, 0, 0, 0};
+            push(make_cb(0, 1.0f, r));
+            bind(rp, {{0, copy}}); // slot 7 (the atlas) stays a dummy: it is the target
+            SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);
+            SDL_EndGPURenderPass(rp);
+        }
+        xc_bakes.clear();
+    }
+
     // ------------------------------------------------------------ batching
     void flush() override {
+        if (!xc_bakes.empty()) bake_cells();
         if (batch.empty()) return;
         if (glyph_mips && glyph_ok) { SDL_GenerateMipmapsForGPUTexture(sdl_cmd(), glyph_tex); glyph_mips = false; }
         // SSAA shades every sample (a GPU without sample-rate shading gets MSAA instead)
@@ -401,22 +452,22 @@ struct SdlGpuRenderer : HwRenderer {
                 SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
                 if (batch_kind == 0) {
                     SDL_BindGPUGraphicsPipeline(rp, opaque);
-                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}});
+                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}, {7, xc_tex}});
                     push(make_cb(0, 1.0f));
                     SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);
                 } else if (batch_kind == 1) {
                     SDL_BindGPUGraphicsPipeline(rp, blend);
-                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}});
+                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}, {7, xc_tex}});
                     SDL_SetGPUBlendConstants(rp, bf);
                     push(make_cb(0, factors[batch_mode]));
                     SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);
                 } else {
                     SDL_BindGPUGraphicsPipeline(rp, opaque);
-                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}});
+                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}, {7, xc_tex}});
                     push(make_cb(1, 1.0f));
                     SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);
                     SDL_BindGPUGraphicsPipeline(rp, blend);
-                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}});
+                    bind(rp, {{0, copy}, {2, icon}, {5, glyph_tex}, {7, xc_tex}});
                     SDL_SetGPUBlendConstants(rp, bf);
                     push(make_cb(2, factors[batch_mode]));
                     SDL_DrawGPUPrimitives(rp, (Uint32)n, 1, 0, 0);

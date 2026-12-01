@@ -33,6 +33,11 @@ struct D3DRenderer : HwRenderer {
     ID3D11Texture2D* glyph_src = nullptr;        // ps_glyph's input: one letter's texels (hd_text_source)
     ID3D11ShaderResourceView* glyph_src_srv = nullptr;
     ID3D11PixelShader* ps_glyph = nullptr;
+    ID3D11VertexShader* vs_bake = nullptr;       // xBR cache cells (gpu_hw.h), drawn into xc_tex
+    ID3D11PixelShader* ps_bake = nullptr;
+    ID3D11Texture2D* xc_tex = nullptr;
+    ID3D11ShaderResourceView* xc_srv = nullptr;
+    ID3D11RenderTargetView* xc_rtv = nullptr;
     ID3D11Texture2D* down_rt = nullptr, * down_stage = nullptr;
     ID3D11RenderTargetView* down_rtv = nullptr;
     ID3D11VertexShader* vs = nullptr, * vs_rect = nullptr, * vs_full = nullptr;
@@ -69,8 +74,10 @@ struct D3DRenderer : HwRenderer {
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"ATTR", 0, DXGI_FORMAT_R32G32_UINT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0},
             {"BOX", 0, DXGI_FORMAT_R8G8B8A8_UINT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"XC", 0, DXGI_FORMAT_R32_UINT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"PW", 0, DXGI_FORMAT_R32_FLOAT, 0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},
         };
-        dev->CreateInputLayout(il, 5, b->GetBufferPointer(), b->GetBufferSize(), &layout);
+        dev->CreateInputLayout(il, 7, b->GetBufferPointer(), b->GetBufferSize(), &layout);
         b->Release();
         b = d3d_shader(pre, k_hlsl, "vs_rect", "vs_5_0");
         dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs_rect);
@@ -78,6 +85,10 @@ struct D3DRenderer : HwRenderer {
         b = d3d_shader(pre, k_hlsl, "vs_full", "vs_5_0");
         dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs_full);
         b->Release();
+        if ((b = d3d_shader(pre, k_hlsl, "vs_bake", "vs_5_0"))) {
+            dev->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &vs_bake);
+            b->Release();
+        }
         // prefix: text before the HLSL; the precompiled shaders were made with the same (tools/build_shaders.py)
         auto mkps = [&](const char* prefix, const char* e, ID3D11PixelShader** out) {
             ID3DBlob* x = d3d_shader(pre, k_hlsl, e, "ps_5_0", prefix);
@@ -93,6 +104,7 @@ struct D3DRenderer : HwRenderer {
         mkps("", "ps_copy_ms", &ps_copy_ms);
         mkps("", "ps_fxaa", &ps_fxaa);
         mkps("", "ps_glyph", &ps_glyph);
+        mkps("", "ps_bake", &ps_bake);
         mkps("#define PER_SAMPLE 1\n", "ps_main", &ps_sample);
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -295,7 +307,7 @@ struct D3DRenderer : HwRenderer {
         td.Width = td.Height = GLYPH_ATLAS;
         td.MipLevels = 0;
         td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8_UNORM;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -324,11 +336,11 @@ struct D3DRenderer : HwRenderer {
 
     // reconstruct letter g into the atlas cell at x, y (w x h pixels) on the GPU
     void glyph_draw(const HdGlyph& g, int x, int y, int w, int h) override {
-        u8 src[GLYPH_SRC_W * GLYPH_SRC_H * 2];
+        u8 src[GLYPH_SRC_W * GLYPH_SRC_H * 4];
         int fw, fh;
         hd_text_source(g, src, GLYPH_SRC_W, fw, fh);
         const D3D11_BOX sb = {0, 0, 0, (UINT)fw, (UINT)fh, 1};
-        ctx->UpdateSubresource(glyph_src, 0, &sb, src, GLYPH_SRC_W * 2, 0);
+        ctx->UpdateSubresource(glyph_src, 0, &sb, src, GLYPH_SRC_W * 4, 0);
         const float r[4] = {(float)x, (float)y, (float)g.style, 0};
         set_cb(0, 1.0f, r);
         ID3D11ShaderResourceView* none = nullptr;
@@ -356,7 +368,71 @@ struct D3DRenderer : HwRenderer {
         if (glyph_rtv) ctx->ClearRenderTargetView(glyph_rtv, zero);
     }
 
+    void xc_upload(int x, int y, int w, int h, const u32* rgba) override {
+        if (!xc_tex) return;
+        const D3D11_BOX b = {(UINT)x, (UINT)y, 0, (UINT)(x + w), (UINT)(y + h), 1};
+        ctx->UpdateSubresource(xc_tex, 0, &b, rgba, (UINT)w * 4, 0);
+    }
+
+    bool xc_create(int side) override {
+        release(xc_srv); release(xc_rtv); release(xc_tex);
+        if (side <= 0 || !vs_bake || !ps_bake) return false;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = (UINT)side;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &xc_tex)) || FAILED(dev->CreateShaderResourceView(xc_tex, nullptr, &xc_srv)) ||
+            FAILED(dev->CreateRenderTargetView(xc_tex, nullptr, &xc_rtv))) {
+            release(xc_srv); release(xc_rtv); release(xc_tex);
+            return false;
+        }
+        return true;
+    }
+
+    // the queued xBR cache cells, drawn from copy before the batch that samples them
+    void bake_cells() {
+        if (xc_rtv) {
+            ID3D11ShaderResourceView* none = nullptr;
+            ctx->PSSetShaderResources(7, 1, &none); // the atlas, about to be drawn into
+            ctx->OMSetRenderTargets(1, &xc_rtv, nullptr);
+            const D3D11_VIEWPORT vp = {0, 0, (float)xc_side, (float)xc_side, 0, 1};
+            ctx->RSSetViewports(1, &vp);
+            const D3D11_RECT sc = {0, 0, xc_side, xc_side};
+            ctx->RSSetScissorRects(1, &sc);
+            ctx->RSSetState(rs);
+            ctx->OMSetBlendState(bs_opaque, nullptr, 0xFFFFFFFF);
+            ctx->IASetInputLayout(layout);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->VSSetShader(vs_bake, nullptr, 0);
+            ctx->PSSetShader(ps_bake, nullptr, 0);
+            ctx->VSSetConstantBuffers(0, 1, &cb);
+            ctx->PSSetConstantBuffers(0, 1, &cb);
+            ctx->PSSetShaderResources(0, 1, &copy_srv);
+            const float r[4] = {(float)xc_side, 0, 0, 0};
+            set_cb(0, 1.0f, r);
+            UINT stride = sizeof(HwVertex), offset = 0;
+            ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+            for (size_t done = 0; done < xc_bakes.size();) {
+                const size_t n = std::min(xc_bakes.size() - done, (size_t)(VB_SIZE / 6 * 6));
+                D3D11_MAPPED_SUBRESOURCE m;
+                if (FAILED(ctx->Map(vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
+                memcpy(m.pData, xc_bakes.data() + done, n * sizeof(HwVertex));
+                ctx->Unmap(vb, 0);
+                ctx->Draw((UINT)n, 0);
+                done += n;
+            }
+            ctx->PSSetShaderResources(0, 1, &none);
+            ctx->OMSetRenderTargets(0, nullptr, nullptr); // the batch binds its own target
+        }
+        xc_bakes.clear();
+    }
+
     void flush() override {
+        if (!xc_bakes.empty()) bake_cells();
         if (batch.empty()) return;
         if (glyph_mips && glyph_srv) { ctx->GenerateMips(glyph_srv); glyph_mips = false; }
         bind_target();
@@ -369,6 +445,7 @@ struct D3DRenderer : HwRenderer {
         ctx->PSSetShaderResources(0, 1, &copy_srv);
         ctx->PSSetShaderResources(2, 1, &icon_srv);
         ctx->PSSetShaderResources(5, 1, &glyph_srv);
+        ctx->PSSetShaderResources(7, 1, &xc_srv);
         ctx->PSSetSamplers(0, 1, &icon_smp);
         ctx->PSSetSamplers(1, 1, &lin_smp);
         UINT stride = sizeof(HwVertex), offset = 0;
@@ -403,6 +480,7 @@ struct D3DRenderer : HwRenderer {
         batch.clear();
         ID3D11ShaderResourceView* none = nullptr;
         ctx->PSSetShaderResources(0, 1, &none);
+        ctx->PSSetShaderResources(7, 1, &none); // free to be drawn into by the next cells
     }
 
     // ------------------------------------------------------------ vram operations

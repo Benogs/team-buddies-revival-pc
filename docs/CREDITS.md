@@ -8,6 +8,7 @@
 | [Material Symbols](https://github.com/google/material-design-icons) | the launcher's icons | Apache 2.0, `licenses/MaterialSymbols-Apache-2.0.txt` |
 | [stb_truetype](https://github.com/nothings/stb) (Sean Barrett) | drawing text in the Linux and Mac launcher (`third_party/stb`) | MIT or public domain, `licenses/stb.txt` |
 | Hyllian's xBR-lv2 | the `xbr` texture filter, ported to HLSL in `runtime/shaders/gpu.hlsl` | MIT, `licenses/xBR-lv2.txt` |
+| [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (EASU, RCAS) | the `fmv_filter = sharp` movie scaling, ported to HLSL in `runtime/shaders/present.hlsl` | MIT, `licenses/AMD-FidelityFX-FSR1.txt` |
 | FXAA, after Timothy Lottes | the `fxaa` anti-aliasing (written from the published algorithm) | — |
 | psx-spx (Martin Korth, nocash) and the PlayStation emulation community's documentation | how the PlayStation hardware behaves | — |
 

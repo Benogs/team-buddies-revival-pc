@@ -13,6 +13,7 @@ std::string g_ini_path;
 int g_sync_interval = 1;
 int g_sync_interval_max = 4;
 long long g_present_wait;
+long long g_present_block; // the last present: all the time it waited for the screen (0: the platform does not say)
 
 // ---------------------------------------------------------------- logging
 static FILE* s_log;
@@ -206,6 +207,8 @@ void shot_save(const u8* rgba, int w, int h, int pitch) {
 // size of the picture inside a ww x wh window for the aspect setting; native_h = the game's own line count
 void picture_size(int ww, int wh, int native_h, double& vw, double& vh) {
     fit_picture(g_settings, ww, wh, native_h, netplay_active(), vw, vh);
+    // widescreen 2D: a frame without 3D (menus, loading screens, movies) at 4:3 in the middle
+    if (gpu_frame_flat() && g_settings.aspect != ASPECT_STRETCH) vw *= g_gpu_widescreen_q16 / 65536.0;
 }
 
 // widescreen hack strength: 3/4 for 16:9; "wide" follows the window's shape (offline only, it changes the 3D maths)
@@ -393,11 +396,63 @@ static void wait_until(long long t) {
     }
 }
 
+// The game's vblank rate (59.84 Hz) is a little off a 60 Hz screen's (or 120, 240): by its own clock one frame in
+// about 380 stays up for two refreshes. With vsync, offline, the game follows the screen instead (0.27% faster
+// on a 60.00 Hz screen) and the sound is played that much faster with it (platform_pace_ratio). Online every
+// machine keeps the game's own rate. TB_PACE_LOCK=0 (test harness): never.
+static double pace_hz() {
+    const double game = (double)CPU_HZ / (double)CYCLES_PER_FRAME;
+    static const bool off = getenv("TB_PACE_LOCK") && !atoi(getenv("TB_PACE_LOCK"));
+    double hz = game;
+    if (!off && !netplay_active() && settings_vsync(g_settings)) {
+        const double screen = platform_refresh_exact(); // 0: no window on a screen
+        const double n = std::round(screen / game);     // refreshes per vblank
+        if (n >= 1 && std::fabs(screen / n / game - 1.0) < 0.005) hz = screen / n;
+    }
+    static double last = 0; // the emulation thread only: the pacing and the sound push (platform_pace_ratio)
+    if (hz != last) {
+        last = hz;
+        plog("pace: %.4f Hz (%s)\n", hz, hz == game ? "the game's own rate" : "following the screen");
+    }
+    return hz;
+}
+double platform_pace_ratio() { return pace_hz() / ((double)CPU_HZ / (double)CYCLES_PER_FRAME); }
+
+// Following the screen, nothing drifts any more: the game stays wherever it happens to be between two refreshes
+// (and the two clocks still differ by some parts per million). So the phase is held by hand, from `block`, the
+// last present's wait for the screen: that wait is lag when long, and no margin when short (a frame a few ms
+// late misses its refresh, which shows the one before twice). It is kept between 2 and 4 ms by moving the
+// deadline, 0.1 ms a frame later or 0.05 ms earlier. Gameplay alternates a heavy and a light frame: the shorter
+// wait of the last two counts. Returns the new deadline.
+//   Not more than that: with 6 ms Apple's GPU finds every picture early and stays at its lowest clock, even when
+// a heavy scene then needs two refreshes a picture (338 MHz measured; the game fell to 40 fps and stayed there).
+//   A refresh lost on the screen's side leaves the queue one picture fuller: the wait grows by a whole refresh,
+// and late for the timer as well the game cannot make it up. The timer starts again from now and the wait is
+// taken out at 1 ms a frame, so the GPU has its deadline back at once. At most one refresh of slipping per wait
+// that does not go away (a present that is slow for another reason).
+static long long pace_phase(long long next, long long block, long long period) {
+    static long long prev = 0, left = -1;
+    if (!block) return next; // a vblank without a present (a 30 fps frame is held for two)
+    const long long b = std::min(block, prev), hi = s_freq * 4 / 1000, lo = hi / 2;
+    prev = block;
+    if (left < 0 || b <= hi) left = period;
+    if (b < lo) return next - s_freq / 20000;
+    if (b <= hi) return next;
+    const long long now = plat_ticks();
+    if (now > next) { next = now; left = period; }
+    const long long step = std::min({b - hi, b > period / 2 ? s_freq / 1000 : s_freq / 10000, left});
+    left -= step;
+    return next + step;
+}
+
 void platform_frame_pace() {
     if (!s_freq) { s_freq = plat_tick_hz(); s_next = plat_ticks(); }
+    const long long block = g_present_block;
+    g_present_block = 0;
     if (s_fast) { s_next = plat_ticks(); return; }
-    double hz = (double)CPU_HZ / (double)CYCLES_PER_FRAME;
+    double hz = pace_hz();
     s_next += (long long)(s_freq / hz);
+    if (hz != (double)CPU_HZ / (double)CYCLES_PER_FRAME) s_next = pace_phase(s_next, block, (long long)(s_freq / hz));
     long long now = plat_ticks();
     if (now > s_next + s_freq / 10) { s_next = now; return; } // fell behind
     wait_until(s_next);
@@ -421,7 +476,7 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
         platform_pump();
         return;
     }
-    const double vhz = (double)CPU_HZ / (double)CYCLES_PER_FRAME;
+    const double vhz = pace_hz();
     const long long period = (long long)(s_freq / vhz);
     long long start = s_next; // the previous deadline: frac 0
     s_next += period;

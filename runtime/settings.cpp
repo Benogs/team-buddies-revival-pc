@@ -17,7 +17,7 @@ static std::string trim(const std::string& s) {
 
 static const char* const k_aspect_names[ASPECT_COUNT] = {"4:3", "16:9", "stretch", "wide", "pixels"};
 const char* const k_aa_names[AA_COUNT] = {"off", "fxaa", "msaa2x", "msaa4x", "msaa8x", "ssaa2x", "ssaa4x", "ssaa8x"};
-const char* const k_tex_filter_names[TEX_COUNT] = {"off", "bilinear", "xbr"};
+const char* const k_tex_filter_names[TEX_COUNT] = {"off", "bilinear", "xbr", "ai"};
 
 // key_<action> = up to two key names, comma-separated, or none; a value with no known key keeps the default
 static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
@@ -81,14 +81,21 @@ void settings_load(const std::string& path) {
     if (kv.count("anti_aliasing"))
         for (int i = 0; i < AA_COUNT; i++) if (kv["anti_aliasing"] == k_aa_names[i]) s.anti_aliasing = i;
     B("widescreen_hack", s.widescreen);
+    B("widescreen_2d", s.widescreen_2d);
+    B("pgxp", s.pgxp);
     if (kv.count("aspect"))
         for (int i = 0; i < ASPECT_COUNT; i++) if (kv["aspect"] == k_aspect_names[i]) s.aspect = i;
     B("smooth_output", s.bilinear);
     if (kv.count("texture_filtering")) { // also the true/false of older versions
         const std::string& v = kv["texture_filtering"];
-        s.texture_filter = v == "xbr" ? TEX_XBR : v == "bilinear" || v == "true" || v == "1" || v == "yes" ? TEX_BILINEAR : TEX_NEAREST;
+        s.texture_filter = v == "ai" ? TEX_AI : v == "xbr" ? TEX_XBR : v == "bilinear" || v == "true" || v == "1" || v == "yes" ? TEX_BILINEAR : TEX_NEAREST;
     }
     B("hd_text", s.hd_text);
+    if (kv.count("fmv_filter")) { // off or sharp; anything else keeps the default
+        if (kv["fmv_filter"] == "off") s.fmv_sharp = false;
+        else if (kv["fmv_filter"] == "sharp") s.fmv_sharp = true;
+    }
+    I("xbr_cache_mb", s.xbr_cache_mb);
     B("true_color", s.true_color);
     if (kv.count("cpu_cycles_per_instruction")) s.cpu_cpi = atof(kv["cpu_cycles_per_instruction"].c_str());
     I("volume", s.volume);
@@ -121,6 +128,7 @@ void settings_load(const std::string& path) {
     s.window_w = std::clamp(s.window_w, 320, 16384);
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
+    s.xbr_cache_mb = std::clamp(s.xbr_cache_mb, 0, 1024);
     if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
     if (s.online_port < 1 || s.online_port > 65535) s.online_port = 7845;
     // a host name or IP, optionally with :port (it ends up on a command line)
@@ -162,13 +170,25 @@ bool settings_save(const std::string& path) {
         f << "aspect = " << k_aspect_names[std::clamp(s.aspect, 0, ASPECT_COUNT - 1)] << "\n";
         f << "; widen the 3D view for wide screens (F4)\n";
         f << "widescreen_hack = " << b(s.widescreen) << "\n";
+        f << "; with the widescreen hack: menus, loading screens and movies at 4:3, the HUD at its proper width\n";
+        f << "; near the screen's edges (hardware renderer)\n";
+        f << "widescreen_2d = " << b(s.widescreen_2d) << "\n";
+        f << "; steadier 3D models: vertices placed between pixels, textures drawn with perspective (hardware renderer)\n";
+        f << "pgxp = " << b(s.pgxp) << "\n";
         f << "; bilinear filtering of the final image (F5)\n";
         f << "smooth_output = " << b(s.bilinear) << "\n";
         f << "; texture_filtering (F7): off (the original's sharp texels), bilinear (blended; small sprites such as\n";
-        f << "; text stay sharp) or xbr (pixel art redrawn with smooth edges at any size)\n";
+        f << "; text stay sharp), xbr (pixel art redrawn with smooth edges at any size) or ai (xbr, and menus,\n";
+        f << "; pictures and sprites redrawn by a small neural network on the CPU; xbr until each one is ready)\n";
         f << "texture_filtering = " << k_tex_filter_names[std::clamp(s.texture_filter, 0, TEX_COUNT - 1)] << "\n";
+        f << "; MB of video memory for textures xbr (or ai) has redrawn, kept instead of redrawn every frame\n";
+        f << "; (hardware renderer); 0 = off (ai then works as xbr)\n";
+        f << "xbr_cache_mb = " << s.xbr_cache_mb << "\n";
         f << "; draw the game's letters from smooth high-resolution reconstructions (hardware renderer)\n";
         f << "hd_text = " << b(s.hd_text) << "\n";
+        f << "; movies (hardware renderer): sharp (block edges smoothed, scaled to the screen with sharp edges) or\n";
+        f << "; off (as the original: scaled as they are)\n";
+        f << "fmv_filter = " << (s.fmv_sharp ? "sharp" : "off") << "\n";
         f << "; render without the PS1's 15-bit dithering\n";
         f << "true_color = " << b(s.true_color) << "\n";
         f << "; emulated CPU speed: 2.0 = original, lower = faster CPU (less slowdown)\n";
