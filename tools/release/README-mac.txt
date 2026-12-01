@@ -3,6 +3,7 @@ Team Buddies - native PC port {VERSION} for macOS
 
 A native 64-bit macOS port of Team Buddies (PlayStation, 2000), USA release (SLUS-00869).
 Bring your own disc: this package contains no game data.
+Needs a Mac with Apple Silicon (M1 or later) and macOS 26 or newer.
 
 EXPERIMENTAL: this Mac version is new. The game plays, but it has had little testing. Online play with
 a Windows PC works (tested both direct and through the server's relay); with a Linux PC it has not been

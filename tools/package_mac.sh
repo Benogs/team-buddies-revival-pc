@@ -28,6 +28,17 @@ for f in TeamBuddies TeamBuddiesLauncher $LIBS; do
         echo "$f links a library from outside the system and the package:"; otool -L "$OUT/$f"; exit 1; fi
     codesign --verify --strict "$OUT/$f" || { echo "$f is not signed: run build_mac.sh"; exit 1; }
 done
+# and run on the macOS the README names (MACOSX_DEPLOYMENT_TARGET, default 26.0): the minimum each one asks
+# for (LC_BUILD_VERSION minos, or LC_VERSION_MIN_MACOSX in older libraries) must not be newer
+MIN=${MACOSX_DEPLOYMENT_TARGET:-26.0}
+num() { echo "$1" | awk -F. '{printf "%d\n", $1 * 10000 + $2 * 100 + $3}'; }
+for f in TeamBuddies TeamBuddiesLauncher $LIBS; do
+    minos=$(otool -l "$OUT/$f" | awk '$2 == "LC_BUILD_VERSION" {b = 1} $2 == "LC_VERSION_MIN_MACOSX" {v = 1}
+        b && $1 == "minos" {print $2; exit} v && $1 == "version" {print $2; exit}')
+    [ -n "$minos" ] || { echo "$f names no minimum macOS"; exit 1; }
+    [ "$(num "$minos")" -le "$(num "$MIN")" ] || {
+        echo "$f needs macOS $minos, newer than $MIN: rebuild it for $MIN"; exit 1; }
+done
 grep -Eq "^## $VERSION( |\$)" "$ROOT/CHANGELOG.md" || echo "warning: CHANGELOG.md has no '## $VERSION' section"
 
 # stage

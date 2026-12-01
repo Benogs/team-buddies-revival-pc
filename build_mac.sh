@@ -7,12 +7,16 @@
 #   ./build_mac.sh launcher   build only the launcher (needs the bundled libSDL3.0.dylib of an earlier build)
 # The disc image is looked up next to this folder ("../Team Buddies.cue") unless DISC is set. SDL3 comes from
 # SDL3_DIR (an install prefix, default /opt/homebrew when it has SDL3); it and libMoltenVK.dylib are bundled next to the game.
+# MACOSX_DEPLOYMENT_TARGET (default 26.0) is the oldest macOS the programs run on, whatever the SDK.
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$ROOT/build-macos}
 DISC=${DISC:-"$ROOT/../Team Buddies.cue"}
 CXX=${CXX:-clang++}
 JOBS=${JOBS:-$(sysctl -n hw.ncpu)}
+MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-26.0}
+export MACOSX_DEPLOYMENT_TARGET
+MINOS=-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET
 MODE=${1:-}
 if [ -z "${SDL3_DIR:-}" ]; then
     for p in /opt/homebrew /usr/local; do [ -e "$p/lib/libSDL3.0.dylib" ] && SDL3_DIR=$p && break; done
@@ -24,6 +28,8 @@ fi
 # would desync online play between Mac and Windows/Linux.
 CFLAGS="-std=c++17 -O2 -g0 -fwrapv -fno-strict-aliasing -ffp-contract=off -DNDEBUG -Wall -Wno-unknown-pragmas -Wno-unused-function \
 -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-label -Wno-sign-compare -Wno-vexing-parse -Wno-deprecated-declarations"
+# the oldest macOS (also in both links below; without it clang targets the Mac it builds on)
+CFLAGS="$MINOS $CFLAGS"
 mkdir -p "$OUT/obj" "$OUT/gen" "$ROOT/generated"
 
 # compile <folder> <extra flags> <files...>: one object each, in parallel; stops at the first error
@@ -69,7 +75,7 @@ compile "$OUT/obj" "" "$@"
 echo "=== linking"
 # -export_dynamic: crash and hang reports name the recompiled functions; @executable_path: the libraries next to the game;
 # -stack_size: the recompiled code nests calls deeply (the Windows exe reserves 32 MB), the main thread gets 64 MB
-$CXX -o "$OUT/TeamBuddies" "$OUT/obj/"*.o "$OUT/gen/"*.o -L"$SDL3_DIR/lib" -lSDL3 \
+$CXX $MINOS -o "$OUT/TeamBuddies" "$OUT/obj/"*.o "$OUT/gen/"*.o -L"$SDL3_DIR/lib" -lSDL3 \
     -Wl,-export_dynamic -Wl,-stack_size,0x4000000 -Wl,-rpath,@executable_path -lpthread
 
 echo "=== bundling SDL3 and MoltenVK (Vulkan on macOS) next to the game"
@@ -106,7 +112,7 @@ FAILED=0
 for p in $PIDS; do wait "$p" || FAILED=1; done
 [ "$FAILED" = 0 ] || exit 1
 # linked to the bundled libSDL3.0.dylib (already @rpath/libSDL3.0.dylib), found next to the launcher
-$CXX -o "$OUT/TeamBuddiesLauncher" "$OUT/launcher/"*.o "$OUT/libSDL3.0.dylib" -Wl,-rpath,@executable_path \
+$CXX $MINOS -o "$OUT/TeamBuddiesLauncher" "$OUT/launcher/"*.o "$OUT/libSDL3.0.dylib" -Wl,-rpath,@executable_path \
     -framework Security -framework CoreFoundation -lpthread
 codesign --force --sign - "$OUT/TeamBuddiesLauncher"
 echo "=== done: $OUT/TeamBuddiesLauncher"

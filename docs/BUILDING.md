@@ -32,7 +32,8 @@ and libcrypto only when it updates.
 finds `libSDL3.so.0` next to itself, so the build folder runs as it is.
 
 **macOS (Apple Silicon):** Xcode command line tools and `brew install sdl3 molten-vk` (or `SDL3_DIR` = SDL3's
-install prefix). The Vulkan renderer runs on Metal through MoltenVK. The launcher is the Linux one (SDL3);
+install prefix). The programs are built for macOS 26 or newer (`MACOSX_DEPLOYMENT_TARGET`).
+The Vulkan renderer runs on Metal through MoltenVK. The launcher is the Linux one (SDL3);
 for updates it uses the system's libcurl, CommonCrypto and Security.framework.
 
 ```

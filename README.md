@@ -53,7 +53,7 @@ without Vulkan drivers) draws the original picture.
 |---|---|
 | **Windows** | `TeamBuddies-<version>-win.zip`, run `TeamBuddiesLauncher.exe`<br>Windows 10/11 64-bit and a Direct3D 11 graphics card.<br>"Windows protected your PC"? Choose **More info → Run anyway** (the programs aren't code-signed). |
 | **Linux**<br>(experimental) | `TeamBuddies-<version>-linux-x86_64.tar.gz`, run `./TeamBuddiesLauncher`<br>x86-64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later), X11 or Wayland; Vulkan drivers for the hardware renderer; the system's libcurl for updates. Not yet tested on Linux hardware. |
-| **Mac**<br>(experimental) | `TeamBuddies-<version>-macos-arm64.tar.gz`, run `./TeamBuddiesLauncher`<br>Apple Silicon (M1 or later) and the macOS version named in the release notes.<br>The build isn't notarized: after unpacking, run `xattr -dr com.apple.quarantine .` once in Terminal in that folder. |
+| **Mac**<br>(experimental) | `TeamBuddies-<version>-macos-arm64.tar.gz`, run `./TeamBuddiesLauncher`<br>Apple Silicon (M1 or later) and macOS 26 or newer.<br>The build isn't notarized: after unpacking, run `xattr -dr com.apple.quarantine .` once in Terminal in that folder. |
 
 ## Online play
 
