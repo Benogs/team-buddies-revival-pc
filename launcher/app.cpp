@@ -820,18 +820,6 @@ static void page_play() {
     keycaps(cx, 456, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
     keycaps(cx + colw, 456, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
     keycaps(cx + 2 * colw, 456, keys_of(BA_SELECT), L"Select", colw);
-
-    text(L"Handy while you play", {cx, 494, cw, 22}, F_LABEL, col::tertiary);
-#ifdef __APPLE__ // macOS keeps F11 for itself, so the game toggles full screen on Option+Return
-    keycaps(cx, 522, {L"Option", L"Return"}, L"Full screen", colw);
-#else
-    keycaps(cx, 522, {L"F11"}, L"Full screen", colw);
-#endif
-    keycaps(cx + colw, 522, {L"F12"}, L"Screenshot", colw);
-    if (!keys_of(BA_FAST).empty()) keycaps(cx + 2 * colw, 522, keys_of(BA_FAST), L"Hold to fast-forward", colw);
-    keycaps(cx, 554, {L"F2", L"F3"}, L"Resolution", colw);
-    keycaps(cx + colw, 554, {L"F6"}, L"Aspect", colw);
-    keycaps(cx + 2 * colw, 554, {L"F4"}, L"Widescreen", colw);
 }
 
 static const struct { int w, h; } kSizes[] = {{960, 720}, {1280, 960}, {1440, 1080}, {1600, 1200}, {1920, 1440},
