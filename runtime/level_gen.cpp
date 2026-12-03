@@ -272,8 +272,8 @@ int level_of(char ch) {
     case '2': case 'x': case 'k': return 2;
     case '1': case 'T': case 'S': case 'F': case 'R': case 'P': return 1;
     case '.': case 't': case 'B': case 'y': case 'z': case 'g': case 's': case 'f': case 'r': case 'p': return 0;
-    case '~': return 4;
-    case 'm': case 'Y': case 'Z': return 5;
+    case '~': case '=': return 4;   // '=': still water, the same cell without its animation record
+    case 'm': case 'n': case 'Y': case 'Z': return 5;   // 'n': a ford without its animation records
     default: return -1;
     }
 }
@@ -290,7 +290,7 @@ std::vector<Kind> look_kinds(char ch) {
     switch (ch) {
     case 's': case 'S': v.push_back(Kind(13, 105)); break;
     case 'f': case 'F': v.push_back(Kind(2, 25)); v.push_back(Kind(2, 15)); v.push_back(Kind(2, 6)); break;
-    case 'm': case 'Y': case 'Z': v.push_back(Kind(12, 32)); break;
+    case 'm': case 'n': case 'Y': case 'Z': v.push_back(Kind(12, 32)); break;
     case '2': case 'x': case 'k': v.push_back(Kind(13, 111)); break;   // plateau tops green, not blue
     default: break;
     }
@@ -1092,6 +1092,22 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
         }
     }
     // cells: the donor's look for the same shape at that height; the pad picture copied at each base
+    // the pad picture under each B: the donor's pad of that quarter, wherever the design puts its own
+    std::map<std::pair<s64, s64>, Buf> pads;
+    for (const std::pair<s64, s64>& bc : bases) {
+        const s64 vi = fdiv(bc.first + 256 + 16384, 512), vj = fdiv(bc.second + 256 + 16384, 512);
+        s64 i0 = -1, j0 = -1;
+        for (const std::pair<const std::pair<s64, s64>, Buf>& kv : d.pads)
+            if ((kv.first.first >= 32) == (bc.first > 0) && (kv.first.second >= 32) == (bc.second > 0)) {
+                if (i0 < 0 || kv.first.first < i0) i0 = kv.first.first;
+                if (j0 < 0 || kv.first.second < j0) j0 = kv.first.second;
+            }
+        for (s64 b = 0; b < 2 && i0 >= 0; b++)
+            for (s64 a = 0; a < 2; a++) {
+                const std::map<std::pair<s64, s64>, Buf>::const_iterator it = d.pads.find(std::make_pair(i0 + a, j0 + b));
+                if (it != d.pads.end()) pads[std::make_pair(vi - 1 + a, vj - 1 + b)] = it->second;
+            }
+    }
     Looks looks;
     looks.d = &d;
     Buf cells;
@@ -1102,8 +1118,8 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
             slope[j][i] = (std::max)((std::max)(hs[0], hs[1]), (std::max)(hs[2], hs[3])) -
                           (std::min)((std::min)(hs[0], hs[1]), (std::min)(hs[2], hs[3]));
             const char ch = g[j / 2][i / 2];
-            const std::map<std::pair<s64, s64>, Buf>::const_iterator pad = d.pads.find(std::make_pair((s64)i, (s64)j));
-            if (pad != d.pads.end() && slope[j][i] == 0 && hs[0] == RAM[0]) cells += pad->second;
+            const std::map<std::pair<s64, s64>, Buf>::const_iterator pad = pads.find(std::make_pair((s64)i, (s64)j));
+            if (pad != pads.end() && slope[j][i] == 0 && hs[0] == RAM[0]) cells += pad->second;
             else if (!look_kinds(ch).empty() && slope[j][i] == 0) cells += looks.flat_look(ch, i * 7 + j * 13);
             else cells += looks.look(hs, level[j][i] == WATER, i * 7 + j * 13);
         }
@@ -1162,7 +1178,7 @@ Buf build(const char* design, const Buf& donor_bytes, bool (*entry)(u32, std::ve
     for (int j = 0; j < 64; j++)
         for (int i = 0; i < 64; i++) {
             const std::map<Buf, Buf>::const_iterator t = d.anims.find(cells.substr((size_t)(28 * (64 * j + i)), 8));
-            if (t == d.anims.end()) continue;
+            if (t == d.anims.end() || g[j / 2][i / 2] == '=' || g[j / 2][i / 2] == 'n') continue;   // still: no record (16 bytes a cell)
             pH(arecs, 64 * j + i);
             arecs += t->second;
             narecs++;
@@ -1307,7 +1323,7 @@ Glyph cut(const Label& L, int line, int k) {
     return g;
 }
 
-std::vector<u16> label(const u16* vram, const u16 (*recs)[7]) {
+std::vector<u16> label(const u16* vram, const u16 (*recs)[7], const char* const words[2]) {
     const Label from[3] = {read_label(vram, recs[0]), read_label(vram, recs[1]), read_label(vram, recs[2])};
     const Label& base = from[1];   // FOOTIE LOOSE: its rim and box, the letters gone
     struct Px { s64 r, a; };       // ramp, alpha 0..256
@@ -1321,20 +1337,42 @@ std::vector<u16> label(const u16* vram, const u16 (*recs)[7]) {
             img[(size_t)(y * LW + x)] = Px{inner ? 256 : is_white(c) ? 512 : ramp(c, lb), 256};
         }
     struct Src { int label, line, k; };   // index in from[], line, letter in the line
-    const char* words[2] = {"FOUR", "FORDS"};
-    for (int row = 0; row < 2; row++) {
-        const s64 top = base.lines[row][0], th = base.lines[row][1] - top + 1 + 4;
+    // the letters the three labels have (each letter from one place, so the same look wherever it is used)
+    static const struct { char c; Src s; } LETTERS[] = {
+        {'F', {1, 0, 0}}, {'O', {1, 1, 1}}, {'S', {1, 1, 3}}, {'E', {1, 0, 5}}, {'T', {1, 0, 3}}, {'I', {1, 0, 4}},
+        {'L', {1, 1, 0}}, {'U', {0, 1, 5}}, {'R', {0, 1, 4}}, {'A', {0, 1, 1}}, {'N', {0, 1, 2}}, {'M', {0, 1, 6}},
+        {'P', {0, 0, 3}}, {'D', {2, 1, 0}}, {'G', {2, 1, 2}}, {'H', {2, 0, 0}}};
+    if (!words[0] || !*words[0]) fail("the name has no letters");
+    const int rows = words[1] && *words[1] ? 2 : 1;   // one word: one line, half way between the two
+    for (int row = 0; row < rows; row++) {
+        const s64 th = base.lines[row][1] - base.lines[row][0] + 1 + 4;
+        const s64 top = rows == 2 ? base.lines[row][0] : fdiv(base.lines[0][0] + base.lines[1][1] + 5 - th, 2);
         std::vector<Glyph> gs;
+        std::vector<s64> tws;   // each letter's width: scaled to the line's height
         s64 width = -1;
         for (const char* p = words[row]; *p; p++) {
-            const Src s = *p == 'F' ? Src{1, 0, 0} : *p == 'O' ? Src{1, 1, 1} : *p == 'S' ? Src{1, 1, 3}
-                        : *p == 'U' ? Src{0, 1, 5} : *p == 'R' ? Src{0, 1, 4} : Src{2, 1, 0};   // D
-            gs.push_back(cut(from[s.label], s.line, s.k));
-            width += std::max<s64>(1, round_div(gs.back().w * th, gs.back().h)) - 1;
+            const Src* s = nullptr;
+            for (const auto& l : LETTERS)
+                if (l.c == *p) s = &l.s;
+            if (!s) fail(std::string("the game's labels have no letter '") + *p + "'");
+            gs.push_back(cut(from[s->label], s->line, s->k));
+            tws.push_back(std::max<s64>(1, round_div(gs.back().w * th, gs.back().h)));
+            width += tws.back() - 1;
+        }
+        const s64 room = LW - 10;   // inside the rim
+        if (width * 3 > room * 5) fail(std::string("the word ") + words[row] + " is too long for the label");
+        if (width > room) {   // a long word: its letters narrower (60 % at the least), the same height
+            s64 w2 = -1;
+            for (s64& tw : tws) {
+                tw = std::max<s64>(1, (tw - 1) * room / width) + 1;
+                w2 += tw - 1;
+            }
+            width = w2;
         }
         s64 x0 = fdiv(LW - width, 2);
-        for (const Glyph& g : gs) {   // scaled to the line's height: 4 x 4 samples a texel, laid over what is there
-            const s64 tw = std::max<s64>(1, round_div(g.w * th, g.h));
+        for (size_t gi = 0; gi < gs.size(); gi++) {   // 4 x 4 samples a texel, laid over what is there
+            const Glyph& g = gs[gi];
+            const s64 tw = tws[gi];
             for (s64 ty = 0; ty < th; ty++)
                 for (s64 tx = 0; tx < tw; tx++) {
                     s64 n = 0, sum = 0;
@@ -1451,24 +1489,46 @@ s64 isqrt(s64 x) {   // floor of the square root, x >= 0
     return r;
 }
 
+// a level's ground art: its ground TIM (4-bit, 16-colour palettes), its .PND and the vertex light (of 128)
+struct GroundArt {
+    Parts parts;
+    const Buf* tim;
+    Pnd pnd;
+    s64 cw, ch, io, iw, ih;   // palette width, palettes, the image's offset, texels across and down
+    std::vector<s64> light;   // 65 x 65
+    explicit GroundArt(const Buf& level)
+        : parts(unpack(level, "the level")), tim(&parts[part(parts, ".TIM")].data), pnd(parts[part(parts, ".PND")].data) {
+        const Buf& t = *tim;
+        if (pnd.w != 65 || pnd.h != 65) fail("the level: not 64 x 64 cells");
+        if (rd32(t, 0, "TIM") != 0x10 || rd32(t, 4, "TIM") != 8) fail("the level: the ground is not a 4-bit TIM");
+        const s64 clen = rd32(t, 8, "TIM");
+        cw = rd16(t, 16, "TIM"); ch = rd16(t, 18, "TIM"); io = 8 + clen;
+        iw = 4 * rd16(t, io + 8, "TIM"); ih = rd16(t, io + 10, "TIM");
+        if (cw != 16 || clen < 12 + 2 * cw * ch) fail("the level: the ground TIM has no 16-colour palettes");
+        need(t, io + 12, iw * ih / 2, "TIM");
+        light.assign(65 * 65, 0);
+        for (s64 j = 0; j < 65; j++)
+            for (s64 i = 0; i < 65; i++) {
+                const s64 hx = -64 * (pnd.height(std::min<s64>(64, i + 1), j) - pnd.height(std::max<s64>(0, i - 1), j));
+                const s64 hz = -64 * (pnd.height(i, std::min<s64>(64, j + 1)) - pnd.height(i, std::max<s64>(0, j - 1)));
+                const s64 n = isqrt(hx * hx + 512 * 512 + hz * hz), dot = std::max<s64>(0, -hx * 1926 + 512 * 2792 - hz * 2296);
+                light[(size_t)(j * 65 + i)] = (55 * 4096 * n + 73 * dot) / (4096 * n);
+            }
+    }
+    GroundArt(const GroundArt&) = delete;
+    GroundArt& operator=(const GroundArt&) = delete;
+    u16 texel(s64 pal, s64 tx, s64 v) const {   // texel (tx, v) in palette pal
+        if (pal >= ch) fail("the level: a cell's palette is past the TIM's");
+        if (tx >= iw || v >= ih) fail("the level: a cell's texture is outside the ground TIM");
+        const s64 byte = (u8)(*tim)[(size_t)(io + 12 + v * (iw / 2) + tx / 2)];
+        return (u16)rd16(*tim, 20 + 2 * (pal * cw + (tx & 1 ? byte >> 4 : byte & 15)), "TIM");
+    }
+};
+
 std::vector<u16> ground(const Buf& level) {
-    const Parts parts = unpack(level, "Four Fords");
-    const Buf& tim = parts[part(parts, ".TIM")].data;
-    const Pnd pnd(parts[part(parts, ".PND")].data);
-    if (pnd.w != 65 || pnd.h != 65) fail("Four Fords: not 64 x 64 cells");
-    if (rd32(tim, 0, "TIM") != 0x10 || rd32(tim, 4, "TIM") != 8) fail("Four Fords: the ground is not a 4-bit TIM");
-    const s64 clen = rd32(tim, 8, "TIM"), cw = rd16(tim, 16, "TIM"), ch = rd16(tim, 18, "TIM"), io = 8 + clen;
-    const s64 iw = 4 * rd16(tim, io + 8, "TIM"), ih = rd16(tim, io + 10, "TIM");   // in texels
-    if (cw != 16 || clen < 12 + 2 * cw * ch) fail("Four Fords: the ground TIM has no 16-colour palettes");
-    need(tim, io + 12, iw * ih / 2, "TIM");
-    std::vector<s64> light(65 * 65);
-    for (s64 j = 0; j < 65; j++)
-        for (s64 i = 0; i < 65; i++) {
-            const s64 hx = -64 * (pnd.height(std::min<s64>(64, i + 1), j) - pnd.height(std::max<s64>(0, i - 1), j));
-            const s64 hz = -64 * (pnd.height(i, std::min<s64>(64, j + 1)) - pnd.height(i, std::max<s64>(0, j - 1)));
-            const s64 n = isqrt(hx * hx + 512 * 512 + hz * hz), dot = std::max<s64>(0, -hx * 1926 + 512 * 2792 - hz * 2296);
-            light[(size_t)(j * 65 + i)] = (55 * 4096 * n + 73 * dot) / (4096 * n);
-        }
+    const GroundArt art(level);
+    const Pnd& pnd = art.pnd;
+    const std::vector<s64>& light = art.light;
     std::vector<Buf> cells;
     for (s64 j = 0; j < 64; j++)
         for (s64 i = 0; i < 64; i++) cells.push_back(pnd.cell(i, j));
@@ -1494,7 +1554,6 @@ std::vector<u16> ground(const Buf& level) {
             const s64 U[4] = {u0, u0 + d[0], u0 + d[2], u0 + d[0] + d[2]}, V[4] = {v0, v0 + d[1], v0 + d[3], v0 + d[1] + d[3]};
             const s64 L[4] = {light[(size_t)(j * 65 + i)], light[(size_t)(j * 65 + i + 1)], light[(size_t)((j + 1) * 65 + i)],
                               light[(size_t)((j + 1) * 65 + i + 1)]};
-            if (pal >= ch) fail("Four Fords: a cell's palette is past the TIM's");
             for (s64 sy = 0; sy < 10; sy++) {
                 const s64 y = 639 - (j * 10 + sy) - 80;   // north up, rows 80 .. 559 of the 640
                 if (y < 0 || y >= PH) continue;
@@ -1505,10 +1564,7 @@ std::vector<u16> ground(const Buf& level) {
                     for (int k = 0; k < 4; k++) { u += U[k] * w[k]; v += V[k] * w[k]; l += L[k] * w[k]; }
                     u = fdiv(u, S * S) & 255;
                     v = fdiv(v, S * S) & 255;
-                    const s64 tx = col + u;
-                    if (tx >= iw || v >= ih) fail("Four Fords: a cell's texture is outside the ground TIM");
-                    const s64 byte = (u8)tim[(size_t)(io + 12 + v * (iw / 2) + tx / 2)];
-                    const u16 t = (u16)rd16(tim, 20 + 2 * (pal * cw + (tx & 1 ? byte >> 4 : byte & 15)), "TIM");
+                    const u16 t = art.texel(pal, col + u, v);
                     u16 o = 0;
                     for (int k = 0; k < 3; k++) o = (u16)(o | std::min<s64>(31, chan(t, k) * l / (S * S * 128)) << (5 * k));
                     p[(size_t)(y * PW + i * 10 + sx)] = o;
@@ -1518,32 +1574,352 @@ std::vector<u16> ground(const Buf& level) {
     return p;
 }
 
-struct Letter { int from; s64 x0, y0, x1, y1, n, dy; };   // picture (0 Quarry, 1 FLOG RAW, 2 HOT DOGGIE), body box, pixels, bounce
+// The level's objects for perspective(): each .PND object (+0 model, +4 x / 64, +6 height / 64, +8 z / 64 from the
+// north edge, +14 turn in 4096ths about the up axis) as world triangles of its model, MDL.BND <name>.LOD (ENG
+// 8009C508 / 8009C8F4), its first level of detail. A .LOD: char[32] name, u16 levels, u16 flags, then the levels: u32
+// header length, u16 ?, u16 parts. A part: u32 length, u32 w0, w1 (its place in the model, ENG 800AF284: angles of
+// 4096 a turn in w0's bytes 2, 1, 0 x 16, made R = Rz Ry Rx of their negatives (800AE990); 13-bit signed offsets),
+// u8 r, g, b at +12, the TIM's name at +32 (char[8]; "no_tex!": flat in r, g, b), then u32 size and its draw stream
+// (ENG 800AFBF8): u32 words, 6-bit fields f0..f3; bit 31 clear: 40 bytes, three vertices into slots f0..f2 (s16 x, y
+// at +4, +8, +12, z at +36, +16, +18); set: a triangle on slots f0..f2 or a quad (f3 set: triangles 0 1 2, 1 3 2),
+// bit 30: textured, u, v bytes at +4 (12 bytes, else 4). The game's RAM has y down: world = (x, -y, z). Integers
+// only: sines from a Taylor series in 1/2^28, rotations in 1/16384. A model or TIM that is missing or does not read
+// leaves the objects out (the ground is still drawn).
+s64 isin(s64 a) {   // sin(a / 4096 of a turn) in 1/16384
+    a &= 4095;
+    const s64 sg = a >= 2048 ? -1 : 1;
+    a &= 2047;
+    if (a > 1024) a = 2048 - a;
+    const s64 x = a * 2 * 843314857 / 4096, x2 = (x * x) >> 28;   // pi in 1/2^28: 843314857
+    s64 term = x, sum = x;
+    for (s64 k = 1; k <= 6; k++) {
+        term = fdiv(-term * x2, (2 * k) * (2 * k + 1) * ((s64)1 << 28));
+        sum += term;
+    }
+    return sg * ((sum + 8192) >> 14);
+}
+s64 icos(s64 a) { return isin(a + 1024); }
 
-// Four Fords from above (no pads) with FOUR over FORDS in the game's letters (see level_gen.h)
-std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3]) {
+struct M3 { s64 m[3][3]; };
+M3 mmul(const M3& a, const M3& b) {
+    M3 r;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) r.m[i][j] = fdiv(a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j] + 8192, 16384);
+    return r;
+}
+s64 sbits(s64 v, int n) { v &= ((s64)1 << n) - 1; return v >> (n - 1) ? v - ((s64)1 << n) : v; }
+
+struct MTim { const Buf* b; s64 io, iw, ih; };   // a 4-bit model TIM: its image's offset, texels across and down
+struct MTri { s64 p[3][3], uv[3][2], tim, rgb[3]; };   // world corners, texels, TIM (-1: flat), colour
+
+void lod_tris(const Buf& b, const M3& ro, const s64 pos[3], const std::map<Buf, s64>& timix, std::vector<MTri>& out) {
+    if (rd16(b, 32, "LOD") == 0) return;
+    const s64 hlen = rd32(b, 36, "LOD"), nparts = rd16(b, 42, "LOD");
+    s64 p = 36 + hlen;
+    for (s64 k = 0; k < nparts; k++) {
+        const s64 plen = rd32(b, p, "LOD");
+        const s64 w0 = rd32(b, p + 4, "LOD"), w1 = rd32(b, p + 8, "LOD");
+        const s64 rgb[3] = {rd8(b, p + 12, "LOD"), rd8(b, p + 13, "LOD"), rd8(b, p + 14, "LOD")};
+        need(b, p + 32, 8, "LOD");
+        const std::map<Buf, s64>::const_iterator ti = timix.find(upper(stem(slice(b, p + 32, p + 40))) + ".TIM");
+        const s64 tim = ti == timix.end() ? -1 : ti->second;
+        const s64 dsize = rd32(b, p + plen, "LOD"), s0 = p + plen + 4;
+        need(b, s0, dsize, "LOD");
+        const s64 ax = -(((w0 >> 16) & 255) << 4) & 4095, ay = -(((w0 >> 8) & 255) << 4) & 4095, az = -((w0 & 255) << 4) & 4095;
+        const M3 rx = {{{16384, 0, 0}, {0, icos(ax), -isin(ax)}, {0, isin(ax), icos(ax)}}};
+        const M3 ry = {{{icos(ay), 0, isin(ay)}, {0, 16384, 0}, {-isin(ay), 0, icos(ay)}}};
+        const M3 rz = {{{icos(az), -isin(az), 0}, {isin(az), icos(az), 0}, {0, 0, 16384}}};
+        const M3 m = mmul(ro, mmul(rz, mmul(ry, rx)));
+        const s64 t[3] = {sbits(((w0 >> 30) & 1) << 12 | ((w0 >> 24) & 63) << 6 | w1 >> 26, 13), sbits(w1 >> 13, 13), sbits(w1, 13)};
+        s64 tw[3];
+        for (int i = 0; i < 3; i++) tw[i] = fdiv(ro.m[i][0] * t[0] + ro.m[i][1] * t[1] + ro.m[i][2] * t[2] + 8192, 16384) + pos[i];
+        s64 slot[64][3];
+        bool full[64] = {};
+        for (s64 s = s0; s + 4 <= s0 + dsize;) {
+            const s64 cmd = rd32(b, s, "LOD");
+            if (cmd == 0) break;
+            const s64 f[4] = {cmd & 63, cmd >> 6 & 63, cmd >> 12 & 63, cmd >> 18 & 63};
+            if (!(cmd >> 31)) {
+                need(b, s, 40, "LOD");
+                const s64 v[3][3] = {{rds16(b, s + 4, ""), rds16(b, s + 6, ""), rds16(b, s + 36, "")},
+                                     {rds16(b, s + 8, ""), rds16(b, s + 10, ""), rds16(b, s + 16, "")},
+                                     {rds16(b, s + 12, ""), rds16(b, s + 14, ""), rds16(b, s + 18, "")}};
+                for (int q = 0; q < 3; q++) {
+                    for (int i = 0; i < 3; i++)
+                        slot[f[q]][i] = fdiv(m.m[i][0] * v[q][0] + m.m[i][1] * v[q][1] + m.m[i][2] * v[q][2] + 8192, 16384) + tw[i];
+                    slot[f[q]][1] = -slot[f[q]][1];   // world y up
+                    full[f[q]] = true;
+                }
+                s += 40;
+                continue;
+            }
+            const int n = f[3] ? 4 : 3;
+            for (int q = 0; q < n; q++)
+                if (!full[f[q]]) fail("LOD: a polygon on an empty slot");
+            s64 uv[4][2] = {};
+            const bool tex = (cmd >> 30 & 1) && tim >= 0;
+            if (cmd >> 30 & 1) {
+                for (int q = 0; q < n; q++) { uv[q][0] = rd8(b, s + 4 + 2 * q, "LOD"); uv[q][1] = rd8(b, s + 5 + 2 * q, "LOD"); }
+                s += 12;
+            } else s += 4;
+            static const int sets[2][3] = {{0, 1, 2}, {1, 3, 2}};
+            for (int h = 0; h < n - 2; h++) {
+                MTri tr;
+                for (int q = 0; q < 3; q++) {
+                    const int c = sets[h][q];
+                    for (int i = 0; i < 3; i++) tr.p[q][i] = slot[f[c]][i];
+                    tr.uv[q][0] = uv[c][0]; tr.uv[q][1] = uv[c][1];
+                }
+                for (int i = 0; i < 3; i++) tr.rgb[i] = rgb[i];
+                tr.tim = tex ? tim : -1;
+                out.push_back(tr);
+            }
+        }
+        p = s0 + (dsize & ~(s64)1);
+    }
+}
+
+// ts: TIM.BND's parts, which tims point into
+std::vector<MTri> level_models(const GroundArt& art, Parts& ts, std::vector<MTim>& tims) {
+    std::vector<MTri> tris;
+    try {
+        std::map<Buf, const Buf*> mdl;
+        const Parts ms = unpack(art.parts[part(art.parts, "MDL.BND")].data, "MDL.BND");
+        for (const Part& q : ms) mdl[upper(stem(q.name))] = &q.data;
+        ts = unpack(art.parts[part(art.parts, "TIM.BND")].data, "TIM.BND");
+        std::map<Buf, s64> timix;
+        for (const Part& q : ts) {
+            const Buf& t = q.data;
+            if (rd32(t, 0, "TIM") != 0x10 || rd32(t, 4, "TIM") != 8 || rd16(t, 16, "TIM") < 16) continue;   // 4-bit, a palette
+            const s64 io = 8 + rd32(t, 8, "TIM"), iw = 4 * rd16(t, io + 8, "TIM"), ih = rd16(t, io + 10, "TIM");
+            need(t, io + 12, iw * ih / 2, "TIM");
+            timix[upper(stem(q.name))] = (s64)tims.size();
+            tims.push_back(MTim{&q.data, io, iw, ih});
+        }
+        const Pnd& pnd = art.pnd;
+        const Buf& b = *pnd.b;
+        for (s64 k = 0; k < pnd.objects; k++) {
+            const s64 o = pnd.obj_at + 20 * k;
+            need(b, o, 20, "PND objects");
+            const s64 m = rd16(b, o, "");
+            if (m >= pnd.models) fail("PND: an object's model is past the list");
+            const std::map<Buf, const Buf*>::const_iterator it = mdl.find(upper(stem(slice(b, 12 + 32 * m, 44 + 32 * m))) + ".LOD");
+            if (it == mdl.end()) continue;
+            const s64 a = rds16(b, o + 14, "");
+            const M3 ro = {{{icos(a), 0, isin(a)}, {0, 16384, 0}, {-isin(a), 0, icos(a)}}};
+            const s64 pos[3] = {((s64)rd16(b, o + 4, "") << 6) - 16384, -64 * rds16(b, o + 6, ""), 16384 - ((s64)rd16(b, o + 8, "") << 6)};
+            lod_tris(*it->second, ro, pos, timix, tris);
+        }
+    } catch (const Fail&) {
+        tris.clear();
+        tims.clear();
+    }
+    return tris;
+}
+
+// The ground seen through a camera (LevelView, level_gen.h), drawn at 1280 x 960 and averaged 2 x 2. Each cell is two
+// triangles split on the game's diagonal (byte 24 set: corners 1 and 2, else 0 and 3; corners 0..3 = (i, j),
+// (i + 1, j), (i, j + 1), (i + 1, j + 1)), projected with integers only: camera axes in 1/16384, screen positions in
+// 1/16 pixel, a z-buffer of 1/z and the place in the cell (fi, fj in 1/1024) interpolated in 1/z (perspective
+// correct). Each sample is then textured and lit as ground() does at that place. Triangles nearer than 256 or
+// larger than 2048 samples across are left out (none for k_map48_view). Then the level's objects (level_models) in
+// the same z-buffer: both sides of each triangle, lit as the ground by its normal turned to the camera; textured
+// ones take the texel (u, v interpolated in 1/z; texel 0 is see-through) x colour / 128, flat ones colour / 8.
+std::vector<u16> perspective(const Buf& level, const LevelView& view) {
+    const GroundArt art(level);
+    const Pnd& pnd = art.pnd;
+    const s64 SW = 1280, SH = 960, Q = 16384;
+    const s64 e[3] = {view.eye[0], view.eye[1], view.eye[2]};
+    const s64 fw[3] = {(s64)view.at[0] - e[0], (s64)view.at[1] - e[1], (s64)view.at[2] - e[2]};
+    const s64 fl = isqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]), rl = isqrt(fw[0] * fw[0] + fw[2] * fw[2]);
+    if (rl == 0 || view.focal <= 0) fail("the camera: looking straight up or down, or no focal length");
+    const s64 F[3] = {fw[0] * Q / fl, fw[1] * Q / fl, fw[2] * Q / fl};   // forward
+    const s64 Rt[3] = {fw[2] * Q / rl, 0, -fw[0] * Q / rl};              // right (level)
+    const s64 U[3] = {(F[1] * Rt[2] - F[2] * Rt[1]) / Q, (F[2] * Rt[0] - F[0] * Rt[2]) / Q, (F[0] * Rt[1] - F[1] * Rt[0]) / Q};
+    const s64 focal = 2 * (s64)view.focal * 16;                          // at 1280 x 960, in 1/16 pixel
+    struct V { s64 x, y, q; bool ok; };
+    std::vector<V> vs(65 * 65);
+    for (s64 j = 0; j < 65; j++)
+        for (s64 i = 0; i < 65; i++) {
+            const s64 p[3] = {i * 512 - 16384 - e[0], 64 * pnd.height(i, j) - e[1], j * 512 - 16384 - e[2]};
+            const s64 cx = p[0] * Rt[0] + p[1] * Rt[1] + p[2] * Rt[2];
+            const s64 cy = p[0] * U[0] + p[1] * U[1] + p[2] * U[2];
+            const s64 cz = p[0] * F[0] + p[1] * F[1] + p[2] * F[2];
+            V& v = vs[(size_t)(j * 65 + i)];
+            v.ok = cz >= 256 * Q;
+            if (!v.ok) continue;
+            v.x = SW * 8 + fdiv(focal * cx, cz);
+            v.y = SH * 8 - fdiv(focal * cy, cz);
+            v.q = ((s64)1 << 38) / cz;   // 2^24 / z
+        }
+    std::vector<s64> depth((size_t)(SW * SH), 0);   // 2^8 x interpolated 2^24 / z; 0 = no ground
+    std::vector<int32_t> at((size_t)(SW * SH), -1);     // cell j * 64 + i
+    std::vector<u16> fi((size_t)(SW * SH)), fj((size_t)(SW * SH));
+    auto edge = [](const V& a, const V& b, s64 x, s64 y) { return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); };
+    for (s64 j = 0; j < 64; j++)
+        for (s64 i = 0; i < 64; i++) {
+            const V* c[4] = {&vs[(size_t)(j * 65 + i)], &vs[(size_t)(j * 65 + i + 1)], &vs[(size_t)((j + 1) * 65 + i)],
+                             &vs[(size_t)((j + 1) * 65 + i + 1)]};
+            static const int split03[2][3] = {{0, 1, 3}, {0, 3, 2}}, split12[2][3] = {{0, 1, 2}, {1, 3, 2}};
+            const int (*tris)[3] = pnd.cell(i, j)[24] ? split12 : split03;
+            for (int t = 0; t < 2; t++) {
+                const int k0 = tris[t][0], k1 = tris[t][1], k2 = tris[t][2];
+                const V &a = *c[k0], &b = *c[k1], &d = *c[k2];
+                if (!a.ok || !b.ok || !d.ok) continue;
+                s64 area = edge(a, b, d.x, d.y);
+                if (area == 0) continue;
+                const s64 sg = area < 0 ? -1 : 1;
+                area *= sg;
+                const s64 x0 = std::max<s64>(0, fdiv(std::min({a.x, b.x, d.x}) - 8, 16)),
+                          x1 = std::min<s64>(SW - 1, fdiv(std::max({a.x, b.x, d.x}) - 8, 16) + 1),
+                          y0 = std::max<s64>(0, fdiv(std::min({a.y, b.y, d.y}) - 8, 16)),
+                          y1 = std::min<s64>(SH - 1, fdiv(std::max({a.y, b.y, d.y}) - 8, 16) + 1);
+                if (x1 - x0 > 2048 || y1 - y0 > 2048) continue;
+                const s64 di[4] = {0, 1, 0, 1}, dj[4] = {0, 0, 1, 1};
+                for (s64 y = y0; y <= y1; y++)
+                    for (s64 x = x0; x <= x1; x++) {
+                        const s64 px = x * 16 + 8, py = y * 16 + 8;
+                        const s64 w0 = sg * edge(b, d, px, py), w1 = sg * edge(d, a, px, py), w2 = sg * edge(a, b, px, py);
+                        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                        const s64 q0 = w0 * a.q, q1 = w1 * b.q, q2 = w2 * d.q, den = q0 + q1 + q2;
+                        if (den <= 0) continue;
+                        const s64 z = (den << 8) / area;
+                        const size_t o = (size_t)(y * SW + x);
+                        if (z <= depth[o]) continue;
+                        depth[o] = z;
+                        at[o] = (int32_t)(j * 64 + i);
+                        fi[o] = (u16)(((q0 * di[k0] + q1 * di[k1] + q2 * di[k2]) << 10) / den);
+                        fj[o] = (u16)(((q0 * dj[k0] + q1 * dj[k1] + q2 * dj[k2]) << 10) / den);
+                    }
+            }
+        }
+    Parts tparts;
+    std::vector<MTim> tims;
+    const std::vector<MTri> tris = level_models(art, tparts, tims);
+    std::vector<u16> mc(tris.empty() ? 0 : (size_t)(SW * SH));   // an object's sample (at = -2)
+    for (const MTri& t : tris) {
+        V v[3];
+        bool ok = true;
+        for (int k = 0; k < 3; k++) {
+            const s64 p[3] = {t.p[k][0] - e[0], t.p[k][1] - e[1], t.p[k][2] - e[2]};
+            const s64 cz = p[0] * F[0] + p[1] * F[1] + p[2] * F[2];
+            if (cz < 256 * Q) { ok = false; break; }
+            v[k].x = SW * 8 + fdiv(focal * (p[0] * Rt[0] + p[1] * Rt[1] + p[2] * Rt[2]), cz);
+            v[k].y = SH * 8 - fdiv(focal * (p[0] * U[0] + p[1] * U[1] + p[2] * U[2]), cz);
+            v[k].q = ((s64)1 << 38) / cz;
+        }
+        if (!ok) continue;
+        const s64 a[3] = {t.p[1][0] - t.p[0][0], t.p[1][1] - t.p[0][1], t.p[1][2] - t.p[0][2]};
+        const s64 b[3] = {t.p[2][0] - t.p[0][0], t.p[2][1] - t.p[0][1], t.p[2][2] - t.p[0][2]};
+        s64 nv[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+        const s64 nl = isqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
+        if (nl == 0) continue;
+        if (nv[0] * (t.p[0][0] - e[0]) + nv[1] * (t.p[0][1] - e[1]) + nv[2] * (t.p[0][2] - e[2]) > 0)
+            for (s64& c : nv) c = -c;
+        const s64 lt = (55 * 4096 * nl + 73 * std::max<s64>(0, -nv[0] * 1926 + nv[1] * 2792 - nv[2] * 2296)) / (4096 * nl);
+        s64 area = edge(v[0], v[1], v[2].x, v[2].y);
+        if (area == 0) continue;
+        const s64 sg = area < 0 ? -1 : 1;
+        area *= sg;
+        const s64 x0 = std::max<s64>(0, fdiv(std::min({v[0].x, v[1].x, v[2].x}) - 8, 16)),
+                  x1 = std::min<s64>(SW - 1, fdiv(std::max({v[0].x, v[1].x, v[2].x}) - 8, 16) + 1),
+                  y0 = std::max<s64>(0, fdiv(std::min({v[0].y, v[1].y, v[2].y}) - 8, 16)),
+                  y1 = std::min<s64>(SH - 1, fdiv(std::max({v[0].y, v[1].y, v[2].y}) - 8, 16) + 1);
+        if (x1 - x0 > 2048 || y1 - y0 > 2048) continue;
+        const MTim* tm = t.tim >= 0 ? &tims[(size_t)t.tim] : nullptr;
+        for (s64 y = y0; y <= y1; y++)
+            for (s64 x = x0; x <= x1; x++) {
+                const s64 px = x * 16 + 8, py = y * 16 + 8;
+                const s64 w0 = sg * edge(v[1], v[2], px, py), w1 = sg * edge(v[2], v[0], px, py), w2 = sg * edge(v[0], v[1], px, py);
+                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                const s64 q0 = w0 * v[0].q, q1 = w1 * v[1].q, q2 = w2 * v[2].q, den = q0 + q1 + q2;
+                if (den <= 0) continue;
+                const s64 z = (den << 8) / area;
+                const size_t o = (size_t)(y * SW + x);
+                if (z <= depth[o]) continue;
+                u16 col = 0;
+                if (tm) {
+                    const s64 u = std::min(tm->iw - 1, (q0 * t.uv[0][0] + q1 * t.uv[1][0] + q2 * t.uv[2][0]) / den);
+                    const s64 w = std::min(tm->ih - 1, (q0 * t.uv[0][1] + q1 * t.uv[1][1] + q2 * t.uv[2][1]) / den);
+                    const s64 byte = (u8)(*tm->b)[(size_t)(tm->io + 12 + w * (tm->iw / 2) + u / 2)];
+                    const u16 tx = (u16)rd16(*tm->b, 20 + 2 * (u & 1 ? byte >> 4 : byte & 15), "TIM");
+                    if (tx == 0) continue;   // see-through
+                    for (int k = 0; k < 3; k++) col = (u16)(col | std::min<s64>(31, chan(tx, k) * t.rgb[k] * lt / (128 * 128)) << (5 * k));
+                } else
+                    for (int k = 0; k < 3; k++) col = (u16)(col | std::min<s64>(31, t.rgb[k] * lt / (8 * 128)) << (5 * k));
+                depth[o] = z;
+                at[o] = -2;
+                mc[o] = col;
+            }
+    }
+    std::vector<u16> p((size_t)(PW * PH), 0);
+    for (s64 y = 0; y < PH; y++)
+        for (s64 x = 0; x < PW; x++) {
+            s64 sum[3] = {0, 0, 0};
+            for (s64 s = 0; s < 4; s++) {
+                const size_t o = (size_t)((2 * y + s / 2) * SW + 2 * x + s % 2);
+                if (at[o] == -2) {
+                    for (int k = 0; k < 3; k++) sum[k] += chan(mc[o], k);
+                    continue;
+                }
+                if (at[o] < 0) continue;
+                const s64 i = at[o] % 64, j = at[o] / 64, a = fi[o], b = fj[o];
+                const Buf c = pnd.cell(i, j);
+                const s64 tile = rd16(c, 0, "cell");
+                if (tile == 0xFFFF) continue;
+                const s64 u0 = tile & 255, v0 = (u8)c[2], pal = (u8)c[7], col = tile & ~(s64)255;
+                const s64 d[4] = {(int8_t)c[3], (int8_t)c[4], (int8_t)c[5], (int8_t)c[6]};
+                const s64 u = fdiv(u0 * 1024 + d[0] * a + d[2] * b, 1024) & 255, v = fdiv(v0 * 1024 + d[1] * a + d[3] * b, 1024) & 255;
+                const std::vector<s64>& L = art.light;
+                const s64 l = L[(size_t)(j * 65 + i)] * (1024 - a) * (1024 - b) + L[(size_t)(j * 65 + i + 1)] * a * (1024 - b) +
+                              L[(size_t)((j + 1) * 65 + i)] * (1024 - a) * b + L[(size_t)((j + 1) * 65 + i + 1)] * a * b;
+                const u16 t = art.texel(pal, col + u, v);
+                for (int k = 0; k < 3; k++) sum[k] += std::min<s64>(31, chan(t, k) * l / ((s64)1024 * 1024 * 128));
+            }
+            u16 o = 0;
+            for (int k = 0; k < 3; k++) o = (u16)(o | (sum[k] + 2) / 4 << (5 * k));
+            p[(size_t)(y * PW + x)] = o;
+        }
+    return p;
+}
+
+// a letter: picture (0 Quarry, 1 FLOG RAW, 2 HOT DOGGIE), body box, pixels, bounce (its top under its line's)
+struct Letter { char c; int from; s64 x0, y0, x1, y1, n, dy; };
+
+// the map from above (no pads) or through view, with words[0] over words[1] in the game's letters (see level_gen.h)
+std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3], const char* const words[2], const LevelView* view) {
     const std::vector<u16> pic[3] = {picture(*src[0], "entry 367"), picture(*src[1], "entry 375"), picture(*src[2], "entry 380")};
-    std::vector<u16> p = ground(level);
+    std::vector<u16> p = view ? perspective(level, *view) : ground(level);
     // the letters, as the coverage of their white (0 .. 256: black outline .. white), in two lines
-    static const Letter L[6] = {
-        {1, 243, 151, 273, 210, 1144, 1},   // F: FLOG RAW
-        {0, 451, 169, 498, 227, 1935, 1},   // O: QUARRELSOME
-        {0, 96, 169, 144, 229, 1934, 1},    // U
-        {0, 203, 168, 257, 228, 2015, 0},   // R
-        {2, 183, 217, 233, 274, 2081, 2},   // D: HOT DOGGIE
-        {0, 398, 169, 446, 230, 1801, 1},   // S
+    static const Letter L[11] = {
+        {'F', 1, 243, 151, 273, 210, 1144, 1},    // FLOG RAW
+        {'O', 0, 451, 169, 498, 227, 1935, 1},    // QUARRELSOME
+        {'U', 0, 96, 169, 144, 229, 1934, 1},
+        {'R', 0, 203, 168, 257, 228, 2015, 0},
+        {'D', 2, 183, 217, 233, 274, 2081, 2},    // HOT DOGGIE
+        {'S', 0, 398, 169, 446, 230, 1801, 1},
+        {'G', 1, 367, 150, 412, 210, 1745, 0},    // FLOG
+        {'E', 0, 317, 170, 350, 228, 1359, 2},    // QUARRELSOME
+        {'A', 0, 145, 166, 201, 232, 1913, -2},
+        {'L', 0, 357, 169, 393, 227, 1390, 1},
+        {'T', 2, 342, 144, 385, 204, 1354, 1},    // HOT
     };
-    const char* words[2] = {"FOUR", "FORDS"};
-    const s64 TOP[2] = {168, 241}, GAP = 3, M = 3;
+    const int rows = words[1] && *words[1] ? 2 : 1;   // one word: one line, half way between the two
+    const s64 TOP[2] = {rows == 2 ? 168 : 204, 241}, GAP = 3, M = 3;
+    if (!words[0] || !*words[0]) fail("the name has no letters");
     std::vector<s64> cover((size_t)(PW * PH), 0);
-    for (int row = 0; row < 2; row++) {
+    for (int row = 0; row < rows; row++) {
         std::vector<const Letter*> ls;
         s64 width = -GAP;
         for (const char* c = words[row]; *c; c++) {
-            const Letter* l = &L[std::string("FOURDS").find(*c)];
+            const Letter* l = nullptr;
+            for (const Letter& k : L)
+                if (k.c == *c) l = &k;
+            if (!l) fail(std::string("no letter ") + *c + " in the loading pictures");
             ls.push_back(l);
             width += l->x1 - l->x0 + GAP;
         }
+        if (width + 2 * (M + 6) > PW) fail(std::string("the word ") + words[row] + " is too long for the picture");
         s64 x = PW / 2 - fdiv(width, 2);
         for (const Letter* l : ls) {
             const std::vector<Blob> bs = blobs(pic[l->from], l->x0 - M, l->y0 - M, l->x1 + M, l->y1 + M);
@@ -1609,10 +1985,11 @@ bool level_gen(const char* design, const std::vector<u8>& donor, bool (*entry)(u
     return false;
 }
 
-bool level_label(const u16* vram, const u16 (*sprites)[7], std::vector<u16>& out, std::string& err) {
+bool level_label(const u16* vram, const u16 (*sprites)[7], const char* const words[2], std::vector<u16>& out,
+                 std::string& err) {
     err.clear();
     try {
-        out = label(vram, sprites);
+        out = label(vram, sprites, words);
         return true;
     } catch (const Fail& f) {
         err = f.msg;
@@ -1623,12 +2000,30 @@ bool level_label(const u16* vram, const u16 (*sprites)[7], std::vector<u16>& out
     return false;
 }
 
+bool level_label(const u16* vram, const u16 (*sprites)[7], std::vector<u16>& out, std::string& err) {
+    static const char* const four_fords[2] = {"FOUR", "FORDS"};
+    return level_label(vram, sprites, four_fords, out, err);
+}
+
 bool level_loading(const std::vector<u8>& level, const std::vector<u8>& quarry, const std::vector<u8>& flog,
                    const std::vector<u8>& doggie, std::vector<u16>& out, std::string& err) {
+    static const char* const four_fords[2] = {"FOUR", "FORDS"};
+    return level_loading(level, quarry, flog, doggie, four_fords, out, err);
+}
+
+bool level_loading(const std::vector<u8>& level, const std::vector<u8>& quarry, const std::vector<u8>& flog,
+                   const std::vector<u8>& doggie, const char* const words[2], std::vector<u16>& out,
+                   std::string& err) {
+    return level_loading(level, quarry, flog, doggie, words, nullptr, out, err);
+}
+
+bool level_loading(const std::vector<u8>& level, const std::vector<u8>& quarry, const std::vector<u8>& flog,
+                   const std::vector<u8>& doggie, const char* const words[2], const LevelView* view,
+                   std::vector<u16>& out, std::string& err) {
     err.clear();
     try {
         const std::vector<u8>* src[3] = {&quarry, &flog, &doggie};
-        out = loading(Buf(level.begin(), level.end()), src);
+        out = loading(Buf(level.begin(), level.end()), src, words, view);
         return true;
     } catch (const Fail& f) {
         err = f.msg;

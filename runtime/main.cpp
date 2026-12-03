@@ -7,6 +7,7 @@
 #include <sys/resource.h>
 #include "platform_compat.h"
 #endif
+#include "ai_upscale.h"
 #include "psx.h"
 #include <fstream>
 #include <sstream>
@@ -131,6 +132,11 @@ int main(int argc, char** argv) {
     g_ini_path = getenv("TB_INI") ? std::string(getenv("TB_INI")) : g_base_dir + "teambuddies.ini";
     const std::string& ini = g_ini_path;
     settings_load(ini);
+    if (g_settings.ai_disk_cache_clear) { // once: the switch saved back as false
+        ai_up::clear_disk();
+        g_settings.ai_disk_cache_clear = false;
+        settings_save(ini);
+    }
 #ifdef _WIN32
     // release builds have no console; log_level >= 2 opens one for the live log
     if (g_settings.log_level >= 2 && !getenv("TB_HIDDEN") && AllocConsole()) { FILE* f; freopen_s(&f, "CONOUT$", "w", stdout); }

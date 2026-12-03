@@ -50,10 +50,12 @@ struct Settings {
     bool hd_text = true;       // the game's letters drawn from smooth high-resolution reconstructions (hardware renderer)
     bool fmv_sharp = true;     // fmv_filter = sharp: movies deblocked and scaled with sharp edges (hardware renderer)
     int xbr_cache_mb = 64;     // video memory for textures xBR redrew, kept instead of redrawn every frame; 0 = off
+    int ai_disk_cache_mb = 256;       // disk for pictures texture_filtering = ai redrew (aicache/), 0 = off
+    bool ai_disk_cache_clear = false; // true: aicache/ emptied once at start (then saved as false)
     bool true_color = true;    // skip 15-bit dithering in the hardware renderer
     double cpu_cpi = 2.0;      // emulated CPU cycles per instruction (lower = faster CPU)
     int volume = 100;          // percent, up to 200: above 100 is louder than the original (peaks softened)
-    bool smooth_sound = false; // cubic instead of linear sample interpolation, for the speakers only (spu.cpp)
+    bool smooth_sound = true;  // cubic instead of linear sample interpolation, for the speakers only (spu.cpp)
     bool multitap = false;     // emulate a multitap in port 1 (4 players)
     bool vibration = true;     // controller rumble
     bool analog_stick = true;  // the pad is a DualShock in analog mode: the left stick steers in any direction

@@ -329,15 +329,16 @@ struct HwRenderer : Renderer {
 
     // the cell for this primitive's texels (drawn at the next flush when new or out of date); false: xBR runs per
     // pixel (cache off, too big, no room, texels that keep changing, this frame's drawing spent). rect: a rectangle
-    // (sprite), which texture_filtering = ai redraws (xc_ai); 15-bit ones get a cell only once their AI picture is in
+    // (sprite); texture_filtering = ai redraws every cell's texels (xc_ai), rectangles and polygons; 15-bit ones (only
+    // rectangles) get a cell only once their AI picture is in
     bool xc_cell(const GpuDrawState& st, u32 box, u32& cell, bool rect) {
         if (xc_mb != g_settings.xbr_cache_mb || xc_scale != S) xc_setup(g_settings.xbr_cache_mb);
         if (!xc_side) return false;
         const int pw = ((int)((box >> 16) & 255) - (int)(box & 255) + 1) * S, ph = ((int)(box >> 24) - (int)((box >> 8) & 255) + 1) * S;
         // too big: over a quarter of the atlas side; a rectangle texture_filtering = ai redraws (a picture, at most
         // 256x256 texels) up to the whole side, so it still gets its cell (and its AI picture) at scales 6-8
-        const bool ai = rect && g_settings.texture_filter == TEX_AI;
-        const int most = ai ? xc_side : xc_side / 4;
+        const bool ai = g_settings.texture_filter == TEX_AI;
+        const int most = ai && rect ? xc_side : xc_side / 4;
         if (pw <= 0 || ph <= 0 || pw > most || ph > most) { xc_n.miss++; return false; }
         const u32 win = st.tex_mask_x | (st.tex_mask_y << 5) | (st.tex_off_x << 10) | (st.tex_off_y << 15);
         const XcKey k = {((u32)st.texpage & 0x19F) | (u32)st.clut << 16, win, box};
@@ -407,7 +408,14 @@ struct HwRenderer : Renderer {
     // still for AI_STABLE frames; when the picture comes back it is uploaded into the primitive's cell, over the xBR
     // drawing. Pictures are found again by a hash of their texels (other places in VRAM, the cache emptied). Not
     // redrawn: texels the GPU drew (shadow does not have them: ai_gpu), texture windows, pictures over 256x256 texels.
+    // A picture is padded with its own edge repeated: a polygon's texels wrapped around brought the far edge's colour
+    // into the near edge (ground tiles are cut along their diagonal, cliff on one side, grass on the other).
     enum { AI_NEW, AI_HASHED, AI_ASKED, AI_SHOWN, AI_NO };
+    // why a picture is not redrawn (log_level 2): S < 2, texture window, too big, texels / CLUT drawn by the GPU,
+    // all transparent, no picture (the AI failed or it came back in another size)
+    enum { NO_SCALE, NO_WINDOW, NO_BIG, NO_GPU, NO_CLUT, NO_EMPTY, NO_FAILED, NO_COUNT };
+    long long ai_no[NO_COUNT] = {};
+    int ai_why = NO_EMPTY; // set by ai_texels when it returns false
     static const int AI_STABLE = 10;
     u8 ai_gpu[64][32] = {};  // per 32x8 VRAM pixels: drawn by the GPU since the CPU last wrote all of it
     std::vector<u32> ai_px;  // a picture's texels; an AI picture at S
@@ -435,10 +443,12 @@ struct HwRenderer : Renderer {
         const int depth = std::min(2, (st.texpage >> 7) & 3), sh = depth == 0 ? 2 : depth == 1 ? 1 : 0;
         const int tpx = (st.texpage & 15) * 64, tpy = ((st.texpage >> 4) & 1) * 256;
         const int cx = (st.clut & 63) * 16, cy = (st.clut >> 6) & 511;
-        if ((st.tex_mask_x | st.tex_mask_y) || w * h > ai_up::MAX_TEXELS) return false;
-        if (ai_drawn(tpx + (u0 >> sh), tpy + v0, tpx + ((u0 + w - 1) >> sh), tpy + v0 + h - 1)) return false;
-        if (depth < 2 && ai_drawn(cx, cy, cx + (depth == 0 ? 15 : 255), cy)) return false;
         const int P = ai_up::PAD, W = w + 2 * P, H = h + 2 * P;
+        if (st.tex_mask_x | st.tex_mask_y) { ai_why = NO_WINDOW; return false; }
+        if (w * h > ai_up::MAX_TEXELS) { ai_why = NO_BIG; return false; }
+        const bool gpu = ai_drawn(tpx + (u0 >> sh), tpy + v0, tpx + ((u0 + w - 1) >> sh), tpy + v0 + h - 1);
+        if (gpu) { ai_why = NO_GPU; return false; }
+        if (depth < 2 && ai_drawn(cx, cy, cx + (depth == 0 ? 15 : 255), cy)) { ai_why = NO_CLUT; return false; }
         ai_px.resize((size_t)W * H);
         bool any = false;
         for (int y = 0; y < H; y++) {
@@ -453,6 +463,7 @@ struct HwRenderer : Renderer {
                 any |= p != 0;
             }
         }
+        ai_why = NO_EMPTY;
         return any;
     }
 
@@ -463,23 +474,24 @@ struct HwRenderer : Renderer {
         const int W = w + 2 * ai_up::PAD, H = h + 2 * ai_up::PAD;
         bool have = false; // ai_px holds its texels
         if (e.ai == AI_NEW) {
-            if (S < 2 || !ai_texels(st, box)) { e.ai = AI_NO; return; }
+            if (S < 2) { e.ai = AI_NO; ai_no[NO_SCALE]++; return; }
+            if (!ai_texels(st, box)) { e.ai = AI_NO; ai_no[ai_why]++; return; }
             e.ai_hash = ai_up::hash(ai_px.data(), W, H);
             e.ai = AI_HASHED;
             have = true;
         }
         const ai_up::Result* r = nullptr;
-        const int f = ai_up::find(e.ai_hash, r);
-        if (f < 0) { e.ai = AI_NO; return; }
+        const int f = ai_up::find(e.ai_hash, r, S);
+        if (f < 0) { e.ai = AI_NO; ai_no[NO_FAILED]++; return; }
         if (f == 0 && xc_frame - e.since >= AI_STABLE) { // not asked for yet (or dropped meanwhile)
-            if (!have && !ai_texels(st, box)) { e.ai = AI_NO; return; }
+            if (!have && !ai_texels(st, box)) { e.ai = AI_NO; ai_no[ai_why]++; return; }
             std::vector<u32> px;
             px.swap(ai_px);
             r = ai_up::ask(e.ai_hash, std::move(px), W, H, S);
             e.ai = AI_ASKED;
         }
         if (!r) return;
-        if (r->w != w * 4 || r->h != h * 4) { e.ai = AI_NO; return; }
+        if (r->w != w * 4 || r->h != h * 4) { e.ai = AI_NO; ai_no[NO_FAILED]++; return; }
         const u32* px = ai_up::pixels(*r, S, ai_px); // already at S unless the resolution changed since
         flush(); // what was batched before, and the cell's own xBR drawing, come first
         xc_upload((int)(e.cell & 0x3FFF), (int)(e.cell >> 14), w * S, h * S, px);
@@ -508,7 +520,12 @@ struct HwRenderer : Renderer {
             plog("xbr cache: %zu cells, %d%% of the atlas; last 600 frames: %lld from cells, %lld per pixel, %lld cells drawn "
                  "(%.1f Mpx), %lld taken over\n", xc_entries.size(), xc_top * 100 / xc_side, xc_n.hit, xc_n.miss, xc_n.baked,
                  xc_n.px / 1e6, xc_n.reused);
+            if (ai_on)
+                plog("ai: last 600 frames not redrawn: %lld scale, %lld texture window, %lld too big, %lld texels"
+                     " drawn by the GPU, %lld CLUT drawn by the GPU, %lld transparent, %lld failed\n", ai_no[NO_SCALE],
+                     ai_no[NO_WINDOW], ai_no[NO_BIG], ai_no[NO_GPU], ai_no[NO_CLUT], ai_no[NO_EMPTY], ai_no[NO_FAILED]);
             xc_n = {};
+            std::fill(std::begin(ai_no), std::end(ai_no), 0);
         }
     }
 

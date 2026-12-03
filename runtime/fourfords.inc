@@ -1,5 +1,6 @@
 // fourfords.inc - Four Fords, the design of the generated battle level (level_gen: level_gen(k_fourfords_design,
-// <entry 219>, <entry reader>, ...)). Our own data. The text after "map:" is the whole map, north first.
+// <entry 219>, <entry reader>, ...)). Our own data. The text after "map:" is the whole map, north first. Then its
+// name and the camera of its loading picture (level_loading: words, LevelView eye, at, focal).
 static const char k_fourfords_design[] = R"design(# Four Fords: the first level built from our own data (phase 3; dressed in phase 6). Donor (art, models, base
 # compound): Quarry, 219; rocks and pines from The Running Lamb, 251.
 # The whole map: row 0 = the north edge, the last column = the east edge. It is the same after a half turn (the
@@ -58,3 +59,5 @@ map:
 ####11111..p.ff~~.p.1T1111PP1###
 ###############~~###############
 )design";
+static const char* const k_fourfords_name[2] = {"FOUR", "FORDS"};
+static const LevelView k_fourfords_view = {{3040, 6435, 1081}, {0, -512, 7600}, 879};   // over the north ford

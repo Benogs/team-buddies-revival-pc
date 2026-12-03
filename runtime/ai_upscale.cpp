@@ -9,7 +9,10 @@
 // About 0.62 million multiply-adds per texel: a 192x80 picture is ~23 billion operations, so it takes a while; the
 // xBR cache shows its cell meanwhile. Transparent texels take their nearest opaque texel's colour (so no dark
 // fringes); a picture with both kinds goes through the network a second time for its outline (alpha).
+//
+// Finished pictures are also kept on disk (aicache/ next to the ini), so a later session shows them at once.
 #include "ai_upscale.h"
+#include "files.h"
 #include "psx.h"
 
 #include <algorithm>
@@ -20,8 +23,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <new>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -432,7 +437,7 @@ bool run_g(const uint32_t* rgba, int w, int h, Result& out, int threads, const s
 
 // ------------------------------------------------------------ the queue, the background thread, the cache
 struct Job { uint64_t hash; std::vector<uint32_t> rgba; int w, h, s, frame; };
-struct Done { uint64_t hash; Result r; int w, h; double ms; };
+struct Done { uint64_t hash; Result r; int w, h; double ms; bool disk; }; // disk: read from aicache/ (empty: bad)
 struct Cached { Result r; uint64_t tick; };
 struct State {
     std::mutex mu;
@@ -484,6 +489,341 @@ bool work(const Job& j, Result& r, int threads, const std::atomic<unsigned>* gen
 
 size_t cost(const Result& r) { return (r.px.size() + r.at.size()) * 4 + 64; }
 
+// ------------------------------------------------------------ the disk cache
+// aicache/<hash, 16 hex digits>.bin per finished picture: a header (magic, format, model, w, h, crc32 of the pixels),
+// then the 4x pixels (Result::px). format.txt names the format and the model; any other drops every picture there.
+// Least recently used files (file times, touched on use) go past ai_disk_cache_mb. Files are read and written on a
+// thread of their own; a bad or short file is deleted and its picture redrawn. No index file: the names are the index.
+namespace fs = std::filesystem;
+constexpr uint32_t DISK_MAGIC = 0x49414254; // "TBAI"
+constexpr uint32_t DISK_FORMAT = 1;
+constexpr int DISK_HEAD = 6;                // u32s in the header
+constexpr int DISK_SIDE = 1024;             // pixels a side at most (256 texels at 4x)
+constexpr size_t DISK_WRITES = 32;          // pictures waiting to be written; past this the oldest is dropped
+
+struct DiskFile { uint64_t bytes; int64_t used; }; // used: file time ticks
+struct DiskJob { uint64_t hash; int s; unsigned gen; std::vector<uint32_t> px; int w, h; }; // px empty: a read
+struct Disk {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<DiskJob> reads, writes;
+    std::unordered_map<uint64_t, DiskFile> files; // on disk
+    std::unordered_set<uint64_t> reading;          // read queued, or read and not yet in the cache
+    uint64_t bytes = 0, cap = 0;
+    std::string dir;                               // with the separator at its end
+    std::atomic<bool> on{false};
+    bool inited = false;                           // main thread
+};
+Disk& dk() {
+    static Disk* d = new Disk; // never destroyed, as State
+    return *d;
+}
+
+uint32_t crc32(const void* p, size_t n) {
+    static uint32_t t[256];
+    static std::once_flag once;
+    std::call_once(once, [] {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t x = i;
+            for (int k = 0; k < 8; k++) x = x & 1 ? 0xEDB88320u ^ (x >> 1) : x >> 1;
+            t[i] = x;
+        }
+    });
+    const uint8_t* b = (const uint8_t*)p;
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) c = t[(c ^ *b++) & 255] ^ (c >> 8);
+    return ~c;
+}
+
+// the network and its input that made the pictures: another version means other pixels
+std::string disk_model() { return "realesr-animevideov3 pad " + std::to_string(PAD) + " x4"; }
+uint32_t disk_model_id() {
+    static const uint32_t v = [] { const std::string m = disk_model(); return crc32(m.data(), m.size()); }();
+    return v;
+}
+std::string disk_format_line() {
+    return "teambuddies aicache " + std::to_string(DISK_FORMAT) + " " + disk_model() + "\n";
+}
+
+std::string disk_path(uint64_t hash) {
+    char n[24];
+    snprintf(n, sizeof n, "%016llx.bin", (unsigned long long)hash);
+    return dk().dir + n;
+}
+
+bool parse_name(const std::string& n, uint64_t& hash) { // "<16 hex digits>.bin", as disk_path writes it
+    if (n.size() != 20 || n.compare(16, 4, ".bin") != 0) return false;
+    hash = 0;
+    for (int i = 0; i < 16; i++) {
+        const char c = n[i];
+        const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (v < 0) return false;
+        hash = hash << 4 | (uint64_t)v;
+    }
+    return true;
+}
+
+int64_t file_now() { return (int64_t)fs::file_time_type::clock::now().time_since_epoch().count(); }
+
+// format.txt, as a temp file swapped in
+bool disk_mark() {
+    const std::string p = dk().dir + "format.txt", tmp = p + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    const std::string l = disk_format_line();
+    bool ok = fwrite(l.data(), 1, l.size(), f) == l.size();
+    ok = fclose(f) == 0 && ok;
+    if (ok) ok = file_move(tmp, p);
+    if (!ok) file_delete(tmp);
+    return ok;
+}
+
+// one file into r: false = missing, short, of another format or model, sizes out of range, or its pixels' crc wrong
+bool disk_read(uint64_t hash, Result& r) {
+    FILE* f = fopen(disk_path(hash).c_str(), "rb");
+    if (!f) return false;
+    uint32_t hd[DISK_HEAD];
+    bool ok = fread(hd, 4, DISK_HEAD, f) == (size_t)DISK_HEAD && hd[0] == DISK_MAGIC && hd[1] == DISK_FORMAT &&
+              hd[2] == disk_model_id();
+    const uint32_t w = ok ? hd[3] : 0, h = ok ? hd[4] : 0;
+    ok = ok && w && h && w <= (uint32_t)DISK_SIDE && h <= (uint32_t)DISK_SIDE && w % 4 == 0 && h % 4 == 0 &&
+         (w / 4) * (h / 4) <= (uint32_t)MAX_TEXELS;
+    if (ok) {
+        r.px.resize((size_t)w * h);
+        ok = fread(r.px.data(), 4, r.px.size(), f) == r.px.size() && fgetc(f) == EOF &&
+             crc32(r.px.data(), r.px.size() * 4) == hd[5];
+    }
+    fclose(f);
+    if (!ok) { r = Result{}; return false; }
+    r.w = (int)w;
+    r.h = (int)h;
+    return true;
+}
+
+// one file, written as a temp file and renamed (never half a file under its name); the folder made when missing
+bool disk_write(const DiskJob& j) {
+    static std::atomic<unsigned> serial{0};
+    static const unsigned long long run =
+        (unsigned long long)std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::string p = disk_path(j.hash);
+    const std::string tmp = p + "." + std::to_string((run + serial.fetch_add(1)) & 0xFFFFFFFFull) + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) { // no folder (first use, or deleted meanwhile)
+        const std::string d = dk().dir.substr(0, dk().dir.size() - 1);
+        make_dirs(d);
+        disk_mark();
+        if (!(f = fopen(tmp.c_str(), "wb"))) return false;
+    }
+    const uint32_t hd[DISK_HEAD] = {DISK_MAGIC, DISK_FORMAT, disk_model_id(), (uint32_t)j.w, (uint32_t)j.h,
+                                    crc32(j.px.data(), j.px.size() * 4)};
+    bool ok = fwrite(hd, 4, DISK_HEAD, f) == (size_t)DISK_HEAD && fwrite(j.px.data(), 4, j.px.size(), f) == j.px.size();
+    ok = fclose(f) == 0 && ok;
+    if (ok) ok = file_move(tmp, p);
+    if (!ok) file_delete(tmp);
+    return ok;
+}
+
+// past the cap: the least recently used files go (taken from the list under the lock, deleted after)
+void disk_evict() {
+    Disk& d = dk();
+    std::vector<uint64_t> gone;
+    {
+        std::lock_guard<std::mutex> lk(d.mu);
+        if (d.bytes <= d.cap) return;
+        std::vector<std::pair<int64_t, uint64_t>> v;
+        v.reserve(d.files.size());
+        for (const auto& f : d.files)
+            if (!d.reading.count(f.first)) v.push_back({f.second.used, f.first});
+        std::sort(v.begin(), v.end());
+        for (const auto& x : v) {
+            if (d.bytes <= d.cap) break;
+            d.bytes -= std::min(d.bytes, d.files[x.second].bytes);
+            d.files.erase(x.second);
+            gone.push_back(x.second);
+        }
+    }
+    for (uint64_t h : gone) file_delete(disk_path(h));
+}
+
+// the folder's pictures into the list; files of another format or model, and temp files left by a crash, deleted
+void disk_scan() {
+    Disk& d = dk();
+    std::error_code ec;
+    const fs::path dir(d.dir);
+    if (!fs::is_directory(dir, ec)) return; // made at the first write
+    std::string line;
+    if (FILE* f = fopen((d.dir + "format.txt").c_str(), "rb")) {
+        char b[128];
+        const size_t n = fread(b, 1, sizeof b, f);
+        line.assign(b, n);
+        fclose(f);
+    }
+    const bool same = line == disk_format_line();
+    std::vector<fs::path> junk;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        uint64_t h = 0;
+        if (same && parse_name(n, h)) {
+            std::error_code e1, e2;
+            const uint64_t sz = it->file_size(e1);
+            const fs::file_time_type t = it->last_write_time(e2);
+            if (!e1 && !e2 && sz > 4 * DISK_HEAD && sz <= 4 * (DISK_HEAD + (uint64_t)DISK_SIDE * DISK_SIDE)) {
+                d.files[h] = {sz, (int64_t)t.time_since_epoch().count()};
+                d.bytes += sz;
+                continue;
+            }
+        }
+        const size_t k = n.size();
+        if (k > 4 && (n.compare(k - 4, 4, ".bin") == 0 || n.compare(k - 4, 4, ".tmp") == 0)) junk.push_back(it->path());
+    }
+    for (const fs::path& p : junk) fs::remove(p, ec);
+    if (!same) disk_mark();
+    disk_evict();
+}
+
+// main thread, at the first use of ai: the folder read, the disk thread started (ai_disk_cache_mb = 0: nothing)
+void disk_thread();
+void disk_init() {
+    Disk& d = dk();
+    if (d.inited) return;
+    d.inited = true;
+    if (g_settings.ai_disk_cache_mb <= 0) return;
+    d.cap = (uint64_t)g_settings.ai_disk_cache_mb << 20;
+    d.dir = g_base_dir + "aicache" + PATH_SEP;
+    try {
+        disk_scan();
+    } catch (...) { // a name the file system cannot give back, no memory: the folder's pictures not used
+        std::lock_guard<std::mutex> lk(d.mu);
+        d.files.clear();
+        d.bytes = 0;
+    }
+    try {
+        std::thread(disk_thread).detach();
+    } catch (const std::system_error&) {
+        plog("ai cache: no disk thread; pictures are not kept\n");
+        return;
+    }
+    d.on = true;
+    if (g_settings.log_level >= 1)
+        plog("ai cache: %zu pictures, %.1f MB\n", d.files.size(), (double)d.bytes / (1 << 20));
+}
+
+// a finished picture to be written (copied: the cache keeps its own)
+void disk_put(uint64_t hash, const Result& r) {
+    Disk& d = dk();
+    if (!d.on || r.px.empty()) return;
+    try {
+        DiskJob j{hash, 4, 0, r.px, r.w, r.h};
+        std::lock_guard<std::mutex> lk(d.mu);
+        if (d.writes.size() >= DISK_WRITES) d.writes.pop_front();
+        d.writes.push_back(std::move(j));
+    } catch (const std::bad_alloc&) {
+        return;
+    }
+    d.cv.notify_one();
+}
+
+// main thread: the picture is on disk: its read queued (or already), to come back through next_frame
+bool disk_ask(uint64_t hash, int sc) {
+    Disk& d = dk();
+    if (!d.on) return false;
+    {
+        std::lock_guard<std::mutex> lk(d.mu);
+        if (d.reading.count(hash)) return true;
+        if (!d.files.count(hash)) return false;
+        d.reading.insert(hash);
+        d.reads.push_back({hash, sc, st().gen.load(), {}, 0, 0});
+    }
+    d.cv.notify_one();
+    return true;
+}
+
+// a read went wrong: the file deleted, the picture redrawn when asked for again
+void disk_drop(uint64_t hash) {
+    Disk& d = dk();
+    {
+        std::lock_guard<std::mutex> lk(d.mu);
+        auto it = d.files.find(hash);
+        if (it != d.files.end()) {
+            d.bytes -= std::min(d.bytes, it->second.bytes);
+            d.files.erase(it);
+        }
+    }
+    file_delete(disk_path(hash));
+}
+
+// a read that worked: the file's time is its last use
+void disk_used(uint64_t hash) {
+    Disk& d = dk();
+    std::error_code ec;
+    fs::last_write_time(fs::path(disk_path(hash)), fs::file_time_type::clock::now(), ec);
+    std::lock_guard<std::mutex> lk(d.mu);
+    auto it = d.files.find(hash);
+    if (it != d.files.end()) it->second.used = file_now();
+}
+
+// reads first (a picture waits on them), then writes
+void disk_thread() {
+    low_priority();
+    Disk& d = dk();
+    State& s = st();
+    for (;;) {
+        DiskJob j;
+        bool rd;
+        {
+            std::unique_lock<std::mutex> lk(d.mu);
+            d.cv.wait(lk, [&] { return !d.reads.empty() || !d.writes.empty(); });
+            rd = !d.reads.empty();
+            std::deque<DiskJob>& q = rd ? d.reads : d.writes;
+            j = std::move(q.front());
+            q.pop_front();
+        }
+        if (!rd) {
+            const uint64_t n = 4 * (DISK_HEAD + (uint64_t)j.px.size());
+            bool ok = false;
+            if (n <= d.cap) {
+                try { ok = disk_write(j); } catch (...) { ok = false; }
+            }
+            if (!ok) continue; // not kept: drawn again in a later session
+            {
+                std::lock_guard<std::mutex> lk(d.mu);
+                DiskFile& f = d.files[j.hash];
+                d.bytes -= std::min(d.bytes, f.bytes);
+                f = {n, file_now()};
+                d.bytes += n;
+            }
+            disk_evict();
+            continue;
+        }
+        Result r;
+        const double t0 = now_ms();
+        bool ok = false;
+        try { ok = disk_read(j.hash, r); } catch (...) { ok = false; }
+        if (ok && j.s != 4 && j.s >= 1) { // at s pixels per texel here, as work() does
+            try {
+                resample(r, j.s, r.at);
+                r.s = j.s;
+            } catch (...) {
+                std::vector<uint32_t>().swap(r.at);
+                r.s = 4;
+            }
+        }
+        if (ok) disk_used(j.hash);
+        else { r = Result{}; disk_drop(j.hash); }
+        const int w = r.w / 4, h = r.h / 4;
+        bool stale;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            stale = s.gen.load() != j.gen; // released meanwhile
+            if (!stale) s.done.push_back({j.hash, std::move(r), w, h, now_ms() - t0, true});
+        }
+        if (stale) {
+            std::lock_guard<std::mutex> lk(d.mu);
+            d.reading.erase(j.hash);
+        }
+    }
+}
+
 void worker() {
     low_priority();
     State& s = st();
@@ -502,10 +842,11 @@ void worker() {
         const double t0 = now_ms();
         const bool ok = work(j, r, s.threads, &s.gen, g);
         const double ms = now_ms() - t0;
+        if (ok) disk_put(j.hash, r); // kept for later sessions, even when released meanwhile
         std::lock_guard<std::mutex> lk(s.mu);
         if (s.gen.load() != g) continue; // released meanwhile
         if (!ok) r = Result{};
-        s.done.push_back({j.hash, std::move(r), j.w - 2 * PAD, j.h - 2 * PAD, ms});
+        s.done.push_back({j.hash, std::move(r), j.w - 2 * PAD, j.h - 2 * PAD, ms, false});
     }
 }
 
@@ -540,7 +881,7 @@ uint64_t hash(const uint32_t* rgba, int w, int h) {
     return x ? x : 1;
 }
 
-int find(uint64_t hash, const Result*& r) {
+int find(uint64_t hash, const Result*& r, int sc) {
     State& s = st();
     r = nullptr;
     auto it = s.cache.find(hash);
@@ -551,23 +892,57 @@ int find(uint64_t hash, const Result*& r) {
         return 2;
     }
     if (s.broken) return -1;
-    if (!s.started) return 0;
-    std::lock_guard<std::mutex> lk(s.mu);
-    if (!s.busy.count(hash)) return 0;
-    for (Job& j : s.queue)
-        if (j.hash == hash) j.frame = s.frame.load();
-    return 1;
+    disk_init();
+    if (s.started) {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (s.busy.count(hash)) {
+            for (Job& j : s.queue)
+                if (j.hash == hash) j.frame = s.frame.load();
+            return 1;
+        }
+    }
+    // on disk: read on the disk thread. TB_AI_SYNC: read by ask(), so the picture shows on the frame it does when drawn
+    return !sync_mode() && disk_ask(hash, sc) ? 1 : 0;
 }
 
 const Result* ask(uint64_t hash, std::vector<uint32_t>&& rgba, int w, int h, int sc) {
     State& s = st();
     if (s.broken || w * h <= 0 || (w - 2 * PAD) * (h - 2 * PAD) > MAX_TEXELS) return nullptr;
+    disk_init();
     if (sync_mode()) {
         Result r;
+        bool on_disk = false;
+        if (dk().on) {
+            std::lock_guard<std::mutex> lk(dk().mu);
+            on_disk = dk().files.count(hash) != 0;
+        }
+        if (on_disk) {
+            const double t0 = now_ms();
+            bool ok = false;
+            try {
+                ok = disk_read(hash, r);
+                if (ok && sc != 4 && sc >= 1) {
+                    resample(r, sc, r.at);
+                    r.s = sc;
+                }
+            } catch (...) {
+                ok = false;
+            }
+            if (ok) {
+                disk_used(hash);
+                if (g_settings.log_level >= 1)
+                    plog("ai cache: %dx%d texels from disk in %.0f ms (here)\n", r.w / 4, r.h / 4, now_ms() - t0);
+                return insert(hash, std::move(r));
+            }
+            r = Result{};
+            disk_drop(hash);
+            if (g_settings.log_level >= 1) plog("ai cache: a bad file dropped, drawn again\n");
+        }
         const double t0 = now_ms();
         const bool ok = work(Job{hash, std::move(rgba), w, h, sc, 0}, r, s.threads, nullptr, 0);
         plog("ai upscale: %dx%d texels in %.0f ms (%d thread%s, %s, here)\n", w - 2 * PAD, h - 2 * PAD, now_ms() - t0,
              s.threads, s.threads > 1 ? "s" : "", simd());
+        if (ok) disk_put(hash, r);
         return insert(hash, ok ? std::move(r) : Result{});
     }
     std::lock_guard<std::mutex> lk(s.mu);
@@ -596,7 +971,7 @@ const Result* ask(uint64_t hash, std::vector<uint32_t>&& rgba, int w, int h, int
 void next_frame(int log_level) {
     State& s = st();
     s.frame.fetch_add(1);
-    if (!s.started) return;
+    if (!s.started && !dk().on) return;
     std::vector<Done> d;
     {
         std::lock_guard<std::mutex> lk(s.mu);
@@ -605,11 +980,23 @@ void next_frame(int log_level) {
         for (const Done& x : d) s.busy.erase(x.hash);
     }
     for (Done& x : d) {
+        if (x.disk) {
+            if (log_level >= 1) {
+                if (x.r.px.empty()) plog("ai cache: a bad file dropped, drawn again\n");
+                else plog("ai cache: %dx%d texels from disk in %.0f ms\n", x.w, x.h, x.ms);
+            }
+            if (!x.r.px.empty()) insert(x.hash, std::move(x.r)); // a bad one: unknown again, so asked for
+            continue;
+        }
         if (log_level >= 1)
             plog("ai upscale: %dx%d texels in %.0f ms (%d thread%s, %s)%s\n", x.w, x.h, x.ms, s.threads,
                  s.threads > 1 ? "s" : "", simd(), x.r.px.empty() ? ", failed" : "");
         insert(x.hash, std::move(x.r));
     }
+    Disk& k = dk();
+    std::lock_guard<std::mutex> lk(k.mu);
+    for (const Done& x : d)
+        if (x.disk) k.reading.erase(x.hash);
 }
 
 void release() {
@@ -620,6 +1007,12 @@ void release() {
         s.busy.clear();
         s.done.clear();
         s.gen.fetch_add(1);
+    }
+    {
+        Disk& k = dk();
+        std::lock_guard<std::mutex> lk(k.mu);
+        k.reads.clear();
+        k.reading.clear();
     }
     std::unordered_map<uint64_t, Cached>().swap(s.cache);
     s.bytes = 0;
@@ -655,6 +1048,18 @@ const uint32_t* pixels(const Result& r, int s, std::vector<uint32_t>& tmp) {
     if (s == r.s && !r.at.empty()) return r.at.data();
     resample(r, s, tmp);
     return tmp.data();
+}
+
+void clear_disk() {
+    std::error_code ec;
+    uintmax_t n = 0;
+    try {
+        n = fs::remove_all(fs::path(g_base_dir + "aicache"), ec);
+    } catch (...) {
+        ec = std::make_error_code(std::errc::io_error);
+    }
+    if (ec) plog("ai cache: could not empty %saicache (%s)\n", g_base_dir.c_str(), ec.message().c_str());
+    else if (g_settings.log_level >= 1) plog("ai cache: emptied (%llu files)\n", (unsigned long long)n);
 }
 
 bool run(const uint32_t* rgba, int w, int h, Result& out, int threads) { return run_g(rgba, w, h, out, threads, nullptr, 0); }

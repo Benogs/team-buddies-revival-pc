@@ -83,7 +83,8 @@ static u32 lerp_color(u32 a, u32 b, float t) {
 }
 
 // ---------------------------------------------------------------- buttons
-static bool button(int id, Rc r, const std::wstring& label, wchar_t glyph, bool enabled, u32 bg, u32 fg, u32 border) {
+static bool button(int id, Rc r, const std::wstring& label, wchar_t glyph, bool enabled, u32 bg, u32 fg, u32 border,
+                   bool big = false) {
     float rad = r.h / 2;
     if (!enabled) {
         if (bg) fill(r, col::alpha(col::on_surface, 0.12f), rad);
@@ -94,14 +95,19 @@ static bool button(int id, Rc r, const std::wstring& label, wchar_t glyph, bool 
         if (border) stroke(r, border, rad);
         state_layer(r, id, fg, rad);
     }
-    float tw = text_width(label, F_LABEL), gw = glyph ? 18 + 8 : 0;
+    const Font tf = big ? F_TITLE : F_LABEL;
+    const float gs = big ? 22.0f : 18.0f; // the glyph's box
+    float tw = text_width(label, tf), gw = glyph ? gs + 8 : 0;
     float x = r.x + (r.w - tw - gw) / 2;
-    if (glyph) icon(glyph, {x, r.y, 18, r.h}, fg);
-    text(label, {x + gw, r.y, tw + 2, r.h}, F_LABEL, fg);
+    if (glyph) icon(glyph, {x, r.y, gs, r.h}, fg, big ? F_ICON_LARGE : F_ICON);
+    text(label, {x + gw, r.y, tw + 2, r.h}, tf, fg);
     return enabled && clicked(id, r);
 }
 
 bool button_filled(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::primary, col::on_primary, 0); }
+bool button_hero(int id, Rc r, const std::wstring& l, wchar_t g, bool e) {
+    return button(id, r, l, g, e, col::primary, col::on_primary, 0, true);
+}
 bool button_tonal(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::secondary_container, col::on_secondary_container, 0); }
 bool button_tertiary(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::tertiary, col::on_tertiary, 0); }
 bool button_outlined(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, 0, col::primary, col::outline); }

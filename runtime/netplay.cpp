@@ -84,7 +84,7 @@ std::string port_forward(int port, bool add, const std::string& local_ip, int* r
 namespace {
 
 const u32 MAGIC = 0x504E4254; // "TBNP"
-const u16 PROTO = 14; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+const u16 PROTO = 15; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
@@ -93,6 +93,8 @@ const u16 PROTO = 14; // 4: the frames of a load take no input (netplay_sync); 5
                       // 12: 3 or 4 players: Battle Hill's Death Match, with bases for teams 3 and 4 (six.cpp: s_hill)
                       // 13: Four Fords' tunnels (level_gen.cpp: tunnels, PLD block 10 of the generated level)
                       // 14: Four Fords' new layout (fourfords.inc: a whole map, level_gen.cpp: read_design "map:")
+                      // 15: a 48th map, Death Match with 2-6 players (cdrom.cpp: map48.inc, BATTLE SELECT file 47;
+                      //     six.cpp MAPS: its bases 5 and 6)
 const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
 const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)

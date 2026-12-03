@@ -2,7 +2,9 @@
 // network, Real-ESRGAN's realesr-animevideov3 (SRVGGNetCompact, licenses/Real-ESRGAN-BSD-3.txt), on the CPU.
 // Pictures are worked on by one background thread (helped by a second on machines with 4 or more), below normal
 // priority, and kept by a hash of their texels. gpu_hw.h draws the xBR cache's cell until the picture is ready,
-// then uploads it into the cell. Presentation only: nothing here touches the emulated machine.
+// then uploads it into the cell. Finished pictures are also kept on disk, in aicache/ next to the ini (at most
+// ai_disk_cache_mb, least recently used dropped first), and read back in later sessions instead of redrawn.
+// Presentation only: nothing here touches the emulated machine.
 #pragma once
 
 #include <cstddef>
@@ -28,8 +30,9 @@ struct Result {
 uint64_t hash(const uint32_t* rgba, int w, int h);
 
 // main thread. The picture with this hash: 2 = done (r set; it counts as used), 1 = queued or being worked on (its
-// request refreshed), 0 = unknown (never asked for, dropped, or failed)
-int find(uint64_t hash, const Result*& r);
+// request refreshed), or being read from disk (then scaled to s pixels per texel), 0 = unknown (never asked for,
+// dropped, or failed). The disk cache is read at the first call
+int find(uint64_t hash, const Result*& r, int s = 4);
 
 // main thread: queue the picture (w x h straight RGBA8 texels including PAD; alpha 0 = transparent, else opaque), to
 // be shown at s pixels per texel (also scaled to that on the background thread).
@@ -41,6 +44,9 @@ void next_frame(int log_level);
 
 // main thread: texture filtering left ai: the queue emptied, the picture being worked on dropped, the cache freed
 void release();
+
+// at start, before any find(): the disk cache's folder deleted (ai_disk_cache_clear = true)
+void clear_disk();
 
 // r scaled from 4x to s pixels per texel (s >= 1): out holds r.w * s / 4 x r.h * s / 4 pixels
 void resample(const Result& r, int s, std::vector<uint32_t>& out);

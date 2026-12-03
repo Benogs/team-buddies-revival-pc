@@ -32,6 +32,8 @@ teambuddies.ini.tmp
 teambuddies.log
 savedata/
 memcards/
+# pictures texture_filtering = ai redrew, kept between sessions
+aicache/
 *.mcd
 *.mcd.migrated
 

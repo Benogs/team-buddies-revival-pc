@@ -171,6 +171,9 @@ const Map MAPS[] = {
      {3840, -1792, {9728, -1536, 0}, {8448, 256, 1536}}}},
     {0, 0, {{-12032, 13056, {-12288, 11264, 2048}, {-10496, 11264, 0}, {-9984, 12800}},   // Four Fords: the outer
      {11520, -13568, {12288, -11264, 0}, {10496, -11264, 2048}, {9984, -12800}}}, 1, 4},  // corners NW and SE
+    {0, 512, {{-768, 11008, {-1536, 13824, 0}, {1280, 13824, 2048}, {2304, 11776}},      // the 48th map (picked by
+     {-256, -12032, {1536, -13824, 2048}, {-1280, -13824, 0}, {-2304, -11776}}}, 1, 4},  // the map): its north and
+                                                                                        // south islands
 };
 // Four Fords: trees that move aside for bases 5 and 6 (the base, 0 or 1, x, z, then where to; the same ground height):
 // those where the houses go, and the two pines in front of base 6's pad (the view looks north)
@@ -209,7 +212,7 @@ const MapVariant* variant() {
 // and what their drop zones are like
 int homes(int x, int z, Home* h, int* houses, int* like = nullptr, int* side = nullptr) {
     int n = 0, k = 0, l = 0, s = 0;
-    if (extra_on()) x = z = 0;
+    if (extra_on()) { x = 0; z = extra_index() == 2 ? 512 : 0; }
     for (const Map& q : MAPS)
         if (q.x == x && q.z == z) {
             for (n = 0; n < HOMES && (q.home[n].x || q.home[n].z); n++) h[n] = q.home[n];
@@ -614,7 +617,7 @@ void six_objects(CPU* c) {
     homes((s16)mem_read16(list + 4), (s16)mem_read16(list + 6), h, &n);
     if (n > teams() - (int)bases) n = teams() - (int)bases;
     for (const auto& t : FORDS_TREES)   // Four Fords: room for the added houses, base 6's pad in view
-        if (extra_on() && t[0] < n)
+        if (extra_index() == 1 && t[0] < n)
             for (int i = 0; i < s_own_objects; i++) {
                 const u32 r = recs + (u32)i * 20;
                 if (mem_read16(r + 4) != (u16)((t[1] + 16384) >> 6) || mem_read16(r + 8) != (u16)((16384 - t[2]) >> 6)) continue;

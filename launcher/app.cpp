@@ -13,7 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cwchar>
 #include <cwctype>
+#include <filesystem>
 #include <initializer_list>
 
 static const float kWinW = 1040, kWinH = 680;  // DIPs
@@ -221,11 +223,57 @@ static void check_pads() {
     if (v != s_pads) { s_pads = v; plat::redraw(); }
 }
 
+// aicache/: the pictures texture_filtering = ai has redrawn, kept by the game next to itself (like savedata/)
+static long long s_aic_bytes; // its size, read at start, on activation, after the game and after Clear
+static std::filesystem::path aicache_dir() {
+#ifdef _WIN32
+    return std::filesystem::path(s_dir + L"aicache");
+#else
+    return std::filesystem::path(plat::to_utf8(s_dir) + "aicache");
+#endif
+}
+static std::vector<std::filesystem::path> aicache_files(long long* bytes) { // never throws
+    std::vector<std::filesystem::path> v;
+    std::error_code ec;
+    long long n = 0;
+    for (std::filesystem::directory_iterator it(aicache_dir(), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e;
+        const auto size = it->is_regular_file(e) ? it->file_size(e) : 0;
+        if (!e) n += (long long)size;
+        v.push_back(it->path());
+    }
+    if (bytes) *bytes = n;
+    return v;
+}
+static void aicache_scan() { aicache_files(&s_aic_bytes); }
+static std::wstring mb_text(long long b) {
+    wchar_t t[32];
+    swprintf(t, 32, L"%.1f MB", std::max(b / 1048576.0, 0.1));
+    return t;
+}
+// the launcher runs while the game is closed, so it deletes the files itself (a game started some other way keeps
+// what it has in memory and makes the folder again); a file it can't delete (in use, read-only) is reported
+static void aicache_clear() {
+    int left = 0;
+    for (const auto& p : aicache_files(nullptr)) {
+        std::error_code e;
+        std::filesystem::remove_all(p, e);
+        if (e) left++;
+    }
+    std::error_code e;
+    std::filesystem::remove(aicache_dir(), e); // empty now, or kept with what is left
+    aicache_scan();
+    snack(left ? std::to_wstring(left) + (left == 1 ? L" file" : L" files") +
+                     L" of the cache couldn't be deleted (in use or read-only). " + mb_text(s_aic_bytes) + L" left."
+               : L"Cache cleared.");
+}
+
 static void refresh_all() {
     find_disc();
     check_disc();
     check_saves();
     check_pads();
+    aicache_scan();
 }
 
 static void play();
@@ -237,7 +285,7 @@ void app_disc_chosen(const std::wstring& path) {
     g_settings.disc = a;
     save();
     check_disc();
-    if (s_disc.state == 2) snack(L"This disc image doesn't contain Team Buddies (USA). The port only runs SLUS-00869.");
+    if (s_disc.state == 2) snack(L"That disc isn't Team Buddies (USA). This port only runs SLUS-00869.");
     plat::redraw();
     if (s_play_after_choose && (s_disc.state == 1 || s_disc.state == 2)) { s_play_after_choose = false; play(); }
 }
@@ -270,7 +318,7 @@ static void game_exited(int code) {
     plat::game_ended();
     if (code != 0) {
         wchar_t msg[200];
-        swprintf(msg, 200, L"The game stopped with an error (code %u). Details are in teambuddies.log.", (unsigned)code);
+        swprintf(msg, 200, L"The game quit with an error (code %u). teambuddies.log has the details.", (unsigned)code);
         snack(msg);
     }
 }
@@ -437,8 +485,10 @@ static void cleanup_tick() {
 
 // ---------------------------------------------------------------- drawing: shared pieces
 enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 1000)
-    ID_MIN = 1, ID_CLOSE, ID_SAVES, ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW,
+    ID_MIN = 1, ID_CLOSE, ID_SAVES, ID_NEWS, ID_SEAT, // ID_SEAT + 0..3: the Play page's four players
+    ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW,
     ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT, ID_RECOMMEND,
+    ID_AICLEAR = 49,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
     ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH,
     ID_ICONS = 70, ID_VIBRATION, ID_ANALOG,
@@ -502,7 +552,8 @@ static void update_panel() {
     const bool busy = s_update == UPD_CHECKING;
     const std::wstring label = busy ? L"Checking…" : L"Check for updates";
     if (button_text(ID_UPDATE, {16, bottom - 98, text_width(label, F_LABEL) + 18 + 8 + 32, 36}, label, ic::sync, !busy)) check_updates();
-    if (s_update == UPD_LATEST) text(L"You have the latest version", {28, bottom - 58, kNavW - 40, 20}, F_BODY_SMALL, col::success);
+    if (s_update == UPD_LATEST)
+        text(L"You're up to date", {28, bottom - 58, kNavW - 40, 20}, F_BODY_SMALL, col::success);
     else if (s_update == UPD_FAILED) text(L"Couldn't reach GitHub", {28, bottom - 58, kNavW - 40, 20}, F_BODY_SMALL, col::error);
 }
 
@@ -511,7 +562,7 @@ static void nav() {
     fill({0, 0, kNavW, H - kFooterH}, col::surface_low);
     // wordmark: the game's name, BUDDIES in the crate yellow
     text(L"TEAM", {28, 34, 200, 32}, F_WORDMARK, col::on_surface);
-    text(L"BUDDIES", {28, 62, 200, 32}, F_WORDMARK, col::tertiary);
+    text(L"BUDDIES", {28, 62, 200, 32}, F_WORDMARK, col::primary);
     text(L"Native PC port", {29, 98, 200, 18}, F_BODY_SMALL, col::on_surface_variant);
     struct Item { const wchar_t* label; wchar_t glyph; } items[] = {{L"Play", ic::play}, {L"Settings", ic::settings}, {L"Patch notes", ic::notes}};
     float y = 148;
@@ -540,16 +591,17 @@ static void footer() {
     Rc f = {0, H - kFooterH, W, kFooterH};
     fill(f, col::surface_container);
     line(0, f.y + 0.5f, W, f.y + 0.5f, col::outline_variant);
-    u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::tertiary : col::error;
+    u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::primary : col::error;
     circle(36, f.y + f.h / 2, 5, dot);
-    std::wstring t = s_disc.state == 0 ? L"No disc image yet" : s_disc.title;
-    std::wstring d = s_disc.state == 0 ? L"Choose your Team Buddies (USA) .cue to play" : s_disc.detail;
-    float bw = 132, cw = text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48;
+    std::wstring t = s_disc.state == 0 ? L"No disc yet" : s_disc.title;
+    std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies (USA) .cue and you're good to go" : s_disc.detail;
+    float bw = 148, cw = text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48;
     text(t, {52, f.y + 18, W - bw - cw - 120, 22}, F_TITLE, col::on_surface);
     text(d, {52, f.y + 40, W - bw - cw - 120, 20}, F_BODY_SMALL, col::on_surface_variant);
     if (button_outlined(ID_CHOOSE, {W - 28 - bw - 12 - cw, f.y + 18, cw, 44}, L"Choose disc", ic::disc)) choose_disc();
     const bool updating = s_update == UPD_INSTALLING || s_update == UPD_RESTARTING; // the game's files may be mid-swap
-    if (button_filled(ID_PLAY, {W - 28 - bw, f.y + 18, bw, 44}, L"Play", ic::play, (s_disc.state == 1 || s_disc.state == 2) && !updating)) play();
+    const bool can_play = (s_disc.state == 1 || s_disc.state == 2) && !updating;
+    if (button_hero(ID_PLAY, {W - 28 - bw, f.y + 14, bw, 52}, L"Play", ic::play, can_play)) play();
 }
 
 static void snackbar() {
@@ -587,14 +639,49 @@ static Rc row(int i, const std::wstring& title, const std::wstring& sub, float c
 }
 
 // ---------------------------------------------------------------- pages
-static void card(Rc r, wchar_t glyph, const std::wstring& label, const std::wstring& value, const std::wstring& detail, u32 accent) {
+// c darkened by k (0 to 1)
+static u32 darker(u32 c, float k) {
+    auto ch = [&](int sh) { return (u32)(((c >> sh) & 255) * (1 - k)) << sh; };
+    return 0xFF000000 | ch(16) | ch(8) | ch(0);
+}
+
+// A buddy, the game's capsule fellow: a pill, two feet, two hands and two eyes looking towards the Play button.
+// x, y: the pill's top left; w: its width. on: somebody plays in this seat; otherwise an outline with its eyes
+// shut (dim: the seat needs the multitap first).
+static void buddy(float x, float y, float w, u32 c, bool on, bool dim) {
     using namespace ui;
-    fill(r, col::surface_container, 16);
-    circle(r.x + 40, r.y + 40, 20, col::secondary_container);
-    icon(glyph, {r.x + 20, r.y + 20, 40, 40}, col::on_secondary_container, F_ICON_LARGE);
-    text(label, {r.x + 20, r.y + 72, r.w - 40, 18}, F_LABEL_SMALL, accent);
-    text(value, {r.x + 20, r.y + 92, r.w - 40, 26}, F_TITLE, col::on_surface);
-    text(detail, {r.x + 20, r.y + 118, r.w - 40, 20}, F_BODY_SMALL, col::on_surface_variant);
+    const float h = std::floor(w * 1.34f), mid = x + w / 2, ey = y + h * 0.36f, ex = w * 0.19f;
+    if (!on) {
+        const u32 o = col::alpha(col::outline, dim ? 0.35f : 0.8f);
+        stroke({x, y, w, h}, o, w / 2, 1.5f);
+        line(mid - ex - 4, ey, mid - ex + 4, ey, o, 1.5f);
+        line(mid + ex - 4, ey, mid + ex + 4, ey, o, 1.5f);
+        return;
+    }
+    const u32 sole = darker(c, 0.3f);
+    fill({x + w * 0.06f, y + h - 6, w * 0.38f, 10}, sole, 5); // feet, behind the pill
+    fill({x + w * 0.56f, y + h - 6, w * 0.38f, 10}, sole, 5);
+    circle(x - 2, y + h * 0.62f, w * 0.15f, c); // hands
+    circle(x + w + 2, y + h * 0.62f, w * 0.15f, c);
+    fill({x, y, w, h}, c, w / 2);
+    for (float s : {-1.0f, 1.0f}) {
+        circle(mid + s * ex, ey, w * 0.14f, 0xFFFFFFFF);
+        circle(mid + s * ex + 1.5f, ey + 1.5f, w * 0.065f, 0xFF1A1B21);
+    }
+}
+
+// s wrapped into r; what does not fit is cut at a word and ends in an ellipsis
+static void text_fit(std::wstring s, Rc r, Font f, u32 c) {
+    using namespace ui;
+    if (text_height(s, f, r.w) > r.h + 1) {
+        const std::wstring dots = L"\u2026";
+        while (!s.empty() && text_height(s + dots, f, r.w) > r.h + 1) {
+            const size_t sp = s.find_last_of(L' ');
+            s.erase(sp == std::wstring::npos ? 0 : sp);
+        }
+        s += dots;
+    }
+    text(s, r, f, c, A_LEFT, true);
 }
 
 static void keycaps(float x, float y, const std::vector<std::wstring>& keys, const std::wstring& action, float colw) {
@@ -602,7 +689,8 @@ static void keycaps(float x, float y, const std::vector<std::wstring>& keys, con
     float kx = x;
     for (auto& k : keys) {
         float w = std::max(28.0f, text_width(k, F_LABEL_SMALL) + 16);
-        stroke({kx, y, w, 26}, col::outline, 6);
+        fill({kx, y, w, 26}, col::surface_high, 6); // a key cap
+        stroke({kx, y, w, 26}, col::outline_variant, 6);
         text(k, {kx, y, w, 26}, F_LABEL_SMALL, col::on_surface, A_CENTER);
         kx += w + 4;
     }
@@ -629,50 +717,121 @@ static std::vector<std::wstring> keys_of(std::initializer_list<int> as) {
 static void page_play() {
     using namespace ui;
     float cx = content_x(), cw = content_w();
-    text(L"Team Buddies", {cx, 30, cw, 56}, F_DISPLAY, col::on_surface);
-    text(std::wstring(L"PlayStation, 2000 · Psygnosis · running natively on ") + std::wstring(plat::kSystem), {cx, 86, cw, 22}, F_BODY, col::on_surface_variant);
-    float gw = (cw - 32) / 3;
-    // disc
-    std::wstring dv = s_disc.state == 1 ? L"Ready" : s_disc.state == 0 ? L"Not chosen yet" : s_disc.state == 2 ? L"Different game" : L"Missing";
-    card({cx, 132, gw, 152}, ic::disc, L"DISC", dv, s_disc.state ? s_disc.detail : L"Use Choose disc below", s_disc.state == 1 ? col::success : col::tertiary);
-    // controllers
-    std::wstring pv = s_pads.empty() ? L"Keyboard only" : std::to_wstring(s_pads.size()) + (s_pads.size() == 1 ? L" controller" : L" controllers");
-    std::wstring pd;
-    for (auto& p : s_pads) pd += (pd.empty() ? L"" : L", ") + p;
-    card({cx + gw + 16, 132, gw, 152}, ic::game, L"CONTROLLERS", pv, s_pads.empty() ? L"Plug one in any time" : pd, col::primary);
-    // saves: the card opens the savedata folder
-    std::wstring mv = s_save.count == 0 ? L"No saves yet" : std::to_wstring(s_save.count) + (s_save.count == 1 ? L" save" : L" saves");
-    std::wstring md = s_save.count == 0 ? std::wstring(L"savedata") + plat::kSep + L"SLUS-00869" : L"Last saved " + ago(s_save.newest);
-    Rc sc = {cx + 2 * (gw + 16), 132, gw, 152};
-    card(sc, ic::save, L"SAVES", mv, md, col::primary);
+    // the headline says where things stand, the line under it what to do next
+    std::wstring head = L"Ready when you are.";
+    std::wstring sub = L"Team Buddies (PlayStation, 2000) by Psygnosis, running natively on ";
+    sub += std::wstring(plat::kSystem) + L".";
+    if (s_game) {
+        head = L"Game on!";
+        sub = L"Team Buddies is up and running. Have fun!";
+    } else if (s_disc.state == 0) {
+        head = L"First, find your disc.";
+        sub = L"Pick your Team Buddies (USA) .cue with Choose disc, down in the corner.";
+    } else if (s_disc.state == 2) {
+        head = L"Is that the right disc?"; // not recognised; Play stays on, the check may miss
+        sub = L"It doesn't look like Team Buddies (USA). Pick another disc, or hit Play to try it anyway.";
+    } else if (s_disc.state != 1) {
+        head = L"Can't find your disc.";
+        sub = L"The disc image isn't where it used to be. Choose it again down below.";
+    }
+    text(head, {cx, 30, cw, 56}, F_DISPLAY, col::on_surface);
+    text(sub, {cx, 86, cw, 22}, F_BODY, col::on_surface_variant);
+
+    // who can play on this PC right now: the keyboard is player 1 and shares it with the first controller; every
+    // controller after that is the next player, up to two, or four with the multitap
+    const int pads = (int)s_pads.size(), seats = g_settings.multitap ? 4 : 2, ready = std::clamp(pads, 1, seats);
+    Rc pc = {cx, 128, 464, 152};
+    fill(pc, col::surface_container, 16);
+    text(L"WHO'S PLAYING", {pc.x + 20, pc.y + 18, 200, 18}, F_LABEL_SMALL, col::tertiary);
+    static const wchar_t* const kHowMany[] = {L"Just you so far", L"Two players in", L"Three players in",
+                                              L"Full house"};
+    text(kHowMany[ready - 1], {pc.x + 20, pc.y + 38, 200, 26}, F_TITLE, col::on_surface);
+    std::wstring hint;
+    if (g_settings.multitap)
+        hint = ready == 4 ? L"Four controllers, four players. Go easy on each other."
+                          : L"Multitap is on, so up to four can play. Plug in controllers to fill the seats.";
+    else if (pads == 0) hint = L"The keyboard's ready. Plug a controller in whenever you like.";
+    else if (pads == 1) hint = s_pads[0] + L" shares player 1 with the keyboard. One more brings in player 2.";
+    else if (pads == 2) hint = L"Two controllers, two players. For three or four, turn on Multitap in Settings.";
+    else
+        hint = std::to_wstring(pads) +
+               L" controllers, but only two can play. Turn on Multitap in Settings to seat everyone.";
+    text_fit(hint, {pc.x + 20, pc.y + 68, 184, 72}, F_BODY_SMALL, col::on_surface_variant);
+    static const u32 kTeam[] = {col::primary, col::tertiary, 0xFFFFB4AB, col::success}; // yellow, blue, red, green
+    const float bw = 42, pitch = 58, x0 = pc.r() - 28 - (3 * pitch + bw);
+    for (int i = 0; i < 4; i++) {
+        const bool on = i < ready, locked = i >= seats;
+        const float sx = x0 + i * pitch;
+        const float k = anim(ID_SEAT + i, on ? 1.0f : 0.0f, 14); // a new player hops in
+        buddy(sx, pc.y + 26 - (on ? 24 * k * (1 - k) : 0), bw, kTeam[i], on, locked);
+        const u32 ink = on ? col::on_surface : col::alpha(col::on_surface_variant, locked ? 0.38f : 0.7f);
+        text(L"P" + std::to_wstring(i + 1), {sx - 10, pc.y + 94, bw + 20, 18}, F_LABEL_SMALL, ink, A_CENTER);
+        // what plays there: the keyboard and the first controller for player 1, a controller for the others
+        if (i == 0) {
+            const float gx = sx + bw / 2 - (pads ? 20 : 9);
+            icon(ic::keyboard, {gx, pc.y + 112, 18, 18}, col::on_surface_variant);
+            if (pads) icon(ic::game, {gx + 22, pc.y + 112, 18, 18}, col::on_surface_variant);
+        } else if (on) icon(ic::game, {sx + bw / 2 - 9, pc.y + 112, 18, 18}, col::on_surface_variant);
+    }
+
+    // what's new: the first line of the newest notes; the card opens them all
+    Rc nc = {cx + 480, 128, cw - 480, 152};
+    fill(nc, col::surface_container, 16);
+    state_layer(nc, ID_NEWS, col::on_surface, 16);
+    std::wstring ver, news;
+    for (const NoteLine& n : s_notes) {
+        if (n.kind == 0) ver = n.text.substr(0, n.text.find(L' '));
+        if (n.kind == 2) { news = n.text; break; }
+    }
+    const bool numbered = !ver.empty() && ver[0] >= L'0' && ver[0] <= L'9';
+    const std::wstring over = numbered ? L"NEW IN " + ver : L"LATEST CHANGES";
+    text(over, {nc.x + 20, nc.y + 18, nc.w - 40, 18}, F_LABEL_SMALL, col::tertiary);
+    text_fit(news.empty() ? L"Nothing to report yet." : news, {nc.x + 20, nc.y + 40, nc.w - 40, 72}, F_BODY_SMALL,
+             col::on_surface);
+    text(L"All patch notes", {nc.x + 20, nc.y + 118, nc.w - 40, 20}, F_LABEL, col::primary);
+    if (clicked(ID_NEWS, nc)) { s_page = 2; s_notes_scroll = 0; close_popup(); request_frame(); }
+
+    // saves: the strip opens the savedata folder
+    Rc sc = {cx, 292, cw, 52};
+    fill(sc, col::surface_container, 16);
     state_layer(sc, ID_SAVES, col::on_surface, 16);
-    icon(ic::folder, {sc.r() - 48, sc.y + 16, 32, 32}, col::on_surface_variant);
+    circle(sc.x + 30, sc.y + 26, 16, col::secondary_container);
+    icon(ic::save, {sc.x + 14, sc.y + 10, 32, 32}, col::on_secondary_container);
+    const std::wstring mv = s_save.count == 0 ? L"No saves yet"
+                          : std::to_wstring(s_save.count) + (s_save.count == 1 ? L" save" : L" saves");
+    const std::wstring md = s_save.count == 0 ? std::wstring(L"They'll land in savedata") + plat::kSep + L"SLUS-00869"
+                                              : L"Last saved " + ago(s_save.newest);
+    const float mw = text_width(mv, F_TITLE);
+    text(mv, {sc.x + 60, sc.y, mw + 4, sc.h}, F_TITLE, col::on_surface);
+    text(md, {sc.x + 74 + mw, sc.y + 1, sc.w - 74 - mw - 150, sc.h}, F_BODY_SMALL, col::on_surface_variant);
+    icon(ic::folder, {sc.r() - 138, sc.y, 18, sc.h}, col::primary);
+    text(L"Open folder", {sc.r() - 112, sc.y, 100, sc.h}, F_LABEL, col::primary);
     if (clicked(ID_SAVES, sc)) open_saves();
 
-    text(L"Keyboard", {cx, 308, cw, 22}, F_LABEL, col::primary);
+    text(L"On the keyboard", {cx, 364, cw, 22}, F_LABEL, col::tertiary);
     float colw = cw / 3;
     // as teambuddies.ini has them (Settings, Buttons)
-    keycaps(cx, 340, keys_of({BA_LEFT, BA_UP, BA_RIGHT, BA_DOWN}), L"D-pad", colw);
-    keycaps(cx + colw, 340, keys_of(BA_CROSS), L"Cross", colw);
-    keycaps(cx + 2 * colw, 340, keys_of(BA_CIRCLE), L"Circle", colw);
-    keycaps(cx, 374, keys_of(BA_SQUARE), L"Square", colw);
-    keycaps(cx + colw, 374, keys_of(BA_TRIANGLE), L"Triangle", colw);
-    keycaps(cx + 2 * colw, 374, keys_of(BA_START), L"Start", colw);
-    keycaps(cx, 408, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
-    keycaps(cx + colw, 408, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
-    keycaps(cx + 2 * colw, 408, keys_of(BA_SELECT), L"Select", colw);
+    keycaps(cx, 392, keys_of({BA_LEFT, BA_UP, BA_RIGHT, BA_DOWN}), L"D-pad", colw);
+    keycaps(cx + colw, 392, keys_of(BA_CROSS), L"Cross", colw);
+    keycaps(cx + 2 * colw, 392, keys_of(BA_CIRCLE), L"Circle", colw);
+    keycaps(cx, 424, keys_of(BA_SQUARE), L"Square", colw);
+    keycaps(cx + colw, 424, keys_of(BA_TRIANGLE), L"Triangle", colw);
+    keycaps(cx + 2 * colw, 424, keys_of(BA_START), L"Start", colw);
+    keycaps(cx, 456, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
+    keycaps(cx + colw, 456, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
+    keycaps(cx + 2 * colw, 456, keys_of(BA_SELECT), L"Select", colw);
 
-    text(L"In game", {cx, 456, cw, 22}, F_LABEL, col::primary);
+    text(L"Handy while you play", {cx, 494, cw, 22}, F_LABEL, col::tertiary);
 #ifdef __APPLE__ // macOS keeps F11 for itself, so the game toggles full screen on Option+Return
-    keycaps(cx, 488, {L"Option", L"Return"}, L"Full screen", colw);
+    keycaps(cx, 522, {L"Option", L"Return"}, L"Full screen", colw);
 #else
-    keycaps(cx, 488, {L"F11"}, L"Full screen", colw);
+    keycaps(cx, 522, {L"F11"}, L"Full screen", colw);
 #endif
-    keycaps(cx + colw, 488, {L"F12"}, L"Screenshot", colw);
-    if (!keys_of(BA_FAST).empty()) keycaps(cx + 2 * colw, 488, keys_of(BA_FAST), L"Hold to fast-forward", colw);
-    keycaps(cx, 522, {L"F2", L"F3"}, L"Resolution", colw);
-    keycaps(cx + colw, 522, {L"F6"}, L"Aspect", colw);
-    keycaps(cx + 2 * colw, 522, {L"F4"}, L"Widescreen", colw);
+    keycaps(cx + colw, 522, {L"F12"}, L"Screenshot", colw);
+    if (!keys_of(BA_FAST).empty()) keycaps(cx + 2 * colw, 522, keys_of(BA_FAST), L"Hold to fast-forward", colw);
+    keycaps(cx, 554, {L"F2", L"F3"}, L"Resolution", colw);
+    keycaps(cx + colw, 554, {L"F6"}, L"Aspect", colw);
+    keycaps(cx + 2 * colw, 554, {L"F4"}, L"Widescreen", colw);
 }
 
 static const struct { int w, h; } kSizes[] = {{960, 720}, {1280, 960}, {1440, 1080}, {1600, 1200}, {1920, 1440},
@@ -709,7 +868,9 @@ static void reset_tab() {
     switch (s_tab) {
     case 0: s.renderer = d.renderer; s.scale = d.scale; s.anti_aliasing = d.anti_aliasing; s.frame_rate = d.frame_rate; s.true_color = d.true_color; s.texture_filter = d.texture_filter; s.hd_text = d.hd_text; break;
     case 1: s.display = d.display; s.window_w = d.window_w; s.window_h = d.window_h; s.fullscreen_w = d.fullscreen_w; s.fullscreen_h = d.fullscreen_h; s.aspect = d.aspect; s.bilinear = d.bilinear; s.widescreen = d.widescreen; s.vsync = d.vsync; s.show_fps = d.show_fps; break;
-    case 2: s.skip_intro = d.skip_intro; s.cpu_cpi = d.cpu_cpi; s.volume = d.volume; s.smooth_sound = d.smooth_sound; s.check_updates = d.check_updates; s.discord = d.discord; break;
+    case 2: // CPU speed and smooth sound are set in the ini only, so Reset leaves them
+        s.skip_intro = d.skip_intro; s.volume = d.volume;
+        s.check_updates = d.check_updates; s.discord = d.discord; break;
     case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick; break;
     case 4: s.bind = d.bind; break;
     }
@@ -925,7 +1086,7 @@ static void tab_buttons() {
 static void page_settings() {
     using namespace ui;
     Settings& s = g_settings;
-    page_header(L"Settings", L"Saved to teambuddies.ini as you change them; the game reads them when it starts.");
+    page_header(L"Settings", L"Changes save on their own. The game picks them up the next time it starts.");
     if (button_text(ID_RESET, {content_x() + content_w() - 120, 40, 120, 40}, L"Reset tab", ic::reset)) reset_tab();
     if (s_tab == 0) { // one click to a good picture for this machine
         const float w = text_width(L"Recommended", F_LABEL) + 26 + 48;
@@ -950,12 +1111,18 @@ static void page_settings() {
     fill({ix + 8, ty + 45, iw - 16, 3}, col::primary, 1.5f);
 
     bool hw = s.renderer == 1;
-    s_rows = s_tab <= 2 ? 7 : 6; // Graphics, Display and Game have 7 rows
+    s_rows = s_tab == 0 ? 8 : s_tab == 1 ? 7 : 6; // Graphics has 8 rows, Display 7
     switch (s_tab) {
     case 0: {
         std::vector<std::wstring> ren = {L"Hardware", L"Software"};
         int v = hw ? 0 : 1;
-        if (segmented(ID_RENDERER, row(0, L"Renderer", L"Hardware upscales on your GPU; Software draws the original picture", segmented_width(ren)), ren, v)) { s.renderer = v == 0; save(); }
+        if (segmented(ID_RENDERER,
+                      row(0, L"Renderer", L"Hardware looks sharper (uses your GPU). Software is the plain original.",
+                          segmented_width(ren)),
+                      ren, v)) {
+            s.renderer = v == 0;
+            save();
+        }
         // first "screen": the multiple that fills what the picture is shown on
         const bool win = s.display == DISPLAY_WINDOW;
         int ow, oh;
@@ -964,8 +1131,9 @@ static void page_settings() {
         std::vector<std::wstring> sc = {(win ? L"Window · " : L"Screen · ") + std::to_wstring(ow) + L" × " + std::to_wstring(oh)};
         for (int k = 1; k <= 8; k++) sc.push_back(std::to_wstring(k) + L"x · " + std::to_wstring(320 * k) + L" × " + std::to_wstring(240 * k) + (k == 1 ? L" (original)" : L""));
         int sv = s.scale == SCALE_SCREEN ? 0 : s.scale;
-        std::wstring scsub = s.scale != SCALE_SCREEN ? L"How sharp the 3D picture is drawn (F2/F3 in game)"
-                           : (win ? L"Sharp enough to fill the window: " : L"Sharp enough to fill your screen: ") + std::to_wstring(fill) + L"x (F2/F3 in game)";
+        std::wstring scsub = s.scale != SCALE_SCREEN ? L"Higher is sharper, and heavier to run (F2/F3 in game)"
+                           : (win ? L"Just enough to fill the window: " : L"Just enough to fill your screen: ") +
+                                 std::to_wstring(fill) + L"x (F2/F3 in game)";
         if (dropdown(ID_SCALE, row(1, L"Resolution", scsub, 240, hw), sc, sv, hw)) { s.scale = sv == 0 ? SCALE_SCREEN : sv; save(); }
         // anti-aliasing; the game caps the samples so the multisampled VRAM stays within 512 MB
         std::vector<std::wstring> aa = {L"Off", L"FXAA", L"MSAA 2x", L"MSAA 4x", L"MSAA 8x", L"SSAA 2x", L"SSAA 4x", L"SSAA 8x"};
@@ -975,10 +1143,10 @@ static void page_settings() {
         while (cap > 1 && cap * eff * eff > 256) cap /= 2;
         std::wstring capped = aa_samples(aav) > cap ? L" (" + std::to_wstring(cap) + L" samples at this resolution)" : L"";
         std::wstring aasub = !hw ? L"Needs the hardware renderer"
-                           : aav == AA_OFF ? L"Smooths jagged edges (F1 in game)"
-                           : aav == AA_FXAA ? L"A light filter over the picture; text softens a little"
-                           : aa_per_sample(aav) ? L"Smooths edges and textures; the heaviest" + capped
-                           : L"Smooths polygon edges; text stays sharp" + capped;
+                           : aav == AA_OFF ? L"Takes the jaggies off edges (F1 in game)"
+                           : aav == AA_FXAA ? L"A light blur over the whole picture. Text goes a bit soft."
+                           : aa_per_sample(aav) ? L"Smooths edges and textures, the heavy one" + capped
+                           : L"Smooths 3D edges, text stays sharp" + capped;
         if (dropdown(ID_AA, row(2, L"Anti-aliasing", aasub, 240, hw), aa, aav, hw)) { s.anti_aliasing = aav; save(); }
         // frame rate: the game's own, fixed rates or the monitor's; a rate typed into the ini keeps an entry
         const int mhz = monitor_hz();
@@ -989,29 +1157,46 @@ static void page_settings() {
         for (int r : rv) fr.push_back(r == 0 ? L"Original" : r == FRAME_RATE_MONITOR ? L"Monitor · " + std::to_wstring(mhz) + L" Hz" : std::to_wstring(r) + L" fps");
         int fv = (int)(std::find(rv.begin(), rv.end(), s.frame_rate) - rv.begin());
         std::wstring fsub = !hw ? L"Above Original needs the hardware renderer"
-                          : s.frame_rate == 0 ? L"The game's own rate: 30 fps in battle"
-                          : settings_vsync(s) && s.frame_rate > mhz ? L"V-Sync holds it to your monitor's " + std::to_wstring(mhz) + L" Hz"
-                          : L"Draws in-between frames; the game keeps its speed (F10)";
+                          : s.frame_rate == 0 ? L"Just as the game shipped: 30 fps in battle"
+                          : settings_vsync(s) && s.frame_rate > mhz
+                                ? L"V-Sync caps it at your monitor's " + std::to_wstring(mhz) + L" Hz"
+                          : L"Adds in-between frames, the game itself runs no faster (F10)";
         if (dropdown(ID_FRAMERATE, row(3, L"Frame rate", fsub, 240, hw), fr, fv, hw)) { s.frame_rate = rv[fv]; save(); }
         std::vector<std::wstring> tf = {L"Off", L"Smooth", L"xBR", L"AI"};
         int tv = std::clamp(s.texture_filter, 0, TEX_COUNT - 1);
-        static const wchar_t* tf_sub[] = {L"The original's sharp texture pixels (F7)", L"Blends texture pixels; text and small sprites stay sharp (F7)",
-                                          L"Redraws pixel art with smooth edges; heavy above 4x (F7)",
-                                          L"Menus and sprites redrawn by a neural network (F7)"};
+        static const wchar_t* tf_sub[] = {L"Chunky pixels, just like the original (F7)",
+                                          L"Softens the pixels, text and small sprites stay sharp (F7)",
+                                          L"Redraws pixel art with clean edges. Heavy above 4x (F7)",
+                                          L"A neural network repaints menus, units and the ground (F7)"};
         if (segmented(ID_TEXFILTER, row(4, L"Texture filtering", hw ? tf_sub[tv] : L"Needs the hardware renderer", segmented_width(tf), hw), tf, tv, hw)) {
             s.texture_filter = tv;
             save();
         }
-        if (toggle(ID_HDTEXT, row(5, L"HD text", hw ? L"Letters and HUD numbers redrawn smooth and sharp at any resolution" : L"Needs the hardware renderer", 52, hw), s.hd_text, hw)) save();
-        if (toggle(ID_TRUECOLOR, row(6, L"True color", L"Smooth gradients without the PlayStation's dithering", 52, hw), s.true_color, hw)) save();
+        if (toggle(ID_HDTEXT,
+                   row(5, L"HD text",
+                       hw ? L"Crisp letters and HUD numbers, whatever the resolution" : L"Needs the hardware renderer",
+                       52, hw),
+                   s.hd_text, hw))
+            save();
+        if (toggle(ID_TRUECOLOR,
+                   row(6, L"True color", L"Smoother shading, without the PlayStation's dotted pattern", 52, hw),
+                   s.true_color, hw))
+            save();
+        // the cache: pictures the AI texture filter drew, kept on disk (aicache/)
+        const bool aic = s_aic_bytes > 0 && !s_game;
+        const std::wstring aisub = s_aic_bytes > 0
+                                       ? L"Pictures saved so they show up right away: " + mb_text(s_aic_bytes)
+                                       : L"Empty for now. Pictures land here once they're drawn.";
+        const float aiw = std::ceil(text_width(L"Clear cache", F_LABEL)) + 48;
+        if (button_outlined(ID_AICLEAR, row(7, L"Cache", aisub, aiw), L"Clear cache", 0, aic)) aicache_clear();
         break;
     }
     case 1: {
         std::vector<std::wstring> dm = {L"Window", L"Borderless", L"Fullscreen"};
 #ifdef __APPLE__ // macOS keeps F11 for itself
-        const wchar_t* const full_key = L"Option+Return switches in game";
+        const wchar_t* const full_key = L"Option+Return flips it mid-game";
 #else
-        const wchar_t* const full_key = L"F11 or Alt+Enter switches in game";
+        const wchar_t* const full_key = L"F11 or Alt+Enter flips it mid-game";
 #endif
         if (segmented(ID_DISPLAY, row(0, L"Display", full_key, segmented_width(dm)), dm, s.display)) save();
         if (s.display == DISPLAY_WINDOW) {
@@ -1022,7 +1207,8 @@ static void page_settings() {
                 if (kSizes[k].w == s.window_w && kSizes[k].h == s.window_h) wv = k;
             }
             if (wv < 0) { ws.push_back(std::to_wstring(s.window_w) + L" × " + std::to_wstring(s.window_h) + L"  (your size)"); wv = (int)ws.size() - 1; }
-            if (dropdown(ID_WINSIZE, row(1, L"Window size", L"Size of the game window when it opens", 240), ws, wv) && wv < (int)(sizeof kSizes / sizeof kSizes[0])) {
+            if (dropdown(ID_WINSIZE, row(1, L"Window size", L"How big the game window opens", 240), ws, wv) &&
+                wv < (int)(sizeof kSizes / sizeof kSizes[0])) {
                 s.window_w = kSizes[wv].w;
                 s.window_h = kSizes[wv].h;
                 save();
@@ -1044,15 +1230,19 @@ static void page_settings() {
                     v = (int)rv.size() - 1;
                 }
             }
-            if (dropdown(ID_FSRES, row(1, L"Screen resolution", ex ? L"Your screen switches to this while you play" : L"Borderless uses your desktop's; Fullscreen can change it", 240, ex), rs, v, ex)) {
+            const wchar_t* fssub = ex ? L"Your screen switches to this while you play"
+                                      : L"Borderless keeps your desktop's. Fullscreen can change it.";
+            if (dropdown(ID_FSRES, row(1, L"Screen resolution", fssub, 240, ex), rs, v, ex)) {
                 s.fullscreen_w = rv[v].first;
                 s.fullscreen_h = rv[v].second;
                 save();
             }
         }
         std::vector<std::wstring> asp = {L"4:3", L"16:9", L"Wide", L"Stretch", L"Pixels"};
-        static const wchar_t* asp_sub[] = {L"The original shape (F6 cycles in game)", L"Always 16:9", L"Fills your screen's shape (with Widescreen)",
-                                           L"Fills the window, whatever its shape", L"Whole-number scaling: every pixel the same size"};
+        static const wchar_t* asp_sub[] = {L"The original shape (F6 cycles in game)", L"Always 16:9",
+                                           L"Your screen's shape (with Widescreen)",
+                                           L"Fills the window, whatever its shape",
+                                           L"Whole-number zoom, pixels all one size"};
         // the buttons' order is not the setting's: Wide and Stretch swap places
         static const int asp_mode[] = {ASPECT_4_3, ASPECT_16_9, ASPECT_WIDE, ASPECT_STRETCH, ASPECT_PIXELS};
         int av = 0;
@@ -1060,26 +1250,42 @@ static void page_settings() {
         if (segmented(ID_ASPECT, row(2, L"Aspect", asp_sub[av], segmented_width(asp)), asp, av)) { s.aspect = asp_mode[av]; save(); }
         std::vector<std::wstring> scl = {L"Sharp", L"Smooth"};
         int bv = s.bilinear ? 1 : 0;
-        if (segmented(ID_SCALING, row(3, L"Scaling", L"How the picture is enlarged to fit the window (F5)", segmented_width(scl)), scl, bv)) { s.bilinear = bv == 1; save(); }
-        if (toggle(ID_WIDESCREEN, row(4, L"Widescreen", L"Widens the 3D view (F4); the HUD stretches and edges can pop in", 52), s.widescreen)) save();
+        if (segmented(ID_SCALING,
+                      row(3, L"Scaling", L"How the picture gets blown up to fit the window (F5)",
+                          segmented_width(scl)),
+                      scl, bv)) {
+            s.bilinear = bv == 1;
+            save();
+        }
+        if (toggle(ID_WIDESCREEN,
+                   row(4, L"Widescreen",
+                       L"A wider 3D view (F4). The HUD stretches and things can pop in at the edges.", 52),
+                   s.widescreen))
+            save();
 #ifdef __APPLE__ // always on (settings_vsync): shown switched on and locked, the ini value stays as it is
         bool vs_on = true;
         toggle(ID_VSYNC, row(5, L"V-Sync", L"Always on: macOS shows every window at the monitor's rate", 52, false), vs_on, false);
 #else
-        if (toggle(ID_VSYNC, row(5, L"V-Sync", L"Waits for the monitor, so the picture never tears", 52), s.vsync)) save();
+        if (toggle(ID_VSYNC, row(5, L"V-Sync", L"Waits for your monitor, so the picture never tears", 52), s.vsync))
+            save();
 #endif
-        if (toggle(ID_SHOWFPS, row(6, L"FPS counter", L"Frames shown per second and the game's own, top left (Shift+F10)", 52), s.show_fps)) save();
+        if (toggle(ID_SHOWFPS,
+                   row(6, L"FPS counter",
+                       L"Frames per second in the top left, next to the game's own rate (Shift+F10)", 52),
+                   s.show_fps))
+            save();
         break;
     }
     case 2: {
-        Rc dr = row(0, L"Disc image", g_settings.disc.empty() ? L"Not chosen yet" : plat::from_ini_path(g_settings.disc), 128);
+        Rc dr = row(0, L"Disc image",
+                    g_settings.disc.empty() ? L"Not picked yet" : plat::from_ini_path(g_settings.disc), 128);
         if (button_tonal(ID_DISC_ROW, {dr.x, dr.y + 4, dr.w, 40}, L"Choose", ic::folder)) choose_disc();
-        if (toggle(ID_SKIPINTRO, row(1, L"Skip intro movies", L"Starts at the main menu: logos, movies and the title are skipped", 52), s.skip_intro)) save();
-        std::vector<std::wstring> cpu = {L"Original", L"Fast", L"Fastest"};
-        static const double cpis[] = {2.0, 1.5, 1.0};
-        int cv = s.cpu_cpi >= 1.75 ? 0 : s.cpu_cpi >= 1.25 ? 1 : 2;
-        if (segmented(ID_CPU, row(2, L"CPU speed", L"Faster removes slowdown in busy fights; Original matches the console", segmented_width(cpu)), cpu, cv)) { s.cpu_cpi = cpis[cv]; save(); }
-        Rc vr = row(3, L"Volume", L"Music, speech and sound effects; 100% is the original", 280);
+        if (toggle(ID_SKIPINTRO,
+                   row(1, L"Skip intro movies", L"Straight to the main menu, no logos, movies or title screen", 52),
+                   s.skip_intro))
+            save();
+        // CPU speed (cpu_cycles_per_instruction) and smooth sound are set in the ini only
+        Rc vr = row(2, L"Volume", L"Music, voices and effects. 100% is how the game shipped.", 280);
         int vol = s.volume;
         Rc track = {vr.x + 10, vr.y, vr.w - 70, vr.h};
         if (slider(ID_VOLUME, track, vol, 0, 200)) { s.volume = vol; request_frame(); }
@@ -1088,17 +1294,32 @@ static void page_settings() {
         static int saved_volume = -1;
         if (!held(ID_VOLUME) && saved_volume != s.volume) { if (saved_volume >= 0) save(); saved_volume = s.volume; } // one write per drag
         text(std::to_wstring(s.volume) + L"%", {vr.r() - 48, vr.y, 48, vr.h}, F_LABEL, col::on_surface, A_RIGHT);
-        if (toggle(ID_SMOOTH, row(4, L"Smooth sound", L"Softens the harsh edge of the game's sound; what you hear only", 52), s.smooth_sound)) save();
-        if (toggle(ID_UPDATE_AUTO, row(5, L"Check for updates", L"Looks for a new version on GitHub when the launcher opens", 52), s.check_updates)) save();
-        if (toggle(ID_DISCORD, row(6, L"Discord status", L"Your Discord profile shows you're playing, and where: menus or battle", 52), s.discord)) save();
+        if (toggle(ID_UPDATE_AUTO,
+                   row(3, L"Check for updates", L"Has a look on GitHub for a new version when the launcher opens", 52),
+                   s.check_updates))
+            save();
+        if (toggle(ID_DISCORD,
+                   row(4, L"Discord status",
+                       L"Shows your Discord friends you're playing, and whether it's menus or a battle", 52),
+                   s.discord))
+            save();
         break;
     }
     case 3: {
         std::vector<std::wstring> icons = {L"Auto", L"PlayStation", L"Xbox", L"Keyboard"};
-        if (segmented(ID_ICONS, row(0, L"Button prompts", L"Auto follows the device you used last", segmented_width(icons)), icons, s.button_icons)) save();
-        if (toggle(ID_VIBRATION, row(1, L"Vibration", L"Controller rumble", 52), s.vibration)) save();
-        if (toggle(ID_MULTITAP, row(2, L"Multitap", L"Four players on one PC: controllers 1 to 4 (MULTI games)", 52), s.multitap)) save();
-        if (toggle(ID_ANALOG, row(3, L"Analog stick", L"Walk in any direction with the left stick (off: 8 directions)", 52), s.analog_stick)) save();
+        if (segmented(ID_ICONS,
+                      row(0, L"Button prompts", L"Auto goes with whatever you touched last", segmented_width(icons)),
+                      icons, s.button_icons))
+            save();
+        if (toggle(ID_VIBRATION, row(1, L"Vibration", L"Rumble in your controller", 52), s.vibration)) save();
+        if (toggle(ID_MULTITAP,
+                   row(2, L"Multitap", L"Four players on one screen, a controller each (MULTI games)", 52),
+                   s.multitap))
+            save();
+        if (toggle(ID_ANALOG,
+                   row(3, L"Analog stick", L"Walk any way you like with the left stick (off: 8 directions)", 52),
+                   s.analog_stick))
+            save();
         break;
     }
     case 4: tab_buttons(); break;
@@ -1132,7 +1353,7 @@ static float notes_list(const std::vector<NoteLine>& notes, Rc view, float& scro
         const NoteLine& n = notes[i];
         if (y + hs[i] >= view.y && y <= view.b()) {
             if (n.kind == 0) text(n.text, {cx, y + 14, cw, 32}, F_TITLE_LARGE, col::on_surface);
-            else if (n.kind == 1) text(n.text, {cx, y + 8, cw, 22}, F_LABEL, col::primary);
+            else if (n.kind == 1) text(n.text, {cx, y + 8, cw, 22}, F_LABEL, col::tertiary);
             else if (n.kind == 2) {
                 circle(cx + 6, y + 11, 2.5f, col::on_surface_variant);
                 text(n.text, {cx + 20, y, cw - 20, hs[i]}, F_BODY, col::on_surface, A_LEFT, true);
@@ -1151,7 +1372,7 @@ static float notes_list(const std::vector<NoteLine>& notes, Rc view, float& scro
 
 static void page_notes() {
     using namespace ui;
-    page_header(L"Patch notes", L"What changed in this port, newest first.");
+    page_header(L"Patch notes", L"Everything new or fixed in this port, newest first.");
     notes_list(s_notes, {content_x(), 132, content_w(), H - kFooterH - 132 - 8}, s_notes_scroll, ID_NAV + 30);
 }
 
@@ -1284,7 +1505,7 @@ static void update_dialog() {
     modal_drawing(true);
     fill(d, col::surface_high, 28);
     float y = d.y + pad;
-    icon(ic::download, {d.x, y, d.w, 24}, col::tertiary, F_ICON_LARGE); // the side bar card's crate yellow
+    icon(ic::download, {d.x, y, d.w, 24}, col::tertiary, F_ICON_LARGE); // the side bar card's blue
     y += 24 + 16;
     text(L"Update available", {d.x + pad, y, nw, 30}, F_TITLE_LARGE, col::on_surface, A_CENTER);
     y += 30 + 8;
@@ -1351,6 +1572,31 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     s_notes_scroll = 400; // the patch notes further down (snapshots step a whole second, so the scroll is there)
     ui::snapshot(dir + L"launcher_patch_notes_scrolled.png", draw, 2);
     s_notes_scroll = 0;
+    { // the Play page's other faces: no disc, another game, the game running, one, three and four controllers
+        const DiscInfo disc = s_disc;
+        const std::vector<std::wstring> pads = s_pads;
+        const bool tap = g_settings.multitap;
+        s_page = 0;
+        s_disc = DiscInfo();
+        ui::snapshot(dir + L"launcher_play_nodisc.png", draw, 2);
+        s_disc.state = 2;
+        s_disc.title = L"Not Team Buddies (USA)";
+        s_disc.detail = L"Other Game.cue \u00B7 the port needs SLUS-00869";
+        ui::snapshot(dir + L"launcher_play_othergame.png", draw, 2);
+        s_disc = disc;
+        s_game = true;
+        ui::snapshot(dir + L"launcher_play_running.png", draw, 2);
+        s_game = false;
+        s_pads = {L"Xbox Wireless Controller"};
+        ui::snapshot(dir + L"launcher_play_pad1.png", draw, 2);
+        s_pads = {L"Xbox Wireless Controller", L"DualSense Wireless Controller", L"8BitDo Pro 2"};
+        ui::snapshot(dir + L"launcher_play_pad3.png", draw, 2);
+        g_settings.multitap = true;
+        s_pads.push_back(L"Nintendo Switch Pro Controller");
+        ui::snapshot(dir + L"launcher_play_pad4.png", draw, 2);
+        g_settings.multitap = tap;
+        s_pads = pads;
+    }
     // the update check's answers (no network here: the states are set directly)
     s_page = 0;
     s_update_tag = L"9.9.9";
@@ -1526,6 +1772,7 @@ void app_message(int msg, int arg) {
 
 void app_activated() {
     check_disc();
+    aicache_scan();
     plat::redraw();
 }
 

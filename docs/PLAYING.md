@@ -11,11 +11,12 @@ renderer. On macOS run `xattr -dr com.apple.quarantine .` once in Terminal in th
 (the build isn't notarized).
 
 Everything the game writes stays in its folder: `teambuddies.ini`, `teambuddies.log`, `savedata\`,
-`screenshots\`. The launcher offers new versions; you can also unpack one over the old one by hand.
+`screenshots\`, `aicache\`. The launcher offers new versions; you can also unpack one over the old one by hand.
 Settings and saves are kept.
 
-Battle Select's Death Match list ends with Four Fords, a map the game builds when it starts from the disc's own
-art (2-4 players offline, up to 6 online). If it can't be built, the list has the game's own maps only.
+Battle Select's Death Match list ends with Four Fords and The Great Flood, two maps the game builds when it starts
+from the disc's own art (2-4 players offline, up to 6 online). If they can't be built, the list has the game's own
+maps only.
 
 ## Saves
 
@@ -42,6 +43,8 @@ The launcher's Settings page writes these; the file can also be edited by hand.
 | `aspect` | `4:3`, `16:9`, `wide` (the window's shape), `stretch`, `pixels` (whole-number scaling) |
 | `widescreen_hack` | widens the 3D view (to 16:9, or to the window's shape with `aspect = wide`); use it with `aspect = 16:9` or `wide`: with `stretch` in a 4:3 window the 3D looks squeezed |
 | `texture_filtering` | `off` (original texels), `bilinear` (small sprites such as text stay sharp), `xbr` (pixel art redrawn with smooth edges; heavy above 4x resolution) (F7) |
+| `ai_disk_cache_mb` | MB of disk for the pictures `texture_filtering = ai` has redrawn, kept in `aicache\` so they show at once next time (default `256`, up to `4096`; `0` = off). Deleting the folder is safe; the launcher's Graphics tab shows its size and empties it (Clear) |
+| `ai_disk_cache_clear` | `true`: the game empties `aicache\` once when it starts, then sets this back to `false` |
 | `hd_text` | the game's letters and HUD numbers redrawn from smooth high-resolution reconstructions (default `true`; hardware renderer) |
 | `true_color` | render without the PS1's 15-bit dithering |
 | `smooth_output` | bilinear filtering of the final image |

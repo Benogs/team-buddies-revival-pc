@@ -219,6 +219,7 @@ u32 netplay_frame();
 // picked; extra_level_hash: the built level's hash (0: none)
 extern bool g_extra;
 bool extra_on();
+u32 extra_index();   // 0: none, 1: Four Fords, 2: the 48th map
 u64 extra_level_hash();
 u32 extra_file(u32 file);
 u32 extra_type(u32 file, u32 type);

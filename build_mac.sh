@@ -55,8 +55,18 @@ if [ "$MODE" != runtime ] && [ "$MODE" != launcher ]; then
     fi
     "$OUT/recomp" "$DISC" "$ROOT/generated" "$@"
     echo "=== compiling recompiled code (this takes a while)"
-    rm -f "$OUT/gen/"*.o
+    rm -f "$OUT/gen/"*.o "$OUT/gen/target.txt"
     compile "$OUT/gen" "-w" "$ROOT/generated/"*.cpp
+    echo "$MACOSX_DEPLOYMENT_TARGET" > "$OUT/gen/target.txt"
+elif [ "$MODE" = runtime ] && [ "$(cat "$OUT/gen/target.txt" 2>/dev/null)" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+    # the recompiled code's objects carry the deployment target too: built for another one (or before it was
+    # noted), they are compiled again from generated/ (the recompiler is not run)
+    set -- "$ROOT/generated/"*.cpp
+    [ -f "$1" ] || { echo "no recompiled code in $ROOT/generated - run ./build_mac.sh first"; exit 1; }
+    echo "=== compiling recompiled code again for macOS $MACOSX_DEPLOYMENT_TARGET (this takes a while)"
+    rm -f "$OUT/gen/"*.o "$OUT/gen/target.txt"
+    compile "$OUT/gen" "-w" "$@"
+    echo "$MACOSX_DEPLOYMENT_TARGET" > "$OUT/gen/target.txt"
 fi
 
 if [ "$MODE" != launcher ]; then

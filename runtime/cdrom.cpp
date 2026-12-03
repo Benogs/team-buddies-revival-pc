@@ -77,41 +77,53 @@ bool cd_open(const std::string& cue_path) {
 // functions below (recomp.cpp: k_patches); with g_extra off they change nothing. Online every machine builds the
 // same bytes (netplay.cpp: the level's hash is part of the disc check). TB_EXTRA_LEVEL=<level file> (for tests; the
 // part after a comma is ignored): that file instead of the built level.
+// The 48th map (file 47: map48.inc's design and name) is made the same way, after Four Fords and only with it. It is
+// in the list with 2 to 6 players (six.cpp MAPS: its own homes for bases 5 and 6, on its north and south islands);
+// its loading picture is its map from above, without a name.
+#include "map48.inc"
 bool g_extra;
-static std::atomic<bool> s_extra_on;       // the 47th map is the one picked (BATTLE SELECT, MNU 800C94F0)
-static u32 s_extra_lba, s_extra_sectors;   // Quarry's level on the disc
-static std::vector<u8> s_extra_data;       // the 2048 data bytes of those sectors, from the built level
-static u64 s_extra_hash;                   // FNV-1a of the level, 0 without one
+static const u32 EXTRAS = 2;                  // Four Fords, the 48th map
+static std::atomic<u32> s_extra_pick;         // 1 + the extra map that is picked (BATTLE SELECT, MNU 800C94F0), 0 none
+static u32 s_extras;                          // the extra maps built: Four Fords, then the 48th map
+static u32 s_extra_lba, s_extra_sectors;      // Quarry's level on the disc
+static std::vector<u8> s_extra_data[EXTRAS];  // the 2048 data bytes of those sectors, from each built level
+static u64 s_extra_hash;                      // FNV-1a of the built levels one after the other, 0 without one
 static const u32 EXTRA_FILE = 46, EXTRA_AS = 6, EXTRA_TYPE = 1, EXTRA_SPRITE = 35;
+static const char* const EXTRA_NAME[EXTRAS] = {"Four Fords (the 47th map)", "the 48th map"};
+static const char* const EXTRA_TAG[EXTRAS] = {"Four Fords", "the 48th map"};
 static const u32 MENU_FILE = 0x800CF392u, MENU_SPRITES = 0x800CDBC0u, MENU_SPRITE_OF = 0x800CD15Cu;
 static const u32 MENU_TYPE = 0x800CD1D8u, MENU_TYPES = 0x800CD1B8u;   // BATTLE SELECT: the type row, its record types
 static const u32 LABEL_FROM[3] = {21, 23, 29};   // the labels the letters come from (level_label)
 
-bool extra_on() { return s_extra_on.load(std::memory_order_relaxed); }
+bool extra_on() { return s_extra_pick.load(std::memory_order_relaxed) != 0; }
+u32 extra_index() { return s_extra_pick.load(std::memory_order_relaxed); }
 u64 extra_level_hash() { return s_extra_hash; }
 
-u32 extra_file(u32 file) { return g_extra && file == EXTRA_FILE ? EXTRA_AS : file; }
+static bool is_extra(u32 file) { return g_extra && file >= EXTRA_FILE && file < EXTRA_FILE + s_extras; }
 
-// a level record's battle type, for the 47th map: only Quarry's death match record counts (0xFF matches no type)
-u32 extra_type(u32 file, u32 type) { return g_extra && file == EXTRA_FILE && type != EXTRA_TYPE ? 0xFFu : type; }
+u32 extra_file(u32 file) { return is_extra(file) ? EXTRA_AS : file; }
 
-// the last file of BATTLE SELECT's map list for a battle type (a level record's type): 46 for death match, the
-// game's 45 for the others (their lists, and the time the menu takes over them, as before)
-u32 extra_last(u32 type) { return g_extra && type == EXTRA_TYPE ? EXTRA_FILE : EXTRA_FILE - 1; }
+// a level record's battle type, for an extra map: only Quarry's death match record counts (0xFF matches no type)
+u32 extra_type(u32 file, u32 type) { return is_extra(file) && type != EXTRA_TYPE ? 0xFFu : type; }
+
+// the last file of BATTLE SELECT's map list for a battle type (a level record's type): for death match 47 (the 48th
+// map; 46, Four Fords, with 5 or 6 players), the game's 45 for the others (their lists, and the time the menu takes
+// over them, as before)
+u32 extra_last(u32 type) { return g_extra && type == EXTRA_TYPE ? EXTRA_FILE + s_extras - 1 : EXTRA_FILE - 1; }
 // the same for the type on BATTLE SELECT's type row
 u32 extra_last_menu() { return extra_last(mem_read32(MENU_TYPES + 4 * (mem_read16(MENU_TYPE) & 3u))); }
 
 // MNU 800C94F0: BATTLE SELECT stores the picked map (c->r[2]) in the game's settings before the battle
 void extra_pick(CPU* c) {
-    const bool on = (c->r[2] & 0xFFFFu) == EXTRA_FILE;
-    if (on != s_extra_on.load()) plog("cd: Four Fords (the 47th map) %s\n", on ? "picked" : "not picked");
-    s_extra_on = on;
-    if (on) c->r[2] = EXTRA_AS;
+    const u32 f = c->r[2] & 0xFFFFu, k = is_extra(f) ? f - EXTRA_FILE + 1 : 0, was = s_extra_pick.exchange(k);
+    if (was && was != k) plog("cd: %s not picked\n", EXTRA_NAME[was - 1]);
+    if (k && k != was) plog("cd: %s picked\n", EXTRA_NAME[k - 1]);
+    if (k) c->r[2] = EXTRA_AS;
 }
 
 // every other place that stores a map in the game's settings (story, demo, training, reset)
 void extra_off() {
-    if (s_extra_on.exchange(false)) plog("cd: Four Fords: another map is set\n");
+    if (const u32 k = s_extra_pick.exchange(0)) plog("cd: %s: another map is set\n", EXTRA_TAG[k - 1]);
 }
 
 // MNU 800C9E44: BATTLE SELECT draws the MAP name of the current map, sprite c->r[4] (800CAC6C draws record
@@ -119,16 +131,18 @@ void extra_off() {
 // label is drawn on every call from VRAM as every machine of a session has it (gpu_vram_shared), so the same on all;
 // while the letters are not there, Quarry's name.
 void extra_label(CPU* c) {
-    if ((s16)mem_read16(MENU_FILE) != (s16)EXTRA_FILE) return;
+    const s16 f = (s16)mem_read16(MENU_FILE);
+    if (f < (s16)EXTRA_FILE || !is_extra((u32)f)) return;
+    const u32 m = (u32)f - EXTRA_FILE;
     u16 from[3][7];
     for (u32 s = 0; s < 3; s++)
         for (u32 k = 0; k < 7; k++) from[s][k] = mem_read16(MENU_SPRITES + 20 * LABEL_FROM[s] + 2 * k);
     const u16* v = gpu_vram_shared();
     std::vector<u16> label;
     std::string err;
-    if (!level_label(v, from, label, err)) {
-        static bool s_told;
-        if (!s_told) { s_told = true; plog("cd: Four Fords: no label (%s), Quarry's name meanwhile\n", err.c_str()); }
+    if (!(m ? level_label(v, from, k_map48_name, label, err) : level_label(v, from, label, err))) {
+        static bool s_told[EXTRAS];
+        if (!s_told[m]) { s_told[m] = true; plog("cd: %s: no label (%s), Quarry's name meanwhile\n", EXTRA_TAG[m], err.c_str()); }
         c->r[4] = (u32)(s32)(s16)mem_read16(MENU_SPRITE_OF + 2 * EXTRA_AS);
         return;
     }
@@ -158,8 +172,9 @@ static bool read_disc_sector(u32 lba, u8* out) {
 
 bool cd_read_raw_sector(u32 lba, u8* out) {
     bool ok = read_disc_sector(lba, out);
-    if (ok && lba - s_extra_lba < s_extra_sectors && s_extra_on.load(std::memory_order_relaxed))
-        memcpy(out + 24, &s_extra_data[(size_t)(lba - s_extra_lba) * 2048], 2048);
+    const u32 k = s_extra_pick.load(std::memory_order_relaxed);
+    if (ok && k && lba - s_extra_lba < s_extra_sectors)
+        memcpy(out + 24, &s_extra_data[k - 1][(size_t)(lba - s_extra_lba) * 2048], 2048);
     return ok;
 }
 
@@ -228,50 +243,62 @@ static void cd_extra_level() {
     if (!dat_index("Four Fords", s_dat, s_dat_index, &s_dat_size)) return;
     auto word = [&](u32 off) { u32 v; memcpy(&v, &s_dat_index[off], 4); return v; };
     const u32 e = 213 + EXTRA_AS, start = word(4 + 8 * e), size = word(8 + 8 * e), next = word(4 + 8 * (e + 1));
-    const auto t0 = std::chrono::steady_clock::now();
-    std::vector<u8> data;
-    std::string err, from = "entries 219 and 251";
-    if (const char* env = getenv("TB_EXTRA_LEVEL"); env && *env) {
-        from = std::string(env).substr(0, std::string(env).find(','));
-        std::ifstream f(from, std::ios::binary);
-        if (f) data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-        if (data.empty()) err = "cannot read " + from;
-    } else {
-        try {   // a damaged disc image: no Four Fords, never a crash at start
-            std::vector<u8> donor;
-            if (!dat_entry(e, donor)) err = "no entry 219";
-            else level_gen(k_fourfords_design, donor, dat_entry, data, err);
-        } catch (const std::exception& x) {
-            err = std::string("disc data: ") + x.what();
-            data.clear();
+    u64 all = 1469598103934665603ull;
+    for (u32 m = 0; m < EXTRAS; m++) {   // Four Fords first: the 48th map only with it
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<u8> data;
+        std::string err, from = "entries 219 and 251";
+        if (const char* env = m ? nullptr : getenv("TB_EXTRA_LEVEL"); env && *env) {
+            from = std::string(env).substr(0, std::string(env).find(','));
+            std::ifstream f(from, std::ios::binary);
+            if (f) data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+            if (data.empty()) err = "cannot read " + from;
+        } else {
+            try {   // a damaged disc image: no extra map, never a crash at start
+                std::vector<u8> donor;
+                if (!dat_entry(e, donor)) err = "no entry 219";
+                else level_gen(m ? k_map48_design : k_fourfords_design, donor, dat_entry, data, err);
+            } catch (const std::exception& x) {
+                err = std::string("disc data: ") + x.what();
+                data.clear();
+            }
         }
+        if (err.empty() && (next <= start || data.empty() || data.size() > size || size > (u64)(next - start) * 2048))
+            err = std::to_string(data.size()) + " bytes, entry 219 holds 1.." + std::to_string(size);
+        if (!err.empty()) {
+            if (m) plog("cd: the 48th map not built (%s): BATTLE SELECT has 47 maps\n", err.c_str());
+            else plog("cd: Four Fords not built (%s): BATTLE SELECT has the game's 46 maps\n", err.c_str());
+            break;
+        }
+        u64 h = 1469598103934665603ull;
+        for (u8 b : data) {
+            h = (h ^ b) * 1099511628211ull;
+            all = (all ^ b) * 1099511628211ull;
+        }
+        const size_t bytes = data.size();
+        const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        data.resize((size_t)(next - start) * 2048, 0);
+        s_extra_data[m] = std::move(data);
+        s_extras = m + 1;
+        s_extra_hash = all;
+        plog("cd: %s built from %s: %zu bytes, fnv %016llx, %lld ms\n", EXTRA_NAME[m], from.c_str(), bytes,
+             (unsigned long long)h, ms);
     }
-    if (err.empty() && (next <= start || data.empty() || data.size() > size || size > (u64)(next - start) * 2048))
-        err = std::to_string(data.size()) + " bytes, entry 219 holds 1.." + std::to_string(size);
-    if (!err.empty()) {
-        plog("cd: Four Fords not built (%s): BATTLE SELECT has the game's 46 maps\n", err.c_str());
-        return;
-    }
-    u64 h = 1469598103934665603ull;
-    for (u8 b : data) h = (h ^ b) * 1099511628211ull;
-    const size_t bytes = data.size();
-    const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    data.resize((size_t)(next - start) * 2048, 0);
-    s_extra_data = std::move(data);
+    if (!s_extras) return;
+    if (s_extras == EXTRAS) plog("cd: the 48th map (5-6 players too) is in BATTLE SELECT\n");
     s_extra_lba = s_dat + start;
     s_extra_sectors = next - start;
-    s_extra_hash = h;
     g_extra = true;
-    plog("cd: Four Fords (the 47th map) built from %s: %zu bytes, fnv %016llx, %lld ms\n", from.c_str(), bytes,
-         (unsigned long long)h, ms);
 }
 
 // Four Fords' loading screen. The game shows Quarry's loading picture (BUDDIES.DAT entry 367, uploaded whole to
 // (0,0) as the level loads), which has Quarry's name in it. While the 47th map is the one picked, that upload is
-// drawn with level_loading()'s picture instead: Four Fords' own map from above, no base pads, FOUR over FORDS in
-// the game's letters (made the first time it is needed, during the load, from the built level and the disc's
-// pictures). Only what the renderer shows changes: the VRAM a session shares (gpu.cpp) and the game's RAM
-// keep Quarry's picture, so the game runs the same on every machine whatever it shows.
+// drawn with level_loading()'s picture instead: Four Fords' own ground and objects (trees, rocks, houses) seen as in
+// the game (k_fourfords_view, a camera over its north ford), FOUR over FORDS in the game's letters (made the first
+// time it is needed, during the load, from the built level and the disc's pictures). Only what the renderer shows
+// changes: the VRAM a session shares (gpu.cpp) and the game's RAM keep Quarry's picture, so the game runs the same
+// on every machine whatever it shows. The 48th map: the same through k_map48_view (a camera over the ark) with its
+// own name (k_map48_name).
 static u64 fnv16(const u16* p, size_t n) {
     u64 h = 1469598103934665603ull;
     for (size_t i = 0; i < n; i++) h = (((h ^ (p[i] & 0xFFu)) * 1099511628211ull) ^ (p[i] >> 8)) * 1099511628211ull;
@@ -279,26 +306,29 @@ static u64 fnv16(const u16* p, size_t n) {
 }
 
 const u16* extra_loading(int x, int y, int w, int h, const u16* data) {
-    if (!g_extra || !s_extra_on.load(std::memory_order_relaxed) || x || y || w != 640 || h != 480) return data;
-    static int s_made;              // 0 not yet, 1 made, -1 failed (Quarry's picture stays)
-    static std::vector<u16> s_pic;  // Four Fords' picture
-    static u64 s_quarry;            // FNV-1a of Quarry's picture as the game uploads it
-    if (!s_made) {
+    const u32 k = s_extra_pick.load(std::memory_order_relaxed);
+    if (!g_extra || !k || x || y || w != 640 || h != 480) return data;
+    const u32 m = k - 1;
+    static int s_made[EXTRAS];              // 0 not yet, 1 made, -1 failed (Quarry's picture stays)
+    static std::vector<u16> s_pic[EXTRAS];  // each map's picture
+    static u64 s_quarry;                    // FNV-1a of Quarry's picture as the game uploads it
+    if (!s_made[m]) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<u8> quarry, flog, doggie;
         std::string err;
         if (!dat_entry(367, quarry) || !dat_entry(375, flog) || !dat_entry(380, doggie)) err = "entries 367, 375, 380 unreadable";
-        else if (level_loading(s_extra_data, quarry, flog, doggie, s_pic, err)) {
+        else if (m ? level_loading(s_extra_data[m], quarry, flog, doggie, k_map48_name, &k_map48_view, s_pic[m], err)
+                   : level_loading(s_extra_data[m], quarry, flog, doggie, k_fourfords_name, &k_fourfords_view, s_pic[m], err)) {
             std::vector<u16> q((size_t)640 * 480);
             for (size_t i = 0; i < q.size(); i++) q[i] = (u16)(quarry[20 + 2 * i] | quarry[21 + 2 * i] << 8);
             s_quarry = fnv16(q.data(), q.size());
         }
-        s_made = err.empty() ? 1 : -1;
+        s_made[m] = err.empty() ? 1 : -1;
         const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        if (s_made > 0) plog("cd: Four Fords: loading picture made, %lld ms\n", ms);
-        else plog("cd: Four Fords: no loading picture (%s), Quarry's is shown\n", err.c_str());
+        if (s_made[m] > 0) plog("cd: %s: loading picture made, %lld ms\n", EXTRA_TAG[m], ms);
+        else plog("cd: %s: no loading picture (%s), Quarry's is shown\n", EXTRA_TAG[m], err.c_str());
     }
-    return s_made > 0 && fnv16(data, (size_t)640 * 480) == s_quarry ? s_pic.data() : data;
+    return s_made[m] > 0 && fnv16(data, (size_t)640 * 480) == s_quarry ? s_pic[m].data() : data;
 }
 
 std::vector<u8> cd_read_file(const char* name) {
@@ -681,7 +711,7 @@ void cd_init() {
     s_busy = false;
     // a Four Fords pick of offline play is not the map of the session this reset may start (BATTLE SELECT picks
     // again): without this, this machine would read the built level where the others read Quarry's
-    if (s_extra_on.exchange(false)) plog("cd: Four Fords: not picked (reset)\n");
+    if (const u32 k = s_extra_pick.exchange(0)) plog("cd: %s: not picked (reset)\n", EXTRA_TAG[k - 1]);
     s_muted = s_adpcm_mute = false;
     s_vol_ll = 0x80; s_vol_lr = 0; s_vol_rl = 0; s_vol_rr = 0x80;
     s_pvol_ll = 0x80; s_pvol_lr = 0; s_pvol_rl = 0; s_pvol_rr = 0x80;

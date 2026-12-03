@@ -38,6 +38,9 @@ static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
     for (int i = 0; i < BIND_KEYS; i++) out[i] = i < n ? got[i] : -1;
 }
 
+// the ini's format: an older ini gets a changed default once when it is read (2: smooth_sound on)
+static const int INI_VERSION = 2;
+
 void settings_load(const std::string& path) {
     std::ifstream f(path);
     std::string line;
@@ -96,10 +99,15 @@ void settings_load(const std::string& path) {
         else if (kv["fmv_filter"] == "sharp") s.fmv_sharp = true;
     }
     I("xbr_cache_mb", s.xbr_cache_mb);
+    I("ai_disk_cache_mb", s.ai_disk_cache_mb);
+    B("ai_disk_cache_clear", s.ai_disk_cache_clear);
     B("true_color", s.true_color);
     if (kv.count("cpu_cycles_per_instruction")) s.cpu_cpi = atof(kv["cpu_cycles_per_instruction"].c_str());
     I("volume", s.volume);
     B("smooth_sound", s.smooth_sound);
+    int ini_version = 1; // no ini_version: from before 2
+    I("ini_version", ini_version);
+    if (ini_version < 2) s.smooth_sound = true; // on for everyone once; the launcher has no row for it
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("analog_stick", s.analog_stick);
@@ -129,6 +137,7 @@ void settings_load(const std::string& path) {
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
     s.xbr_cache_mb = std::clamp(s.xbr_cache_mb, 0, 1024);
+    s.ai_disk_cache_mb = std::clamp(s.ai_disk_cache_mb, 0, 4096);
     if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
     if (s.online_port < 1 || s.online_port > 65535) s.online_port = 7845;
     // a host name or IP, optionally with :port (it ends up on a command line)
@@ -145,6 +154,8 @@ bool settings_save(const std::string& path) {
         const Settings& s = g_settings;
         auto b = [](bool v) { return v ? "true" : "false"; };
         f << "; Team Buddies native port settings (also edited by TeamBuddiesLauncher.exe)\n";
+        f << "; ini_version: the format of this file (an older one gets a changed default once)\n";
+        f << "ini_version = " << INI_VERSION << "\n";
         f << "disc = " << s.disc << "\n\n";
         f << "; renderer: hardware (upscaled: Direct3D 11 on Windows, Vulkan on Linux) or software (original 1x)\n";
         f << "renderer = " << (s.renderer ? "hardware" : "software") << "\n";
@@ -184,6 +195,11 @@ bool settings_save(const std::string& path) {
         f << "; MB of video memory for textures xbr (or ai) has redrawn, kept instead of redrawn every frame\n";
         f << "; (hardware renderer); 0 = off (ai then works as xbr)\n";
         f << "xbr_cache_mb = " << s.xbr_cache_mb << "\n";
+        f << "; MB of disk for pictures ai has redrawn (folder aicache next to this file), shown at once in later\n";
+        f << "; sessions; 0 = off\n";
+        f << "ai_disk_cache_mb = " << s.ai_disk_cache_mb << "\n";
+        f << "; true: the game empties aicache once when it starts, then sets this back to false\n";
+        f << "ai_disk_cache_clear = " << b(s.ai_disk_cache_clear) << "\n";
         f << "; draw the game's letters from smooth high-resolution reconstructions (hardware renderer)\n";
         f << "hd_text = " << b(s.hd_text) << "\n";
         f << "; movies (hardware renderer): sharp (block edges smoothed, scaled to the screen with sharp edges) or\n";

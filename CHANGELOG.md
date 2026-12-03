@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- New map: The Great Flood (2 to 6 players). Everyone needs this update to play together.
+- The AI texture filter keeps its pictures on disk, so they show at once the next time you play.
+- A "Clear cache" button for those pictures in the launcher's Graphics tab.
+- The AI texture filter now works in battles too: units, crates and the ground.
+
+### Changed
+- Revamped launcher.
+- Smooth sound is now on for everyone.
+
 ## 0.8.0 - 2026-12-01
 
 ### Added
