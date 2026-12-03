@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 - 2026-12-03
 
 ### Added
 - New map: The Great Flood (2 to 6 players). Everyone needs this update to play together.
