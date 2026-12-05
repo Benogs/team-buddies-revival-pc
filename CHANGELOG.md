@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 - 2026-12-05
 
 ### Added
 - Room list online: browse open public rooms and hop in.
