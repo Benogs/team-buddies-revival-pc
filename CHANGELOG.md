@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Room list online: browse open public rooms and hop in.
+- Quick chat online: GG, WAIT, GO, THANKS (L1/R1/L2/R2, or Shift+F1 to F4).
+- Series score after each online Death Match.
+- Everyone's ping in the top-right corner online.
+- New frame_rate_low_latency option for in-between frames.
+
+### Changed
+- One laggy player no longer freezes the whole room.
+- Everyone online needs 0.9.0, it can't play with 0.8.1 or older.
+- Round radar map for 3+ players online.
+- HOST GAME is now CREATE ROOM, public or private.
+- Battle Hill bases sit further apart with 3+ players online.
+- Smaller FPS counter.
+- Less input lag on Windows, plays nicer with VRR screens.
+- Sound sits closer to the picture.
+- Uses less graphics memory.
+- No size limit on the AI picture cache anymore.
+- Online guide in PLAYING.md is up to date again.
+
+### Fixed
+- No more dark dots around see-through sprites with texture filtering on.
+- Menu cursor doesn't slide across rows at high frame rates anymore.
+
 ## 0.8.1 - 2026-12-03
 
 ### Added

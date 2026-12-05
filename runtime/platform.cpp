@@ -126,6 +126,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static ID3D11Device* s_dev;
 static ID3D11DeviceContext* s_ctx;
 static IDXGISwapChain1* s_swap;
+static UINT s_swap_flags;   // DXGI_SWAP_CHAIN_FLAG_*: the same at creation and in every ResizeBuffers
+static bool s_tearing;      // vsync off may tear (DXGI 1.5 and the driver allow it; VRR in a window)
+static HANDLE s_frame_wait; // the swap chain's frame latency object: waited for once after each Present
 static ID3D11RenderTargetView* s_rtv;
 static ID3D11VertexShader* s_vs;
 static ID3D11PixelShader* s_ps;
@@ -145,7 +148,79 @@ static bool s_show_exact; // the picture is already at its size in the window: s
 static ID3D11PixelShader* s_ps_overlay;   // the chips over the picture
 static ID3D11BlendState* s_blend_premul;
 struct OverlayTex { ID3D11Texture2D* tex; ID3D11ShaderResourceView* srv; int w, h; unsigned version; };
-static OverlayTex s_ov[2];                // the FPS counter, the notices
+static OverlayTex s_ov[3];                // the FPS counter, the notices, the ping
+const char* present_backend() { return "DX11"; }
+// The FPS counter's GPU time: two timestamp queries around everything drawn between two presents, read back a
+// few frames later without waiting for the GPU. -1 until a frame was read (or the driver has no such queries).
+struct GpuTimer { ID3D11Query* disjoint, * t0, * t1; int state; }; // state 0 free, 1 open (this frame), 2 waiting
+static GpuTimer s_gpu_timer[4];
+static int s_gpu_open = -1;        // the slot this frame runs in
+static bool s_gpu_timer_off;       // the queries could not be made
+static long long s_gpu_sum_us;     // frames read since the counter last asked
+static int s_gpu_n, s_gpu_last_us = -1;
+
+static void gpu_timer_read() {
+    for (GpuTimer& q : s_gpu_timer) {
+        if (q.state != 2) continue;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+        UINT64 a, b;
+        if (s_ctx->GetData(q.disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        if (s_ctx->GetData(q.t0, &a, sizeof a, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        if (s_ctx->GetData(q.t1, &b, sizeof b, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        q.state = 0;
+        if (dj.Disjoint || !dj.Frequency || b < a) continue;
+        const double us = (double)(b - a) * 1e6 / (double)dj.Frequency;
+        if (us > 1e6) continue; // spans a pause (minimized, a load): not a frame
+        s_gpu_sum_us += (long long)us;
+        s_gpu_n++;
+    }
+}
+
+// right before Present: this frame's drawing ends here
+static void gpu_timer_end() {
+    if (s_gpu_open < 0) return;
+    GpuTimer& q = s_gpu_timer[s_gpu_open];
+    s_ctx->End(q.t1);
+    s_ctx->End(q.disjoint);
+    q.state = 2;
+    s_gpu_open = -1;
+}
+
+// right after Present: the next frame's drawing starts here (skipped while every slot still waits for the GPU)
+static void gpu_timer_begin() {
+    if (s_gpu_timer_off || !g_settings.show_fps) return;
+    gpu_timer_read();
+    for (int i = 0; i < 4; i++) {
+        GpuTimer& q = s_gpu_timer[i];
+        if (q.state) continue;
+        if (!q.disjoint) {
+            D3D11_QUERY_DESC dj = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0}, ts = {D3D11_QUERY_TIMESTAMP, 0};
+            if (FAILED(s_dev->CreateQuery(&dj, &q.disjoint)) || FAILED(s_dev->CreateQuery(&ts, &q.t0)) ||
+                FAILED(s_dev->CreateQuery(&ts, &q.t1))) {
+                s_gpu_timer_off = true;
+                return;
+            }
+        }
+        s_ctx->Begin(q.disjoint);
+        s_ctx->End(q.t0);
+        q.state = 1;
+        s_gpu_open = i;
+        return;
+    }
+}
+
+int present_gpu_us() {
+    if (s_gpu_n) { s_gpu_last_us = (int)(s_gpu_sum_us / s_gpu_n); s_gpu_sum_us = 0; s_gpu_n = 0; }
+    return s_gpu_last_us;
+}
+
+// video memory this process holds on the adapter the game draws with (dedicated memory); -1: DXGI cannot say
+static IDXGIAdapter3* s_adapter3;
+int present_vram_mb() {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info;
+    if (!s_adapter3 || FAILED(s_adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
+    return (int)(info.CurrentUsage >> 20);
+}
 
 ID3D11Device* d3d_device() { return s_dev; }
 ID3D11DeviceContext* d3d_context() { return s_ctx; }
@@ -221,7 +296,7 @@ static void resize_swapchain() {
     if (!s_swap) return;
     if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
     s_ctx->OMSetRenderTargets(0, nullptr, nullptr);
-    s_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
+    s_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, s_swap_flags);
     create_rtv();
 }
 
@@ -293,6 +368,7 @@ static bool d3d_init() {
     dxdev->GetAdapter(&adapter);
     DXGI_ADAPTER_DESC ad;
     if (SUCCEEDED(adapter->GetDesc(&ad))) plog("gpu: %ls\n", ad.Description);
+    adapter->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&s_adapter3); // the FPS counter's video memory
     adapter->GetParent(__uuidof(IDXGIFactory2), (void**)&factory);
     DXGI_SWAP_CHAIN_DESC1 sd = {};
     sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -302,12 +378,38 @@ static bool d3d_init() {
     // it would wait for the flip, and the emulator's own GPU work behind it (unlocked frame rate)
     sd.BufferCount = 3;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    IDXGIFactory5* f5 = nullptr;
+    BOOL tear = FALSE;
+    if (SUCCEEDED(factory->QueryInterface(__uuidof(IDXGIFactory5), (void**)&f5))) {
+        if (FAILED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tear, sizeof tear))) tear = FALSE;
+        f5->Release();
+    }
+    s_tearing = tear != FALSE;
+    s_swap_flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    if (s_tearing) s_swap_flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    sd.Flags = s_swap_flags;
     hr = factory->CreateSwapChainForHwnd(s_dev, s_hwnd, &sd, nullptr, nullptr, &s_swap);
+    if (FAILED(hr)) { // as before: no flags
+        s_swap_flags = sd.Flags = 0;
+        s_tearing = false;
+        hr = factory->CreateSwapChainForHwnd(s_dev, s_hwnd, &sd, nullptr, nullptr, &s_swap);
+    }
     factory->MakeWindowAssociation(s_hwnd, DXGI_MWA_NO_ALT_ENTER);
     factory->Release();
     adapter->Release();
     dxdev->Release();
     if (FAILED(hr)) return false;
+    // one frame in flight: the next frame's work starts when the frame before is shown (waited for after Present)
+    IDXGISwapChain2* sc2 = nullptr;
+    if ((s_swap_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) &&
+        SUCCEEDED(s_swap->QueryInterface(__uuidof(IDXGISwapChain2), (void**)&sc2))) {
+        sc2->SetMaximumFrameLatency(1);
+        s_frame_wait = sc2->GetFrameLatencyWaitableObject();
+        sc2->Release();
+    }
+    if (s_frame_wait) WaitForSingleObjectEx(s_frame_wait, 100, TRUE); // its first signal: the first frame may start
+    plog("display: tearing with vsync off %s, frame latency %s\n", s_tearing ? "allowed" : "not available",
+         s_frame_wait ? "waitable" : "device");
     create_rtv();
     const DxbcSet* pre = d3d_dxbc(k_present_dxbc, k_present_hlsl, "present");
     ID3DBlob* vs = d3d_shader(pre, k_present_hlsl, "vs_main", "vs_5_0");
@@ -468,16 +570,25 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     }
     draw_overlay(fps_overlay(wh), s_ov[0]);
     draw_overlay(notice_overlay(ww, wh), s_ov[1]);
+    draw_overlay(ping_overlay(ww, wh), s_ov[2]);
     if (s_reshow ? s_reshow_shot : shot_due()) capture_backbuffer();
+    gpu_timer_end();
     LARGE_INTEGER p0, p1;
     QueryPerformanceCounter(&p0);
-    HRESULT pr = s_swap->Present(g_settings.vsync ? g_sync_interval : 0, 0);
+    const bool tear = !g_settings.vsync && s_tearing && !s_exclusive; // invalid in exclusive fullscreen
+    HRESULT pr = s_swap->Present(g_settings.vsync ? g_sync_interval : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (pr == DXGI_ERROR_INVALID_CALL && tear) {
+        plog("display: present with tearing refused, vsync off no longer tears\n");
+        s_tearing = false;
+    }
+    if (s_frame_wait) WaitForSingleObjectEx(s_frame_wait, 100, TRUE); // once per Present, or latency creeps up
     QueryPerformanceCounter(&p1);
     g_present_wait = p1.QuadPart - p0.QuadPart;
     g_present_waited += g_present_wait;
     if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) // driver crash/update: tell the user instead of freezing
         fatal("The graphics device was lost (driver reset or GPU removed, reason %08lX).\nPlease restart the game.",
               (unsigned long)s_dev->GetDeviceRemovedReason());
+    gpu_timer_begin();
     if (!s_reshow) fps_frame_presented();
     return true;
 }
@@ -668,9 +779,10 @@ bool platform_pump() {
 static IXAudio2* s_xa;
 static IXAudio2MasteringVoice* s_master;
 static IXAudio2SourceVoice* s_src;
-static const int AUDIO_BUFS = 32, AUDIO_FRAMES = 512;
-static s16 s_abuf[AUDIO_BUFS][AUDIO_FRAMES * 2];
+static const int AUDIO_BUFS = 32; // a ring of AUDIO_CHUNK blocks: at most AUDIO_MOST (21 blocks) + 1 are queued
+static s16 s_abuf[AUDIO_BUFS][AUDIO_CHUNK * 2];
 static int s_abuf_i, s_afill;
+static double s_aratio = 1.0; // the voice plays this much faster (platform_audio_step)
 
 // Audio survives device loss and default-device switches (headset plugged/unplugged): XAudio2 reports
 // a critical error, the MMDevice notifier reports a new default device; both just flag a rebuild that
@@ -729,6 +841,7 @@ static bool audio_init() {
     wf.nBlockAlign = 4;
     wf.nAvgBytesPerSec = 44100 * 4;
     if (FAILED(s_xa->CreateSourceVoice(&s_src, &wf))) { s_src = nullptr; audio_shutdown(); return false; }
+    s_aratio = 1.0;
     s_src->Start(0);
     return true;
 }
@@ -747,7 +860,7 @@ int platform_audio_queued() {
     if (!s_src) return 0;
     XAUDIO2_VOICE_STATE vs;
     s_src->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-    return (int)vs.BuffersQueued * AUDIO_FRAMES;
+    return (int)vs.BuffersQueued * AUDIO_CHUNK;
 }
 
 int g_dbg_audio_peak;
@@ -758,13 +871,18 @@ void platform_audio_push(const s16* stereo, int frames) {
     for (int i = 0; i < frames; i++) {
         s_abuf[s_abuf_i][s_afill * 2] = stereo[i * 2];
         s_abuf[s_abuf_i][s_afill * 2 + 1] = stereo[i * 2 + 1];
-        if (++s_afill == AUDIO_FRAMES) {
+        if (++s_afill == AUDIO_CHUNK) {
             s_afill = 0;
-            XAUDIO2_VOICE_STATE vs;
-            s_src->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-            if (platform_audio_take((int)vs.BuffersQueued, 8)) {
-                XAUDIO2_BUFFER b = {};
-                b.AudioBytes = AUDIO_FRAMES * 4;
+            const AudioStep st = platform_audio_step(platform_audio_queued());
+            if (st.ratio != s_aratio && SUCCEEDED(s_src->SetFrequencyRatio((float)st.ratio))) s_aratio = st.ratio;
+            static const s16 zero[AUDIO_CHUNK * 2] = {}; // silence: the same block queued as often as needed
+            XAUDIO2_BUFFER b = {};
+            b.AudioBytes = AUDIO_CHUNK * 4;
+            for (int k = 0; k < st.silence / AUDIO_CHUNK; k++) {
+                b.pAudioData = (const BYTE*)zero;
+                s_src->SubmitSourceBuffer(&b);
+            }
+            if (st.take) {
                 b.pAudioData = (const BYTE*)s_abuf[s_abuf_i];
                 s_src->SubmitSourceBuffer(&b);
                 s_abuf_i = (s_abuf_i + 1) % AUDIO_BUFS;
@@ -929,6 +1047,7 @@ bool platform_init() {
 
 void platform_shutdown() {
     if (s_exclusive && s_swap) s_swap->SetFullscreenState(FALSE, nullptr); // DXGI requires leaving exclusive mode first
+    if (s_frame_wait) { CloseHandle(s_frame_wait); s_frame_wait = nullptr; }
     if (s_src) s_src->DestroyVoice();
     if (s_master) s_master->DestroyVoice();
     if (s_xa) s_xa->Release();

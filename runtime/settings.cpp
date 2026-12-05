@@ -39,7 +39,7 @@ static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
 }
 
 // the ini's format: an older ini gets a changed default once when it is read (2: smooth_sound on)
-static const int INI_VERSION = 2;
+static const int INI_VERSION = 3;
 
 void settings_load(const std::string& path) {
     std::ifstream f(path);
@@ -76,11 +76,13 @@ void settings_load(const std::string& path) {
     }
     B("vsync", s.vsync);
     B("show_fps", s.show_fps);
+    B("show_ping", s.show_ping);
     if (kv.count("frame_rate")) {
         const std::string& v = kv["frame_rate"];
         int n = atoi(v.c_str());
         s.frame_rate = v == "monitor" ? FRAME_RATE_MONITOR : n >= 60 ? std::min(n, 500) : 0; // "original" -> 0
     }
+    B("frame_rate_low_latency", s.frame_low_latency);
     if (kv.count("anti_aliasing"))
         for (int i = 0; i < AA_COUNT; i++) if (kv["anti_aliasing"] == k_aa_names[i]) s.anti_aliasing = i;
     B("widescreen_hack", s.widescreen);
@@ -108,6 +110,8 @@ void settings_load(const std::string& path) {
     int ini_version = 1; // no ini_version: from before 2
     I("ini_version", ini_version);
     if (ini_version < 2) s.smooth_sound = true; // on for everyone once; the launcher has no row for it
+    // 3: the picture cache has no limit by default; an ini that holds the old default gets the new one once
+    if (ini_version < 3 && s.ai_disk_cache_mb == 256) s.ai_disk_cache_mb = -1;
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("analog_stick", s.analog_stick);
@@ -137,7 +141,7 @@ void settings_load(const std::string& path) {
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
     s.xbr_cache_mb = std::clamp(s.xbr_cache_mb, 0, 1024);
-    s.ai_disk_cache_mb = std::clamp(s.ai_disk_cache_mb, 0, 4096);
+    s.ai_disk_cache_mb = std::clamp(s.ai_disk_cache_mb, -1, 1 << 20);   // -1: no limit
     if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
     if (s.online_port < 1 || s.online_port > 65535) s.online_port = 7845;
     // a host name or IP, optionally with :port (it ends up on a command line)
@@ -170,11 +174,17 @@ bool settings_save(const std::string& path) {
         f << "fullscreen_resolution = " << (s.fullscreen_w > 0 ? std::to_string(s.fullscreen_w) + "x" + std::to_string(s.fullscreen_h) : std::string("desktop")) << "\n";
         f << "; vsync: waits for the monitor, so the picture never tears (always on under macOS)\n";
         f << "vsync = " << b(s.vsync) << "\n";
-        f << "; FPS counter in the top-left corner: frames shown per second and the game's own (Shift+F10)\n";
+        f << "; FPS counter in the top-left corner: renderer, frames shown per second, frame time, memory\n";
+        f << "; (Shift+F10)\n";
         f << "show_fps = " << b(s.show_fps) << "\n";
+        f << "; online: the other players' ping in the top-right corner\n";
+        f << "show_ping = " << b(s.show_ping) << "\n";
         f << "; frame_rate: original (gameplay runs at 30), 60, 120, 144, 165, 240... or monitor: in-between frames are\n";
         f << "; drawn up to that rate, the game keeps its speed (hardware renderer; F10 switches it off and on)\n";
         f << "frame_rate = " << (s.frame_rate == FRAME_RATE_MONITOR ? "monitor" : s.frame_rate >= 60 ? std::to_string(s.frame_rate) : "original") << "\n";
+        f << "; frame_rate_low_latency: with in-between frames, each frame of the game shows up a refresh (16 ms)\n";
+        f << "; sooner, and the frames between are drawn a little ahead of it, guessed from its motion\n";
+        f << "frame_rate_low_latency = " << b(s.frame_low_latency) << "\n";
         f << "; anti_aliasing (hardware renderer, F1): off, fxaa, msaa2x/4x/8x (polygon edges), ssaa2x/4x/8x (edges and textures)\n";
         f << "anti_aliasing = " << k_aa_names[std::clamp(s.anti_aliasing, 0, AA_COUNT - 1)] << "\n";
         f << "; aspect: 4:3, 16:9, wide (fills the window's shape), stretch or pixels (whole-number scaling) (F6)\n";
@@ -196,7 +206,7 @@ bool settings_save(const std::string& path) {
         f << "; (hardware renderer); 0 = off (ai then works as xbr)\n";
         f << "xbr_cache_mb = " << s.xbr_cache_mb << "\n";
         f << "; MB of disk for pictures ai has redrawn (folder aicache next to this file), shown at once in later\n";
-        f << "; sessions; 0 = off\n";
+        f << "; sessions; -1 = no limit (it stops growing when the disk has under 1 GB free), 0 = off\n";
         f << "ai_disk_cache_mb = " << s.ai_disk_cache_mb << "\n";
         f << "; true: the game empties aicache once when it starts, then sets this back to false\n";
         f << "ai_disk_cache_clear = " << b(s.ai_disk_cache_clear) << "\n";

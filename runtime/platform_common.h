@@ -29,6 +29,10 @@ bool platform_quit_requested();
 void platform_quit_if_requested();    // after a pump: saves and exits once the window was closed (or TB_FRAMES)
 bool platform_fast();                 // fast-forward (Tab) or a turbo test run: no pacing
 bool platform_audio_take(int queued, int most); // may a block of sound be queued to the device
+// the sound output (both platforms): blocks of AUDIO_CHUNK frames, the device's queue held near AUDIO_TARGET
+const int AUDIO_CHUNK = 256, AUDIO_TARGET = 7 * AUDIO_CHUNK, AUDIO_MOST = 3 * AUDIO_TARGET; // 6, 41, 122 ms
+struct AudioStep { bool take; int silence; double ratio; }; // queue the block? silence first (frames); speed
+AudioStep platform_audio_step(int queued); // once per block; queued = frames waiting at the device
 bool shot_due();                      // a screenshot of the frame being presented is wanted (F12, TB_SHOT_*)
 void shot_save(const u8* rgba, int w, int h, int pitch); // RGBA rows, to screenshots/ (or TB_SHOT_DIR)
 void picture_size(int ww, int wh, int native_h, double& vw, double& vh); // size inside the window (aspect)
@@ -44,6 +48,10 @@ extern long long g_present_waited;    // the same, summed (platform_idle_us read
 struct FpsOverlay { const u32* rgba = nullptr; int x = 0, y = 0, w = 0, h = 0; unsigned version = 0; }; // premultiplied RGBA, 1:1
 void fps_frame_presented();
 const FpsOverlay* fps_overlay(int window_h); // nullptr while the counter is off
+const FpsOverlay* ping_overlay(int window_w, int window_h); // the ping chip (show_ping): nullptr outside a session
+const char* present_backend();               // what draws the window, for the FPS counter: "DX11", "VULKAN"
+int present_gpu_us();                        // the GPU's time for the last frames, microseconds; -1: cannot say
+int present_vram_mb();                       // video memory this process uses, MB; -1: cannot say
 
 // --- notice.cpp: short messages over the picture (a chip at the top of the window, a few seconds) ---
 // The text before the first '\n' is the message, the rest its explanation. Any thread.

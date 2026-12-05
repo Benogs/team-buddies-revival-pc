@@ -2,6 +2,7 @@
 // and the CPU copy of VRAM: gpu_hw.h).
 #include "platform_d3d.h"
 #include "gpu_hw.h"
+#include <dxgi1_4.h> // IDXGIAdapter3: the video memory budget
 
 static const char* k_hlsl =
 #include "shaders/gpu_hlsl.inc"
@@ -179,6 +180,7 @@ struct D3DRenderer : HwRenderer {
         release(irtv); release(irt_srv); release(irt); release(irt_res_srv); release(irt_res);
         irt_w = irt_h = irt_ms = 0;
         S = scale;
+        want_s = scale;
         want_ms = samples;
         // samples: as many as asked that the GPU supports, keeping the render target within 512 MB (8x
         // resolution: 4 samples at most)
@@ -190,31 +192,73 @@ struct D3DRenderer : HwRenderer {
                 SUCCEEDED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, MS, &q)) && q > 0) break;
             MS /= 2;
         }
+        // and all of them within 40% of the video memory budget (the rest: the game's other textures, the
+        // screen, other programs): fewer samples first, then a lower resolution
+        bool forced = false;
+        const double budget = vram_budget(forced), most = budget * 0.4;
+        if (budget > 0) {
+            while (MS > 1 && targets_bytes(S, MS) > most) MS /= 2;
+            while (S > 1 && targets_bytes(S, MS) > most) S--;
+            plog("hardware renderer: video memory budget %.0f MB%s, render targets up to %.0f MB\n",
+                 budget / 1048576, forced ? " (TB_GPU_BUDGET_MB)" : "", most / 1048576);
+        }
         D3D11_TEXTURE2D_DESC td = {};
-        td.Width = 1024 * S;
-        td.Height = 512 * S;
         td.MipLevels = 1;
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        td.SampleDesc.Count = MS;
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        while (FAILED(dev->CreateTexture2D(&td, nullptr, &rt))) { // out of video memory: fewer samples
-            if (td.SampleDesc.Count == 1) fatal("cannot create %dx VRAM render target", S);
-            td.SampleDesc.Count /= 2;
+        for (;;) { // out of video memory: fewer samples, then a lower resolution
+            td.Width = 1024 * S;
+            td.Height = 512 * S;
+            td.SampleDesc.Count = MS;
+            if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &rt))) {
+                td.SampleDesc.Count = 1;
+                if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &copy))) break;
+                release(rt);
+            }
+            if (MS > 1) MS /= 2;
+            else if (S > 1) S--;
+            else fatal("cannot create the VRAM render target");
         }
-        MS = td.SampleDesc.Count;
         dev->CreateRenderTargetView(rt, nullptr, &rtv);
         dev->CreateShaderResourceView(rt, nullptr, &rt_srv);
-        td.SampleDesc.Count = 1;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, &copy))) fatal("cannot create %dx VRAM copy", S);
         dev->CreateRenderTargetView(copy, nullptr, &copy_rtv);
         dev->CreateShaderResourceView(copy, nullptr, &copy_srv);
         float black[4] = {0, 0, 0, 0};
         ctx->ClearRenderTargetView(rtv, black);
-        if (MS > 1) plog("hardware renderer: %dx internal resolution (%dx%d VRAM), %d samples%s\n", S, 1024 * S, 512 * S, MS,
-                         MS < samples ? " (fewer than asked: GPU or memory)" : "");
-        else plog("hardware renderer: %dx internal resolution (%dx%d VRAM)\n", S, 1024 * S, 512 * S);
+        char asked[40] = "";
+        if (S < scale) snprintf(asked, sizeof asked, " (%dx asked: video memory)", scale);
+        if (MS > 1) plog("hardware renderer: %dx internal resolution%s (%dx%d VRAM), %d samples%s\n", S, asked,
+                         1024 * S, 512 * S, MS, MS < samples ? " (fewer than asked: GPU or memory)" : "");
+        else plog("hardware renderer: %dx internal resolution%s (%dx%d VRAM)%s\n", S, asked, 1024 * S, 512 * S,
+                  samples > 1 ? ", no anti-aliasing samples (GPU or memory)" : "");
+    }
+
+    // what the render target (ms samples), its copy and the in-between frame targets (at most as big again)
+    // take at resolution multiple s, in bytes
+    static double targets_bytes(int s, int ms) { return 1024.0 * s * 512.0 * s * 4 * (ms + 1) * 2; }
+
+    // the video memory this process may use (DXGI's budget for the adapter's local memory: Windows 10 and
+    // later), in bytes; 0 = not known (then only the 512 MB cap above). TB_GPU_BUDGET_MB sets it (forced),
+    // to try what a small graphics card gets
+    double vram_budget(bool& forced) {
+        const char* e = getenv("TB_GPU_BUDGET_MB");
+        forced = e && atoi(e) > 0;
+        if (forced) return atoi(e) * 1048576.0;
+        double b = 0;
+        IDXGIDevice* dd = nullptr;
+        IDXGIAdapter* ad = nullptr;
+        IDXGIAdapter3* a3 = nullptr;
+        DXGI_QUERY_VIDEO_MEMORY_INFO mi = {};
+        if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd)) && SUCCEEDED(dd->GetAdapter(&ad)) &&
+            SUCCEEDED(ad->QueryInterface(__uuidof(IDXGIAdapter3), (void**)&a3)) &&
+            SUCCEEDED(a3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)))
+            b = (double)mi.Budget;
+        release(a3);
+        release(ad);
+        release(dd);
+        return b;
     }
 
     void set_cb(int pass, float factor, const float* rect = nullptr, const float* fillc = nullptr) {
@@ -302,9 +346,12 @@ struct D3DRenderer : HwRenderer {
         dev->CreateSamplerState(&sd, &icon_smp);
     }
 
-    void create_glyph_atlas() {
+    // the atlas, h high: a mip chain, its top level drawn into (ps_glyph); false = no memory for it
+    bool make_glyph_tex(int h, ID3D11Texture2D*& tex, ID3D11ShaderResourceView*& srv,
+                        ID3D11RenderTargetView*& rtv) {
         D3D11_TEXTURE2D_DESC td = {};
-        td.Width = td.Height = GLYPH_ATLAS;
+        td.Width = GLYPH_ATLAS;
+        td.Height = h;
         td.MipLevels = 0;
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -312,12 +359,29 @@ struct D3DRenderer : HwRenderer {
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
         td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
-        if (FAILED(dev->CreateTexture2D(&td, nullptr, &glyph_tex))) { plog("hd text: cannot create the glyph atlas\n"); return; }
-        dev->CreateShaderResourceView(glyph_tex, nullptr, &glyph_srv);
         D3D11_RENDER_TARGET_VIEW_DESC rd = {};
         rd.Format = td.Format;
         rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        dev->CreateRenderTargetView(glyph_tex, &rd, &glyph_rtv);
+        if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &tex)) &&
+            SUCCEEDED(dev->CreateShaderResourceView(tex, nullptr, &srv)) &&
+            SUCCEEDED(dev->CreateRenderTargetView(tex, &rd, &rtv))) return true;
+        release(rtv);
+        release(srv);
+        release(tex);
+        return false;
+    }
+
+    void create_glyph_atlas() {
+        if (!make_glyph_tex(GLYPH_FIRST, glyph_tex, glyph_srv, glyph_rtv)) {
+            plog("hd text: cannot create the glyph atlas\n");
+            return;
+        }
+        glyph_h = GLYPH_FIRST;
+        D3D11_TEXTURE2D_DESC td = {};
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
         td.Width = GLYPH_SRC_W;
         td.Height = GLYPH_SRC_H;
         td.MipLevels = 1;
@@ -366,6 +430,33 @@ struct D3DRenderer : HwRenderer {
     void glyph_clear() override {
         static const float zero[4] = {};
         if (glyph_rtv) ctx->ClearRenderTargetView(glyph_rtv, zero);
+    }
+
+    // a taller atlas: cleared, the old top level copied to the same place (the mip chain is made again)
+    bool glyph_grow(int h) override {
+        ID3D11Texture2D* tex = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        if (!make_glyph_tex(h, tex, srv, rtv)) {
+            plog("hd text: no memory for a %dx%d glyph atlas, it stays %d high\n", GLYPH_ATLAS, h, glyph_h);
+            return false;
+        }
+        static const float zero[4] = {};
+        ctx->ClearRenderTargetView(rtv, zero);
+        const D3D11_BOX box = {0, 0, 0, (UINT)GLYPH_ATLAS, (UINT)glyph_h, 1};
+        ctx->CopySubresourceRegion(tex, 0, 0, 0, 0, glyph_tex, 0, &box);
+        ID3D11ShaderResourceView* none = nullptr;
+        ctx->PSSetShaderResources(5, 1, &none);
+        release(glyph_rtv);
+        release(glyph_srv);
+        release(glyph_tex);
+        glyph_tex = tex;
+        glyph_srv = srv;
+        glyph_rtv = rtv;
+        glyph_h = h;
+        glyph_mips = true;
+        plog("hd text: glyph atlas now %dx%d\n", GLYPH_ATLAS, h);
+        return true;
     }
 
     void xc_upload(int x, int y, int w, int h, const u32* rgba) override {

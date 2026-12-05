@@ -190,13 +190,15 @@ void platform_hold_frame() {
 
 // ---------------------------------------------------------------- audio
 static SDL_AudioStream* s_audio;
-static const int AUDIO_FRAMES = 512, AUDIO_MAX_QUEUED = 8 * AUDIO_FRAMES; // as the XAudio2 path: ~93 ms at most
-static s16 s_abuf[AUDIO_FRAMES * 2];
+static s16 s_abuf[AUDIO_CHUNK * 2];
 static int s_afill;
-static double s_aratio = 1.0; // the stream plays this much faster: the game following the screen (platform_pace_ratio)
+static double s_aratio = 1.0; // the stream plays this much faster (platform_audio_step)
 
 static bool audio_init() {
     if (hidden_run()) return false; // silent
+    // the device's own buffer: 512 frames (12 ms) instead of SDL's 1024 at 44.1 kHz (the environment's
+    // SDL_AUDIO_DEVICE_SAMPLE_FRAMES still wins)
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
     const SDL_AudioSpec spec = {SDL_AUDIO_S16, 2, 44100};
     s_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (!s_audio) return false;
@@ -224,27 +226,15 @@ void platform_audio_push(const s16* stereo, int frames) {
     for (int i = 0; i < frames; i++) {
         s_abuf[s_afill * 2] = stereo[i * 2];
         s_abuf[s_afill * 2 + 1] = stereo[i * 2 + 1];
-        if (++s_afill == AUDIO_FRAMES) {
+        if (++s_afill == AUDIO_CHUNK) {
             s_afill = 0;
-            const int queued = platform_audio_queued();
-            double ratio = platform_pace_ratio();
-            // the game following the screen loses the time of every refresh the screen loses: the queue is held
-            // half full by playing up to 0.4% faster or slower (not audible), or it would run empty
-            if (ratio != 1.0) ratio *= 1.0 + 0.004 * std::clamp((double)queued / (AUDIO_MAX_QUEUED / 2) - 1.0, -1.0, 1.0);
-            if (ratio != s_aratio && SDL_SetAudioStreamFrequencyRatio(s_audio, (float)ratio)) s_aratio = ratio;
-            const bool take = platform_audio_take(queued, AUDIO_MAX_QUEUED);
-            if (take) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
-            if (g_settings.log_level >= 2) { // about once a second: how full the device's queue was, what did not fit
-                static int lo = 1 << 30, hi, dropped, n;
-                lo = std::min(lo, queued);
-                hi = std::max(hi, queued);
-                dropped += !take;
-                if (++n >= 44100 / AUDIO_FRAMES) {
-                    plog("    audio queue %d..%d frames, %d blocks dropped, speed %.4f\n", lo, hi, dropped, s_aratio);
-                    lo = 1 << 30;
-                    hi = dropped = n = 0;
-                }
+            const AudioStep st = platform_audio_step(platform_audio_queued());
+            if (st.ratio != s_aratio && SDL_SetAudioStreamFrequencyRatio(s_audio, (float)st.ratio)) s_aratio = st.ratio;
+            if (st.silence) {
+                static const s16 zero[AUDIO_TARGET * 2] = {};
+                SDL_PutAudioStreamData(s_audio, zero, st.silence * 4);
             }
+            if (st.take) SDL_PutAudioStreamData(s_audio, s_abuf, sizeof s_abuf);
         }
     }
 }

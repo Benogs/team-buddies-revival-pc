@@ -24,7 +24,11 @@ static SDL_GPUTransferBuffer* s_image_up;
 static int s_image_w, s_image_h;
 static SDL_GPUGraphicsPipeline* s_pipe_ov_window, * s_pipe_ov_shot; // the FPS counter's chip (premultiplied alpha)
 struct OverlayTex { SDL_GPUTexture* tex; SDL_GPUTransferBuffer* up; int w, h; unsigned version; };
-static OverlayTex s_ov[2]; // the chips over the picture: the FPS counter, the notices
+static OverlayTex s_ov[3]; // the chips over the picture: the FPS counter, the notices, the ping
+// SDL GPU has no timer queries and does not report video memory: the FPS counter leaves both out
+int present_gpu_us() { return -1; }
+int present_vram_mb() { return -1; }
+const char* present_backend() { return "VULKAN"; } // SDL GPU with SPIR-V shaders: Vulkan (MoltenVK on a Mac)
 // movies with fmv_filter = sharp (present.hlsl ps_fmv_*): s_image deblocked at its own size (0), scaled to its size
 // in the window (1), sharpened (2); each pass draws its whole RGBA target, and the last is shown 1:1
 static SDL_GPUGraphicsPipeline* s_pipe_fmv[3];
@@ -319,7 +323,7 @@ static bool overlay_upload(SDL_GPUCommandBuffer* cmd, const FpsOverlay* o, Overl
 
 static void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int tw, int th, SDL_GPUGraphicsPipeline* pipe,
                  SDL_GPUTexture* tex, float u0, float v0, float u1, float v1, int native_h, bool enabled,
-                 SDL_GPUGraphicsPipeline* ov_pipe, const FpsOverlay* const ovs[2]) {
+                 SDL_GPUGraphicsPipeline* ov_pipe, const FpsOverlay* const ovs[3]) {
     SDL_GPUColorTargetInfo ct = {};
     ct.texture = target;
     ct.clear_color = {0, 0, 0, 1};
@@ -339,7 +343,7 @@ static void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, int tw, int 
         SDL_BindGPUFragmentSamplers(rp, 0, &b, 1);
         SDL_DrawGPUPrimitives(rp, 4, 1, 0, 0);
     }
-    for (int i = 0; i < 2 && ov_pipe; i++) {
+    for (int i = 0; i < 3 && ov_pipe; i++) {
         const FpsOverlay* ov = ovs[i];
         if (!ov) continue;
         SDL_GPUViewport vp = {(float)ov->x, (float)ov->y, (float)ov->w, (float)ov->h, 0, 1};
@@ -370,8 +374,8 @@ bool sdl_show(SDL_GPUTexture* tex, int tex_w, int tex_h, float u0, float v0, flo
     apply_present_mode();
     if (tex_w <= 0 || tex_h <= 0) tex = nullptr;
     SDL_GPUCommandBuffer* cmd = sdl_cmd();
-    const FpsOverlay* ov[2] = {fps_overlay(wh), notice_overlay(ww, wh)};
-    for (int i = 0; i < 2; i++)
+    const FpsOverlay* ov[3] = {fps_overlay(wh), notice_overlay(ww, wh), ping_overlay(ww, wh)};
+    for (int i = 0; i < 3; i++)
         if (!overlay_upload(cmd, ov[i], s_ov[i])) ov[i] = nullptr;
     const bool shot = (s_reshow ? s_reshow_shot : shot_due()) && shot_target(ww, wh);
     if (shot) {

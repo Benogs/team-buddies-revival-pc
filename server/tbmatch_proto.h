@@ -24,6 +24,9 @@
 //   RELAY_BIND c->s 35   member binds its current address to the relay; answered with RELAY_OK.
 //   RELAY_OK   s->c 27
 //   RELAY_DATA c<->s 24 + payload (0..1200): room, from slot, to slot, seq, MAC, payload.
+//   LIST       c->s 38   build + disc: the listed rooms this game could join. Answered with ROOMS.
+//   ROOMS      s->c 97   up to 12 listed rooms (code, players), the fullest first, and how many there are.
+//   LIST/ROOMS and FIND mode PUBLIC came later at the same VERSION: an older server drops them (no reply).
 //
 // TICKET, COOKIE, MEMBER KEY
 //   ticket: random nonzero u64 the game picks per search. Every server reply echoes it; ignore
@@ -38,6 +41,7 @@
 //   1. FIND every 500 ms (same ticket) until JOINED; then ROOM follows. JOIN by code accepts lower
 //      case. QUICK joins the fullest open public room (QUICK_SLOTS members at most) with the same build+disc, else creates one
 //      (you are host). CREATE makes a private room; share JOINED.code. Errors: see ErrorCode.
+//      PUBLIC is CREATE, but LIST shows the room (QUICK rooms show too).
 //   2. Lobby: HEARTBEAT every 1 s. ROOM is pushed on every change and answers each heartbeat; keep
 //      the highest rev. Members are slot-indexed; flags & MEMBER_PRESENT marks used slots. Punch every
 //      present peer at pub and (if nonzero) lan, using JOINED.nonce in the game's own PUNCH packet.
@@ -86,9 +90,12 @@ enum Type : uint8_t {
     T_RELAY_BIND,
     T_RELAY_OK,
     T_RELAY_DATA,
+    T_LIST,
+    T_ROOMS,
 };
 
-enum Mode : uint8_t { MODE_QUICK = 1, MODE_CREATE, MODE_JOIN };
+enum Mode : uint8_t { MODE_QUICK = 1, MODE_CREATE, MODE_JOIN, MODE_PUBLIC };
+const int LIST_ROOMS = 12;        // rooms in one ROOMS reply
 enum RoomState : uint8_t { ROOM_LOBBY = 1, ROOM_STARTED };
 enum MemberFlags : uint8_t { MEMBER_PRESENT = 1 };
 
@@ -199,6 +206,86 @@ struct RelayData {
     uint64_t mac;
     // payload follows (0..MAX_RELAY_PAYLOAD bytes)
 };
+struct List {
+    Header h;
+    uint64_t ticket;
+    uint64_t cookie;
+    uint64_t build;
+    uint64_t disc;
+};
+struct ListedRoom {
+    char code[CODE_LEN];
+    uint8_t players;
+};
+struct Rooms {
+    Header h;
+    uint64_t ticket;
+    uint64_t cookie;
+    uint16_t total;    // listed rooms the game could join (more than count: not all fit)
+    uint8_t count;     // entries used in r
+    ListedRoom r[LIST_ROOMS];
+};
+
+// ---------------------------------------------------------------- input referee
+// A battle may ask the server to be its input referee. The messages below are the payload of RELAY_DATA sent to, or
+// coming from, member REF_MEMBER (so the relay's MAC, replay window and limits apply; a server without a referee
+// drops them and the game plays as before). The server owns the frame clock: every tick it takes one input per
+// player (the oldest it holds), or repeats that player's last one (REF_REPEAT ticks, then "idle"), and sends the
+// decided frames to every player. A game runs a frame only with its decided inputs. The server never looks inside
+// an input. All numbers little-endian.
+const uint8_t REF_MEMBER = 0xFE;
+const int REF_PLAYERS = 6;
+const int REF_INPUT = 6;         // bytes of one input
+const int REF_IN_MAX = 8;        // inputs in one REF_IN (the newest and the ones before it)
+const int REF_FRAMES_MAX = 12;   // decided frames in one REF_FRAME
+const int REF_REPEAT = 15;       // ticks a missing input is replaced by the last one before the player is idle
+const uint32_t REF_TICK_US = 16683;
+enum RefType : uint8_t { REF_OPEN = 1, REF_OK, REF_IN, REF_FRAME, REF_BYE };
+enum RefInFlags : uint8_t { REF_LOADING = 1 };            // the game is in a load: hold the clock
+enum RefFrameFlags : uint8_t { REF_RUNNING = 1, REF_HELD = 2, REF_OUT = 4, REF_FREE = 8 }; // OUT: you were dropped
+struct RefOpen {       // host -> server, before the battle starts; answered by REF_OK
+    uint8_t type;
+    uint8_t players;   // 2..6
+};
+struct RefOk {
+    uint8_t type;
+    uint8_t players;
+    uint32_t tick_us;
+};
+struct RefIn {         // game -> server: once per frame run, and as a keep-alive while it waits or loads
+    uint8_t type;
+    uint8_t player;    // 0..players-1
+    uint8_t count;     // inputs that follow, 0..REF_IN_MAX: counters seq-count+1 .. seq
+    uint8_t flags;
+    uint32_t seq;      // counter of the newest input (the first one is 1)
+    uint32_t need;     // first decided frame this game does not have yet
+    uint32_t clock;    // sender's clock in ms, echoed in REF_FRAME
+    uint16_t rtt;      // its round trip to the server in ms (0xFFFF = not known)
+    uint32_t hash_frame;
+    uint64_t hash;     // its state fingerprint at hash_frame (0 = none)
+    // count x REF_INPUT bytes follow
+};
+struct RefDecided {    // one decided frame
+    uint8_t gone;      // bit p: player p is out from this frame on (its input bytes are 0)
+    uint8_t idle;      // bit p: no input from player p for too long: neutral pad (its input bytes are 0)
+    uint8_t in[REF_PLAYERS][REF_INPUT];
+};
+struct RefFrame {      // server -> game
+    uint8_t type;
+    uint8_t count;     // decided frames that follow, 0..REF_FRAMES_MAX: frames first .. first+count-1
+    uint8_t players;
+    uint8_t flags;
+    uint8_t queue;     // inputs of the receiver the server still holds
+    uint8_t pad;
+    uint16_t hold;     // 0.1 ms between the server getting `echo` and sending this (0xFFFF = too long)
+    uint32_t first;
+    uint32_t next;     // the server's next frame to decide
+    uint32_t echo;     // the newest RefIn.clock from the receiver
+    uint16_t rtt[REF_PLAYERS];
+    uint32_t hash_frame[REF_PLAYERS];
+    uint64_t hash[REF_PLAYERS];
+    // count x RefDecided follow
+};
 #pragma pack(pop)
 
 static_assert(sizeof(Header) == 6, "wire size");
@@ -212,8 +299,11 @@ static_assert(sizeof(MemberReq) == 35, "wire size");
 static_assert(sizeof(Room) == 113, "wire size");
 static_assert(sizeof(RelayOk) == 27, "wire size");
 static_assert(sizeof(RelayData) == 24, "wire size");
+static_assert(sizeof(List) == 38, "wire size");
+static_assert(sizeof(Rooms) == 97, "wire size");
 // ROOM answers HEARTBEAT and goes only to addresses that passed the cookie check
 static_assert(sizeof(Joined) <= 3 * sizeof(Find) && sizeof(Room) <= 3 * sizeof(Heartbeat), "amplification");
+static_assert(sizeof(Rooms) <= 3 * sizeof(List), "amplification");
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "tbmatch wire structs assume a little-endian host"
 #endif

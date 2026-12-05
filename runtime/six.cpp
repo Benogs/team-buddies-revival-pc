@@ -184,8 +184,10 @@ const s16 FORDS_TREES[][5] = {
 
 // Map variants: the Death Match maps with the ground, bases, houses, flag poles and crate drop zones a player laid out
 // in the map editor (map_variants.inc, our data: it names the level's own vertices, half-cells, cells and objects by
-// number). Only with g_six (online: 5 or 6 players) and a Death Match on a map in the table. All of it is set while
-// the level loads and the battle is set up, from the table alone: the same on every machine.
+// number). Only with g_six (online: 5 or 6 players) and a Death Match on a map in the table, or Battle Hill's Death
+// Match with 3 or 4 teams in a session of 3 or 4 (s_hill): the map as the disc has it is for two teams, so it
+// stays that for two. All of it is set while the level loads and the battle is set up, from the table alone:
+// the same on every machine.
 struct MapVariant {
     u16 level;          // CFG +16
     u8 own;             // the map's own bases (the rest are six_bases's)
@@ -199,10 +201,15 @@ struct MapVariant {
     const s16* zones;                // count, then for each zone n and n ground cells; nullptr: the level's
 };
 #include "map_variants.inc"
+const u16 HILL_LEVEL = 0x1;   // Battle Hill (CFG +16)
 
 const MapVariant* variant() {
-    if (!g_six || mem_read16(CFG + 18) != 1 || extra_on()) return nullptr;   // Four Fords is level 8 too
+    if (mem_read16(CFG + 18) != 1 || extra_on()) return nullptr;   // Four Fords is level 8 too
     const u16 level = mem_read16(CFG + 16);
+    // asked while the level loads, before six_hill_level: from the session and the match setup, as it does
+    const int nt = mem_read16(CFG + 4);
+    const bool hill = s_hill && level == HILL_LEVEL && nt >= 3 && nt <= 4;
+    if (!g_six && !hill) return nullptr;
     for (const MapVariant& v : VARIANTS)
         if (v.level == level) return &v;
     return nullptr;

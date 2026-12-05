@@ -305,10 +305,47 @@ void platform_loading_sound(const s16* stereo, int frames) {
 }
 
 // may a block of sound go to the device that has `queued` of at most `most` waiting? Not in fast-forward. A fast load
-// keeps the queue half full of its silence, so the first sound after it does not meet an empty one (a crackle).
+// keeps a third of it (the target below) full of its silence, so the first sound after it does not meet an empty
+// queue (a crackle).
 bool platform_audio_take(int queued, int most) {
     if (!s_fast) return queued < most;
-    return s_loading && queued < (s_load_sound ? most : most / 2);
+    return s_loading && queued < (s_load_sound ? most : most / 3);
+}
+
+// The sound goes to the device in blocks of AUDIO_CHUNK frames. The game's sound clock and the device's never quite
+// agree (and offline with vsync the game follows the screen, platform_pace_ratio), so the device's queue would
+// slowly fill up (lag, then dropped blocks) or run empty (crackles). It is held near AUDIO_TARGET (40 ms): the
+// device plays up to 0.5% faster or slower (not audible), by how far the queue is off (smoothed over ~0.4 s)
+// plus a slow part that learns the clocks' lasting difference (~12 s), so the queue ends up at the target
+// itself. A block is dropped only past AUDIO_MOST (a stall). A queue that ran dry (the start, after
+// fast-forward or a stall; less than a block left: a resampler keeps a few frames back) first gets silence up
+// to the target, so the sound starts there instead of at the edge of running dry; both parts start over.
+AudioStep platform_audio_step(int queued) {
+    static double err, slow; // how far the queue is off the target, -1..1, smoothed; its slow sum
+    AudioStep s{platform_audio_take(queued, AUDIO_MOST), 0, 1.0};
+    if (s.take && queued < AUDIO_CHUNK && !s_fast) {
+        s.silence = AUDIO_TARGET - AUDIO_CHUNK - queued; // whole blocks where queued counts blocks (XAudio2)
+        err = slow = 0;
+    } else {
+        err += (std::clamp((double)(queued - AUDIO_TARGET) / AUDIO_TARGET, -1.0, 1.0) - err) / 64;
+        if (!s_fast) slow = std::clamp(slow + err / 2048, -1.0, 1.0);
+    }
+    const double off = std::clamp(err + slow, -1.0, 1.0);
+    s.ratio = platform_pace_ratio() * (1.0 + std::round(off * 50) / 10000); // in steps of 0.01%
+    if (g_settings.log_level >= 2) { // about once a second: how full the queue was, blocks dropped, silences
+        static int lo = 1 << 30, hi, dropped, filled, n;
+        lo = std::min(lo, queued);
+        hi = std::max(hi, queued);
+        dropped += !s.take && !s_fast;
+        filled += s.silence > 0;
+        if (++n >= 44100 / AUDIO_CHUNK) {
+            plog("    audio queue %d..%d frames, %d blocks dropped, %d silences, speed %.4f\n", lo, hi, dropped,
+                 filled, s.ratio);
+            lo = 1 << 30;
+            hi = dropped = filled = n = 0;
+        }
+    }
+    return s;
 }
 
 bool platform_loading_hold() {
@@ -589,7 +626,8 @@ void poll_input() {
     // online: everyone runs at real speed, but for a session's unseen first frames and its loads
     loading_tick();
     if (s_restart_left > 0 && --s_restart_left == 0) plog("restart: shown before the ONLINE screen came\n");
-    s_fast = netplay_warping() || s_restart_left > 0 || s_loading || (!netplay_active() && (turbo || (focus && (bind_key_held(BA_FAST) || g_pad_fast))));
+    s_fast = netplay_warping() || netplay_rushing() || s_restart_left > 0 || s_loading ||
+             (!netplay_active() && (turbo || (focus && (bind_key_held(BA_FAST) || g_pad_fast))));
 
     // scripted input for automated testing: TB_INPUT="600=start;640=;900=cross" (pad 1), TB_INPUT2..4 (pads 2-4);
     // stick bytes too, 0-255 (128 = centre, the default): "700=lx:255,ly:128" or "700=cross+lx:0"
@@ -690,6 +728,7 @@ void poll_input() {
 }
 
 void hotkey(int f, bool shift) {
+    if (shift && f >= 1 && f <= 4 && netplay_emote(f)) return; // online: Shift+F1-F4 quick chat
     if (shift && f == 10) { // Shift+F10: the FPS counter (F10 is the frame rate)
         g_settings.show_fps = !g_settings.show_fps;
         plog("fps counter %s\n", g_settings.show_fps ? "on" : "off");

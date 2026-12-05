@@ -172,7 +172,9 @@ void gpu_vblank() {
         static bool held = false;
         // an online session starting: the game runs ahead, the window keeps its picture (so does the restart after
         // a session, up to the ONLINE screen; a fast load: most frames)
-        if (netplay_warping() || platform_restart_hidden() || platform_loading_hold()) {
+        // a frame run to catch up with the input referee: not shown either (a PC too slow to draw every
+        // frame shows fewer pictures and stays with the others)
+        if (netplay_warping() || netplay_rushing() || platform_restart_hidden() || platform_loading_hold()) {
             g_renderer->flush();
             platform_hold_frame();
             held = true;
@@ -314,7 +316,7 @@ static void w2_submit(const W2Prim& p) {
         live = std::abs(aw - dw) <= 16 || std::abs(aw * 2 - dw) <= 16;
     }
     int marked = 0; // the 3D world's own primitive: two or more vertices from RTPS / RTPT
-    if (live && p.kind != W2_RECT)
+    if (live && p.kind != W2_RECT && !g_gpu_flat2d)
         for (int k = 0; k < p.n && marked < 2; k++) marked += w2_marked(p.v[k].x - s_offx, p.v[k].y - s_offy);
     const bool world = marked >= 2;
     const bool same = !s_w2.empty() && ds.clip_x1 == s_w2[0].ds.clip_x1 && ds.clip_x2 == s_w2[0].ds.clip_x2 &&
@@ -396,7 +398,7 @@ static void draw_polygon() {
         set_texpage(uvw[1] >> 16);
     }
     if (g_gpu_skip_draw) return; // online: another player's view (the state above is still set, as the game expects)
-    if (g_pgxp) pgxp_apply(v, n);
+    if (g_pgxp && !g_gpu_flat2d) pgxp_apply(v, n);
     int flags = (tex ? PF_TEXTURED : 0) | (semi ? PF_SEMI : 0) | (raw && tex ? PF_RAW : 0) | (gouraud ? PF_GOURAUD : 0);
     if (tex && (s_e1 & 0x800) && s_tex_disable_allowed) flags &= ~PF_TEXTURED;
     GpuDrawState ds = st;

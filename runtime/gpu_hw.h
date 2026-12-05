@@ -55,8 +55,12 @@ struct HwRenderer : Renderer {
     int S = 1;
     int MS = 1;                    // samples per pixel of the render target (MSAA / SSAA)
     int want_ms = 1;               // what the setting asked for when it was made (the GPU may give fewer)
-    // HD letters (hd_text.cpp): reconstructions packed in rows of equal height, uploaded when first drawn
-    static const int GLYPH_ATLAS = 4096;
+    int want_s = 1;                // the same for S (Direct3D 11 may make it smaller: video memory)
+    // HD letters (hd_text.cpp): reconstructions packed in rows of equal height, uploaded when first drawn. The
+    // atlas is GLYPH_ATLAS wide and starts GLYPH_FIRST high (the game's menus fill about a quarter of the
+    // square); it doubles in height, letters kept where they are, before a new row comes within GLYPH_EDGE of
+    // its bottom, so the mip levels a letter is drawn from see the same empty texels below it as in the square
+    static const int GLYPH_ATLAS = 4096, GLYPH_FIRST = 1024, GLYPH_EDGE = 64;
     static_assert(HD_TEXT_K == 12 && HD_TEXT_PAD == 1, "gpu.hlsl's HD_K and HD_PAD");
     static const int GLYPH_SRC_W = 64, GLYPH_SRC_H = 32;
     static_assert(HD_TEXT_MAX_W + 2 * HD_TEXT_PAD + 4 <= GLYPH_SRC_W && HD_TEXT_MAX_H + 2 * HD_TEXT_PAD + 4 <= GLYPH_SRC_H,
@@ -66,6 +70,8 @@ struct HwRenderer : Renderer {
     struct Shelf { int y, h, x; };
     std::vector<Shelf> glyph_shelves;
     int glyph_top = 0;
+    int glyph_h = 0;                             // the atlas's height now (the backend sets it)
+    int glyph_most = GLYPH_ATLAS;                // the most it may grow to (less once glyph_grow failed)
     bool glyph_mips = false;                     // top level changed since the mip chain was made
     int copy_off[2] = {0, 0};      // for the next constants (ps_copy / ps_copy_ms)
     std::vector<HwVertex> batch;
@@ -83,9 +89,10 @@ struct HwRenderer : Renderer {
     explicit HwRenderer(u16* v) : shadow(v) {}
 
     // ------------------------------------------------------------ the backend
-    virtual void create_targets(int scale, int samples) = 0; // sets S, MS, want_ms
+    virtual void create_targets(int scale, int samples) = 0; // sets S, MS, want_s, want_ms
     virtual void sync_copy() = 0;                    // dirty tiles of the render target into the copy textures read from
     virtual void glyph_clear() = 0;                  // the atlas emptied
+    virtual bool glyph_grow(int h) = 0;              // the atlas made h high, its top level kept; sets glyph_h
     virtual void glyph_draw(const HdGlyph& g, int x, int y, int w, int h) = 0; // letter g reconstructed into a cell
     virtual void upload_pixels(int x, int y, int w, int h, const u32* rgba) = 0; // native pixels into the render target
     virtual void fill_rect(int x, int y, int w, int h, const float* col) = 0;
@@ -96,7 +103,9 @@ struct HwRenderer : Renderer {
     virtual void xc_upload(int x, int y, int w, int h, const u32* rgba) = 0; // pixels into that atlas (an AI picture)
 
     // the resolution or the sample count changed since the targets were made
-    bool targets_stale() const { return S != render_scale() || want_ms != aa_samples(g_settings.anti_aliasing); }
+    bool targets_stale() const {
+        return want_s != render_scale() || want_ms != aa_samples(g_settings.anti_aliasing);
+    }
 
     DrawCB make_cb(int pass, float factor, const float* rect = nullptr, const float* fillc = nullptr) const {
         DrawCB c = {};
@@ -148,7 +157,12 @@ struct HwRenderer : Renderer {
         const int gap = 8; // between cells, so a letter's coarse mip levels stay clear of the next
         for (Shelf& s : glyph_shelves)
             if (s.h == h && s.x + w <= GLYPH_ATLAS) { x = s.x; y = s.y; s.x += w + gap; return true; }
-        if (glyph_top + h > GLYPH_ATLAS || w > GLYPH_ATLAS) return false;
+        if (w > GLYPH_ATLAS) return false;
+        while (glyph_h < glyph_most && glyph_top + h + GLYPH_EDGE > glyph_h) { // grow it first
+            flush(); // the letters batched so far, from the atlas as it was
+            if (!glyph_grow(std::min(glyph_h * 2, glyph_most))) glyph_most = glyph_h;
+        }
+        if (glyph_top + h + (glyph_h < GLYPH_ATLAS ? GLYPH_EDGE : 0) > glyph_h) return false;
         glyph_shelves.push_back({glyph_top, h, w + gap});
         x = 0;
         y = glyph_top;

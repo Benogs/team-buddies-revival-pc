@@ -345,6 +345,17 @@ void card_replace(int slot, const u8* data128k);
 // ------------------------------------------------------------------ online play (netplay.cpp)
 bool netplay_start(int argc, char** argv, const std::vector<u8>& exe); // --host / --join ...: opens the waiting room (true)
 bool netplay_active();
+// the ping chip (display only): this machine's round trip to each other player of the session, in ms (-1 not
+// known: no answer yet, or an older build), renewed about once a second. via: 0 direct, 1 through the host,
+// 2 through the server's relay. stall: this machine just waited for that player's input. Any thread.
+struct PingInfo {
+    int players = 0, me = 0;
+    int ms[6] = {-1, -1, -1, -1, -1, -1};
+    u8 via[6] = {};
+    bool stall[6] = {}, there[6] = {};
+};
+PingInfo netplay_pings();
+bool netplay_rushing();       // a frame run to catch up with the input referee: unpaced
 bool netplay_warping();       // a session's first frames: run unseen, unpaced and silent up to BATTLE SELECT
 void netplay_log_stats();     // log_level 2, with the speed line: the waits for the other players' inputs
 void netplay_machine_reset(); // during the soft reset: a session starting gets its settings, cards and inputs
@@ -355,7 +366,7 @@ struct LobbyInfo {
     LobbyStage stage = LOBBY_OFF;
     bool host = false, quick = false; // this machine hosts; Quick Match
     std::string code, address, error; // room code; the host's address; why it failed
-    std::string note;                   // HOST GAME without the matchmaking server: why there is no room code
+    std::string note;                   // a private room without the matchmaking server: why there is no room code
     int count = 0, me = 0, percent = 0; // players in; this machine's slot (-1 not yet); the host's cards received
     int slots = 4;                      // how many players the room takes
     int ping[6] = {-1, -1, -1, -1, -1, -1}; // ms, -1 unknown
@@ -364,6 +375,7 @@ struct LobbyInfo {
 };
 LobbyInfo netplay_lobby();     // a copy, any time
 void netplay_lobby_start();    // the host: START
+bool netplay_emote(int what);  // quick chat 1..4 (GG, WAIT, GO, THANKS); false: not in a room or a session
 void netplay_lobby_leave();    // BACK: leave the waiting room (or dismiss its error)
 bool netplay_leave(const char* reason = ""); // leave the session: the game restarts offline (reason: what the
                                              // others are told, "" = this player left); false: nothing to leave
@@ -381,6 +393,8 @@ bool netplay_player_gone(int slot); // that player left the online session or lo
 // online: one full-screen view per machine (online_view.cpp)
 extern bool g_view_filter;       // this match runs with all views full screen: the other players' are left out
 extern bool g_gpu_skip_draw;     // GP0 commands keep setting state, but draw nothing
+extern bool g_gpu_flat2d;        // polygons being sent are the port's own 2D drawing: no PGXP, never the 3D world's,
+                                 // still on in-between frames
 void view_match_step();          // rt_call: the match loop is about to run its next step
 void view_build_begin(u32 view); // rt_call: around the two functions that build a view's primitives
 void view_build_end();
@@ -395,10 +409,23 @@ void platform_watchdog_alive(); // the game thread waits on purpose (netplay's l
 void netplay_dialog();     // F9
 // Quick Match, host, or join (address = a room code, or name or IP, optionally :port): opens the waiting room
 // (netplay.cpp); nullptr = opened, else why not (also in netplay_lobby().error)
-enum OnlineMode { ONLINE_QUICK, ONLINE_HOST, ONLINE_JOIN };
+enum OnlineMode { ONLINE_QUICK, ONLINE_HOST, ONLINE_JOIN, ONLINE_LISTED }; // LISTED: a room the room list shows
 const char* online_start(OnlineMode mode, const std::string& address);
 // the arguments for that session (as on the command line); false: why not
 bool online_args(OnlineMode mode, const std::string& address, std::vector<std::string>& args, std::string& why);
+// ONLINE > ROOM LIST: the matchmaking server's listed rooms this game could join, asked every 2 s while on
+enum RoomListState { ROOMS_ASKING, ROOMS_OK, ROOMS_NO_ANSWER, ROOMS_NO_SERVER };
+struct ListedRoomInfo {
+    std::string code;
+    int players = 0;
+};
+struct RoomListInfo {
+    RoomListState state = ROOMS_ASKING;
+    std::vector<ListedRoomInfo> rooms; // the fullest first
+    int total = 0;                     // listed rooms there are (more than rooms: not all fit)
+};
+void netplay_room_list(bool on); // starts or stops asking (cheap to call every frame)
+RoomListInfo netplay_rooms();    // the last answer, any time
 // the ONLINE box of the main menu and its screen (online_menu.cpp)
 void online_menu_frame(CPU* c);             // rt_call: DrawOTag of the flip (ra 0x8001C204), the frame's list linked
 bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
@@ -411,6 +438,9 @@ void online_flow_reset();                   // the machine was reset
 bool online_flow_idle();                    // not in the menus it runs (the boot, the title, a battle)
 bool online_flow_at_battle();               // BATTLE SELECT was reached
 bool online_flow_party();                   // in BATTLE SELECT or TEAM SELECT of a session (not starting the battle)
+int online_team_player(int team, int players); // the player of a battle's team (-1: none), players in the session
+void online_series_menus();                 // online_view.cpp: the menus run in a session (a battle's result is due)
+const int FLOW_PLAYERS = 6;                 // players of a session at most
 // the reason in the bye of every machine that leaves because player 1 disbanded the party
 inline constexpr const char* PARTY_CLOSED = "the host disbanded the party";
 void online_menu_reopen(const char* note);  // after the coming soft reset, HOME opens the ONLINE screen with this line

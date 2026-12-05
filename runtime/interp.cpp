@@ -38,6 +38,7 @@ struct Prim {
     float dx[4], dy[4];   // per vertex: where it was in the previous frame, relative (in-between frames move it back
                           // by that times 1 - t)
     bool on_screen;       // draws into the displayed buffer
+    bool still;           // the port's own 2D drawing (g_gpu_flat2d): never matched, drawn where it is
 };
 
 struct Frame {
@@ -49,6 +50,8 @@ struct Frame {
 
 const size_t MAX_PRIMS = 60000;  // per frame; a runaway frame just stops being recorded
 const float MAX_MOVE = 64;       // native pixels per game frame; anything faster is a cut, not motion
+const float JUMP = 16;           // native pixels in one game frame from standing still in a still picture: a cut
+const float AHEAD_MOST = 4;      // frame_rate_low_latency: native pixels a vertex may be drawn past the game's
 const int CELL = 32;             // motion field resolution (native pixels)
 
 // recording, finished at the last flip, newest shown, the one before, and the one before that (pictures
@@ -90,6 +93,7 @@ Prim* push(Kind k) {
     p.color = 0;
     p.match = -1;
     p.inherit = false;
+    p.still = g_gpu_flat2d;
     p.how = 0;
     for (int k = 0; k < 4; k++) p.dx[k] = p.dy[k] = 0;
     p.order = (u64)g_gpu_packet << 24 | (s_rec.prims.size() - 1);
@@ -254,7 +258,7 @@ static void rigid_parts(std::vector<Prim>& B, const std::vector<int>& ob) {
 void match() {
     std::vector<Prim>& A = s_prev.prims;
     std::vector<Prim>& B = s_cur.prims;
-    auto matchable = [](const Prim& p) { return p.on_screen && p.kind != K_FILL; };
+    auto matchable = [](const Prim& p) { return p.on_screen && p.kind != K_FILL && !p.still; };
     static std::vector<int> oa, ob, rank_a;
     oa.clear();
     ob.clear();
@@ -283,19 +287,46 @@ void match() {
         return cy * gw + cx;
     };
     int matched = 0;
+    // A jump from standing still while the picture stands still (a menu cursor going to the next row) is a cut,
+    // not motion: in between it would slide across rows the game never draws it on. Standing still: matched in
+    // the frame before and did not move then (not just unknown, or one cut would make the next look still too).
+    auto jumps = [](const Prim& a, const Prim& b) {
+        const float mx = b.cx - a.cx, my = b.cy - a.cy;
+        if (a.match < 0 || mx * mx + my * my < JUMP * JUMP) return false;
+        const int n = a.kind == K_POLY || a.kind == K_LINE ? a.n : 1;
+        for (int k = 0; k < n; k++)
+            if (std::fabs(a.dx[k]) >= 0.5f || std::fabs(a.dy[k]) >= 0.5f) return false;
+        return true;
+    };
 
     // 1. anchors
     static std::vector<float> all_dx, all_dy;
     static std::vector<std::pair<int, int>> anchors; // (rank in the newest frame's order, rank in the previous)
     all_dx.clear(); all_dy.clear(); anchors.clear();
+    // would-be anchors first: if nine in ten of them (at least 8) did not move, the picture stands still and a
+    // jump from standing still in it is a cut (see jumps); a moving picture (camera, gameplay) is left as it was
+    static std::vector<int> cand;
+    cand.assign(ob.size(), -1);
+    int ncand = 0, nstill = 0;
     for (int rb = 0; rb < (int)ob.size(); rb++) {
-        Prim& b = B[ob[rb]];
+        const Prim& b = B[ob[rb]];
         auto g = groups.find(b.key);
         if (g == groups.end() || g->second.size() != 1 || count_b[b.key] != 1) continue;
-        int i = g->second[0];
+        const Prim& a = A[g->second[0]];
+        const float dx = b.cx - a.cx, dy = b.cy - a.cy;
+        if (std::fabs(dx) > MAX_MOVE || std::fabs(dy) > MAX_MOVE || !similar(a, b)) continue;
+        cand[rb] = g->second[0];
+        ncand++;
+        if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) nstill++;
+    }
+    const bool still_pic = ncand >= 8 && nstill * 10 >= ncand * 9;
+    for (int rb = 0; rb < (int)ob.size(); rb++) {
+        Prim& b = B[ob[rb]];
+        const int i = cand[rb];
+        if (i < 0) continue;
         const Prim& a = A[i];
         float dx = b.cx - a.cx, dy = b.cy - a.cy;
-        if (std::fabs(dx) > MAX_MOVE || std::fabs(dy) > MAX_MOVE || !similar(a, b)) continue;
+        if (still_pic && jumps(a, b)) continue;
         b.match = i;
         b.how = 1;
         taken[i] = 1;
@@ -513,6 +544,14 @@ void match() {
         if (best >= 0) { b.match = best; b.how = 6; taken[best] = 1; matched++; }
     }
 
+    // 3c. in a still picture, paired by build order or nearness but jumped from standing still: unpaired, so it is
+    //     drawn where the game draws it (pass 4 moves it like its neighbours, which stand still)
+    if (still_pic)
+        for (int j : ob) {
+            Prim& b = B[j];
+            if (b.match >= 0 && jumps(A[b.match], b)) { taken[b.match] = 0; b.match = -1; matched--; }
+        }
+
     // 4. the rest (a face hidden in the previous frame, a part that changed shape) moves like the matched
     //    primitives next to it in build order and on screen: most likely the same object. Corners it shares
     //    with them (the same position) move as theirs do, so it stays joined to its own part; its other
@@ -624,16 +663,30 @@ bool too_big(const Vertex& a, const Vertex& b, const Vertex& c) { // the GPU dro
 void draw(const Frame& A, const Frame& B, float t) {
     const int dx = s_cur.ox - B.ox, dy = s_cur.oy - B.oy; // B's buffer -> the one on screen
     const float back = 1 - t;
+    const float tc = std::min(t, 1.0f); // colours never go past B's
+    // t above 1 (low latency): each vertex moves on past B along its motion, AHEAD_MOST native pixels at most
+    auto move = [&](float mx, float my, float& ox, float& oy) {
+        ox = mx * back;
+        oy = my * back;
+        const float len2 = ox * ox + oy * oy;
+        if (back < 0 && len2 > AHEAD_MOST * AHEAD_MOST) {
+            const float k = AHEAD_MOST / std::sqrt(len2);
+            ox *= k;
+            oy *= k;
+        }
+    };
     for (const Prim& b : B.prims) {
         if (!b.on_screen) continue;
         const Prim* a = b.match >= 0 ? &A.prims[b.match] : nullptr; // matched: the colours blend too
         auto vert = [&](int k) {
             const Vertex& p = b.v[k];
-            VertexF o{p.x + p.px + b.dx[k] * back + dx, p.y + p.py + b.dy[k] * back + dy, p.r, p.g, p.b, p.u, p.v, p.pw};
+            float mx, my;
+            move(b.dx[k], b.dy[k], mx, my);
+            VertexF o{p.x + p.px + mx + dx, p.y + p.py + my + dy, p.r, p.g, p.b, p.u, p.v, p.pw};
             if (a) {
-                o.r = (u8)std::lround(a->v[k].r + (p.r - a->v[k].r) * t);
-                o.g = (u8)std::lround(a->v[k].g + (p.g - a->v[k].g) * t);
-                o.b = (u8)std::lround(a->v[k].b + (p.b - a->v[k].b) * t);
+                o.r = (u8)std::lround(a->v[k].r + (p.r - a->v[k].r) * tc);
+                o.g = (u8)std::lround(a->v[k].g + (p.g - a->v[k].g) * tc);
+                o.b = (u8)std::lround(a->v[k].b + (p.b - a->v[k].b) * tc);
             }
             return o;
         };
@@ -651,10 +704,13 @@ void draw(const Frame& A, const Frame& B, float t) {
             }
             break;
         }
-        case K_RECT:
-            g_renderer->interp_rect(b.v[0].x + b.dx[0] * back + dx, b.v[0].y + b.dy[0] * back + dy, b.w, b.h, (u8)b.color,
+        case K_RECT: {
+            float mx, my;
+            move(b.dx[0], b.dy[0], mx, my);
+            g_renderer->interp_rect(b.v[0].x + mx + dx, b.v[0].y + my + dy, b.w, b.h, (u8)b.color,
                                     (u8)(b.color >> 8), (u8)(b.color >> 16), b.v[0].u, b.v[0].v, b.flags, st, b.fx, b.fy);
             break;
+        }
         case K_LINE:
             g_renderer->interp_line(vert(0), vert(1), b.flags, st);
             break;
@@ -751,13 +807,19 @@ static bool drift_blend(int fps) {
 // (the emulator runs ahead and then waits), so that delay is enough to always have a frame on each side.
 // older = false: the newest frame blended from the one before it; true: that one from its own predecessor.
 // t = 1 is the frame itself.
+// frame_rate_low_latency: one vblank less behind, so each frame of the game is shown when the original shows it
+// (30 fps: the frame itself, then one ahead of it). Ahead = t above 1, guessed from the move from A to B: a
+// vblank's worth at most (t up to 1 + 1 / span), only from 30 fps and slower (60 fps frames have no lag to
+// gain) and when 80% of B was found in A; otherwise the frame itself stays up.
 struct Blend { bool older; double t; };
 Blend pick(double frac) {
-    double x = (double)(s_vcount - 1) + frac - (s_period - 1);
+    const bool ahead = g_settings.frame_low_latency;
+    double x = (double)(s_vcount - 1) + frac - (ahead ? std::max(s_period - 2, 0) : s_period - 1);
     auto t_of = [&](const Frame& A, const Frame& B, bool have) {
         long long span = B.c - A.c;
         if (!have || span < 1 || span > 4 || B.matched < 0.5f) return 1.0;
-        return std::clamp((x - (double)A.c) / (double)span, 0.0, 1.0);
+        const double most = ahead && span >= 2 && B.matched >= 0.8f ? 1.0 + 1.0 / (double)span : 1.0;
+        return std::clamp((x - (double)A.c) / (double)span, 0.0, most);
     };
     if (!s_have_prev || x >= (double)s_prev.c) return {false, t_of(s_prev, s_cur, s_have_prev)};
     return {true, t_of(s_prev2, s_prev, s_have_prev2)};
@@ -768,7 +830,7 @@ bool draw_at(double frac) {
     Blend b = pick(frac);
     if (!g_renderer->interp_begin(s_disp)) return false;
     if (b.older) draw(s_prev2, s_prev, (float)b.t);
-    else if (b.t < 0.999) draw(s_prev, s_cur, (float)b.t);
+    else if (std::fabs(b.t - 1) >= 0.001) draw(s_prev, s_cur, (float)b.t); // t = 1: the frame itself
     g_renderer->interp_present(s_disp, false);
     s_stat_shown++;
     return true;
@@ -818,7 +880,7 @@ bool interp_present(const DisplayInfo& d) {
     }
     // one picture per vblank: halfway in gameplay, the real frame on the next vblank
     Blend b = pick(1.0);
-    if (b.older || b.t >= 0.999 || !g_renderer->interp_begin(d)) return false;
+    if (b.older || std::fabs(b.t - 1) < 0.001 || !g_renderer->interp_begin(d)) return false;
     draw(s_prev, s_cur, (float)b.t);
     g_renderer->interp_present(d, true);
     s_stat_shown++;

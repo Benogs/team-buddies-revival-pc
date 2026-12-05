@@ -492,7 +492,9 @@ size_t cost(const Result& r) { return (r.px.size() + r.at.size()) * 4 + 64; }
 // ------------------------------------------------------------ the disk cache
 // aicache/<hash, 16 hex digits>.bin per finished picture: a header (magic, format, model, w, h, crc32 of the pixels),
 // then the 4x pixels (Result::px). format.txt names the format and the model; any other drops every picture there.
-// Least recently used files (file times, touched on use) go past ai_disk_cache_mb. Files are read and written on a
+// Least recently used files (file times, touched on use) go past ai_disk_cache_mb; -1 = no limit: then nothing
+// goes, and a picture is not written when that would leave the disk less than DISK_SPARE. Files are read and
+// written on a
 // thread of their own; a bad or short file is deleted and its picture redrawn. No index file: the names are the index.
 namespace fs = std::filesystem;
 constexpr uint32_t DISK_MAGIC = 0x49414254; // "TBAI"
@@ -503,6 +505,7 @@ constexpr size_t DISK_WRITES = 32;          // pictures waiting to be written; p
 
 struct DiskFile { uint64_t bytes; int64_t used; }; // used: file time ticks
 struct DiskJob { uint64_t hash; int s; unsigned gen; std::vector<uint32_t> px; int w, h; }; // px empty: a read
+const uint64_t DISK_SPARE = 1ull << 30;   // no limit: the free space the cache leaves on its disk
 struct Disk {
     std::mutex mu;
     std::condition_variable cv;
@@ -510,6 +513,7 @@ struct Disk {
     std::unordered_map<uint64_t, DiskFile> files; // on disk
     std::unordered_set<uint64_t> reading;          // read queued, or read and not yet in the cache
     uint64_t bytes = 0, cap = 0;
+    bool spare = false, full = false;              // no limit: keep DISK_SPARE free; said once when it is reached
     std::string dir;                               // with the separator at its end
     std::atomic<bool> on{false};
     bool inited = false;                           // main thread
@@ -687,8 +691,9 @@ void disk_init() {
     Disk& d = dk();
     if (d.inited) return;
     d.inited = true;
-    if (g_settings.ai_disk_cache_mb <= 0) return;
-    d.cap = (uint64_t)g_settings.ai_disk_cache_mb << 20;
+    if (g_settings.ai_disk_cache_mb == 0) return;
+    d.spare = g_settings.ai_disk_cache_mb < 0;
+    d.cap = d.spare ? UINT64_MAX : (uint64_t)g_settings.ai_disk_cache_mb << 20;
     d.dir = g_base_dir + "aicache" + PATH_SEP;
     try {
         disk_scan();
@@ -781,7 +786,15 @@ void disk_thread() {
         if (!rd) {
             const uint64_t n = 4 * (DISK_HEAD + (uint64_t)j.px.size());
             bool ok = false;
-            if (n <= d.cap) {
+            bool room = true;
+            if (d.spare) {   // the disk is the limit (an unknown free space counts as room)
+                std::error_code ec;
+                const fs::space_info sp = fs::space(fs::path(d.dir), ec);
+                room = ec || sp.available >= n + DISK_SPARE;
+                if (!room && !d.full) plog("ai cache: under 1 GB free on its disk, no more pictures are kept\n");
+                d.full = !room;
+            }
+            if (n <= d.cap && room) {
                 try { ok = disk_write(j); } catch (...) { ok = false; }
             }
             if (!ok) continue; // not kept: drawn again in a later session

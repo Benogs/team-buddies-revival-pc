@@ -3,7 +3,8 @@
 // Pictures are worked on by one background thread (helped by a second on machines with 4 or more), below normal
 // priority, and kept by a hash of their texels. gpu_hw.h draws the xBR cache's cell until the picture is ready,
 // then uploads it into the cell. Finished pictures are also kept on disk, in aicache/ next to the ini (at most
-// ai_disk_cache_mb, least recently used dropped first), and read back in later sessions instead of redrawn.
+// ai_disk_cache_mb, least recently used dropped first; -1, the default: no limit), and read back in later
+// sessions instead of redrawn.
 // Presentation only: nothing here touches the emulated machine.
 #pragma once
 

@@ -62,7 +62,8 @@ without Vulkan drivers) draws the original picture.
 | Choose | To |
 |---|---|
 | **QUICK MATCH** | join a game with other players (up to 6) |
-| **HOST GAME** | get a 5-letter room code for your friends (up to 6 players) |
+| **ROOM LIST** | pick an open public room to join |
+| **CREATE ROOM** | make your own room, public or private, with a 5-letter room code (up to 6 players) |
 | **JOIN GAME** | type a friend's room code |
 
 1. **Waiting room:** see who is there, their ping and who is ready.

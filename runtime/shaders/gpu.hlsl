@@ -34,6 +34,7 @@ SLOT(4) Texture2D<float4> picture : register(t4); // FXAA input
 SLOT(5) Texture2D<float4> glyphs : register(t5);  // HD letters (hd_text.cpp): coverage, opacity, fill, fill position
 SLOT(7) Texture2D<float4> xcache : register(t7);  // xBR cache (gpu_hw.h): texels redrawn by xBR, premultiplied
 static const float HD_K = 12.0, HD_PAD = 1.0, HD_ATLAS = 4096.0; // HD_TEXT_K, HD_TEXT_PAD (psx.h), GLYPH_ATLAS
+// (its width; the height grows from a quarter of it: v is scaled by 4, 2 or 1, exact in floating point)
 #ifdef __spirv__
 SLOT(0) SamplerState vram_smp;
 SLOT(2) SamplerState icon_smp;
@@ -110,6 +111,19 @@ float4 tx(int2 p, int4 box, uint texpage, uint clut, uint win) {
     float4 s = texel(clamp(p, box.xy, box.zw), int2(0, 0), texpage, clut, win);
     float op = enc(s) == 0 ? 0.0 : 1.0;
     return float4(s.rgb * op, op);
+}
+// the semi-transparency bit of a filtered pixel whose own texel is transparent (a filter's picture reaches a
+// little into it): that of the nearest texel that is not, so a see-through sprite's edge blends as the sprite
+// does (it was drawn opaque: dark dots around the zone circle and the shadows)
+bool edge_stp(int2 uvi, float2 fr, int4 box, uint texpage, uint clut, uint win) {
+    int2 d = int2(fr.x < 0.5 ? -1 : 1, fr.y < 0.5 ? -1 : 1);
+    bool xfirst = abs(fr.x - 0.5) > abs(fr.y - 0.5);
+    int2 o[3] = { xfirst ? int2(d.x, 0) : int2(0, d.y), xfirst ? int2(0, d.y) : int2(d.x, 0), d };
+    for (int k = 0; k < 3; k++) {
+        uint v = enc(texel(clamp(uvi + o[k], box.xy, box.zw), int2(0, 0), texpage, clut, win));
+        if (v != 0) return (v & 0x8000) != 0;
+    }
+    return false;
 }
 // brightness for xBR's edge tests (48 = its weight for luma); transparency counts as a colour of its own
 float lum(float4 c) { return c.a > 0.5 ? dot(c.rgb, float3(0.299, 0.587, 0.114)) * 48.0 : 200.0; }
@@ -223,7 +237,11 @@ float4 ps_main(PSIn i) : SV_Target {
             // palette entries of its rim (low 4 bits) and of the letter; coverage blends the two, opacity cuts out.
             // A gradient letter (win bit 16): its fill from entries f0 (bits 8-11) to f0 + n (n: bits 12-15) by position
             float2 cell = float2(i.box.x | (i.box.y << 8), i.box.z | (i.box.w << 8));
-            float4 g = glyphs.Sample(GLYPHS_SMP, (cell + (i.uv + HD_PAD) * HD_K) / HD_ATLAS);
+            uint gw, gh;
+            glyphs.GetDimensions(gw, gh);
+            float2 guv = (cell + (i.uv + HD_PAD) * HD_K) / HD_ATLAS;
+            guv.y *= (float)(4096u / max(gh, 1u));
+            float4 g = glyphs.Sample(GLYPHS_SMP, guv);
             if (g.y < 0.5) discard;
             int2 cl = int2((clut & 63) * 16, (clut >> 6) & 511);
             float4 rim = at(int2(cl.x + (win & 15), cl.y), int2(0, 0)), fill = at(int2(cl.x + ((win >> 4) & 15), cl.y), int2(0, 0));
@@ -256,6 +274,7 @@ float4 ps_main(PSIn i) : SV_Target {
                 else x = xbr(i.uv, max(duv.x, duv.y), box, texpage, clut, win);
                 if (x.a < 0.5) discard;
                 t.rgb = x.rgb / x.a;
+                if (tv == 0) stp = edge_stp(uvi, fr, box, texpage, clut, win);
             } else if (mode == 1) {
                 // bilinear between the four nearest texels; transparent texels carry no weight
                 float2 uc = i.uv - 0.5;
@@ -269,6 +288,7 @@ float4 ps_main(PSIn i) : SV_Target {
                 }
                 if (acc.a < 0.5) discard;
                 t.rgb = acc.rgb / acc.a;
+                if (tv == 0) stp = edge_stp(uvi, fr, box, texpage, clut, win);
             } else if (tv == 0) discard;
         }
         if (pass_mode == 1 && stp) discard;

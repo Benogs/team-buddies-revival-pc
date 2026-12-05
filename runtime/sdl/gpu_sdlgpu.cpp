@@ -275,7 +275,7 @@ struct SdlGpuRenderer : HwRenderer {
     void create_targets(int scale, int samples) override {
         release(dev, rt); release(dev, copy); release(dev, irt); release(dev, irt_res);
         irt_w = irt_h = irt_ms = 0;
-        S = scale;
+        S = want_s = scale;
         want_ms = samples;
         // samples: as many as asked that the GPU supports, keeping the render target within 512 MB (8x
         // resolution: 4 samples at most)
@@ -340,8 +340,10 @@ struct SdlGpuRenderer : HwRenderer {
         }
         int levels = 1;
         while ((GLYPH_ATLAS >> levels) > 0) levels++;
-        glyph_tex = make_texture(GLYPH_ATLAS, GLYPH_ATLAS, f, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, levels);
+        const SDL_GPUTextureUsageFlags use = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+        glyph_tex = make_texture(GLYPH_ATLAS, GLYPH_FIRST, f, 1, use, levels);
         if (!glyph_tex) { plog("hd text: cannot create the glyph atlas\n"); return; }
+        glyph_h = GLYPH_FIRST;
         glyph_src = make_texture(GLYPH_SRC_W, GLYPH_SRC_H, f, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER);
         if (!glyph_src) {
             plog("hd text: cannot create the glyph source texture\n");
@@ -374,6 +376,31 @@ struct SdlGpuRenderer : HwRenderer {
     }
 
     void glyph_clear() override { if (glyph_tex) clear(glyph_tex); }
+
+    // a taller atlas: cleared, the old top level copied to the same place (the mip chain is made again)
+    bool glyph_grow(int h) override {
+        int levels = 1;
+        while ((GLYPH_ATLAS >> levels) > 0) levels++;
+        SDL_GPUTexture* t = make_texture(GLYPH_ATLAS, h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1,
+                                         SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, levels);
+        if (!t) {
+            plog("hd text: no memory for a %dx%d glyph atlas, it stays %d high\n", GLYPH_ATLAS, h, glyph_h);
+            return false;
+        }
+        clear(t);
+        SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(sdl_cmd());
+        SDL_GPUTextureLocation from = {}, to = {};
+        from.texture = glyph_tex;
+        to.texture = t;
+        SDL_CopyGPUTextureToTexture(cp, &from, &to, GLYPH_ATLAS, (Uint32)glyph_h, 1, false);
+        SDL_EndGPUCopyPass(cp);
+        release(dev, glyph_tex); // SDL frees it once the work queued with it is done
+        glyph_tex = t;
+        glyph_h = h;
+        glyph_mips = true;
+        plog("hd text: glyph atlas now %dx%d\n", GLYPH_ATLAS, h);
+        return true;
+    }
 
     void xc_upload(int x, int y, int w, int h, const u32* rgba) override {
         if (!xc_tex || w <= 0) return;

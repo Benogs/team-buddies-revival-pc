@@ -430,19 +430,24 @@ void draw_icon(Prims& p, Game& g) {
 }
 
 // ---------------------------------------------------------------- state
-enum Screen { CLOSED, MENU, ADDRESS, ROOM, CONFIRM }; // CONFIRM: RESTART OFFLINE / LEAVE SESSION, yes or no
-enum Action { NONE, QUICK, HOST, JOIN, LEAVE, BACK };
+enum Screen { CLOSED, MENU, ADDRESS, ROOM, CONFIRM, LIST, CREATE }; // CONFIRM: RESTART OFFLINE / LEAVE SESSION,
+    // yes or no; LIST: the server's public rooms, to join one; CREATE: CREATE ROOM's PUBLIC or PRIVATE
+enum Action { NONE, QUICK, HOST, JOIN, LEAVE, BACK, ROOMS, LISTED, MAKE }; // MAKE: opens CREATE (HOST or LISTED)
+const int MAX_ITEMS = 5;
 struct State {
     Screen screen = CLOSED;
     int item = 0;
     bool session = false; // in a session when the screen opened: its items stay, even when the other player leaves
     std::string address;
+    std::string pick;     // LIST: the room under the cursor (the list changes under it)
+    int create = 0;       // CREATE: 0 PUBLIC, 1 PRIVATE (stays as last picked while the game runs)
     std::string note;     // over the items: why the game restarted into this screen (until X or triangle)
     int prev_state = -1, prev_sel = -1; // at the last main loop flip (-1 = not known)
 } s;
 bool s_reopen = false;   // left a session: HOME opens the screen after the soft reset (online_menu_reopen)
 std::string s_reopen_note;
 std::string s_typed; // keyboard, since the last frame (only while the address is typed)
+RoomListInfo s_rooms; // LIST: this frame's copy, so the keys and the picture see the same rooms
 
 // pad entry: up/down change the last character through these
 const char CHARSET[] = "0123456789abcdefghijklmnopqrstuvwxyz-:[].";
@@ -510,12 +515,17 @@ std::string room_status(const LobbyInfo& L) {
     }
 }
 
+// quick chat in the waiting room and the party's menus: GG, WAIT, GO, THANKS (Shift+F1-F4 work anywhere online)
+const u16 CHAT_BUTTONS[4] = {PAD_L1, PAD_R1, PAD_L2, PAD_R2};
+
 void room_input(Game& g, u32 edge, const LobbyInfo& L) {
     if (L.stage == LOBBY_FAILED) {
         if (edge & (B_CROSS | B_TRIANGLE)) { netplay_lobby_leave(); g.sound(SND_BACK); } // read: back to the items
         return;
     }
     if ((edge & B_TRIANGLE) && L.stage != LOBBY_LEAVING) { netplay_lobby_leave(); g.sound(SND_BACK); return; }
+    for (int i = 0; i < 4; i++) // quick chat
+        if (edge & ((u32)CHAT_BUTTONS[i] << 16)) netplay_emote(i + 1);
     if ((edge & B_CROSS) && L.host && L.can_start && L.stage == LOBBY_WAITING) { netplay_lobby_start(); g.sound(SND_SELECT); }
 }
 
@@ -565,7 +575,7 @@ void draw_room(Prims& p, Game& g, const LobbyInfo& L) {
     }
     const std::string status = printable(f8, room_status(L));
     if (!status.empty()) g.text(FONT8, 320, 144 + low, status.c_str(), F_CENTRED);
-    // HOST GAME without the matchmaking server: an ordinary host, so say why there is no room code (the window
+    // A private room without the matchmaking server: an ordinary host, so say why there is no room code (the window
     // title says it too, but a full screen hides the title)
     if (L.host && !L.note.empty() && L.stage == LOBBY_WAITING) {
         const std::vector<std::string> lines = wrap(f8, printable(f8, "No room code: " + L.note), 400, 2);
@@ -585,17 +595,22 @@ void draw_room(Prims& p, Game& g, const LobbyInfo& L) {
         g.sprite(SPR_TRIANGLE, 64, 194);
         g.text(FONT8, 80, 210, "LEAVE", F_CENTRED);
     }
+    if (L.stage == LOBBY_WAITING) // quick chat, on the LEAVE line, under the status and its note
+        g.text(FONT8, 320, 210, printable(f8, "L1 GG   R1 WAIT   L2 GO   R2 THANKS").c_str(), F_CENTRED, GREY);
 }
 
-// the screen's items: in a session LEAVE SESSION / BACK; offline QUICK MATCH (with a matchmaking server) / HOST GAME
-// / JOIN GAME / BACK
+// the screen's items: in a session LEAVE SESSION / BACK; offline QUICK MATCH and ROOM LIST (with a matchmaking
+// server) / CREATE ROOM / JOIN GAME / BACK
 int menu_items(const char** text, Action* act) {
     int n = 0;
     auto add = [&](const char* t, Action a) { text[n] = t; act[n] = a; n++; };
     if (s.session) add(netplay_active() ? "LEAVE SESSION" : "RESTART OFFLINE", LEAVE);
     else {
-        if (!g_settings.match_server.empty()) add("QUICK MATCH", QUICK);
-        add("HOST GAME", HOST);
+        if (!g_settings.match_server.empty()) {
+            add("QUICK MATCH", QUICK);
+            add("ROOM LIST", ROOMS);
+        }
+        add("CREATE ROOM", MAKE);
         add("JOIN GAME", JOIN);
     }
     add("BACK", BACK);
@@ -611,15 +626,53 @@ bool main_loop_flip(CPU* c) {
     return ra == RA_LOOP_A || ra == RA_LOOP_B;
 }
 
+// CREATE: PUBLIC needs a server with the room list (an older one drops the request without an answer)
+bool create_public_ok() { return s_rooms.state == ROOMS_ASKING || s_rooms.state == ROOMS_OK; }
+
 Action screen_input(Game& g, u32 edge, const std::string& typed) {
     if (s.screen == CONFIRM) { // X: the game restarts offline; triangle: back to the items
         if (edge & B_CROSS) { s.screen = CLOSED; g.sound(SND_SELECT); return LEAVE; }
         if (edge & B_TRIANGLE) { s.screen = MENU; g.sound(SND_BACK); }
         return NONE;
     }
+    if (s.screen == CREATE) { // PUBLIC: a room the room list and Quick Match show; PRIVATE: by its code only
+        s_rooms = netplay_rooms(); // asked here too: a server without the room list has no public rooms
+        const bool pub = create_public_ok();
+        if (!pub) s.create = 1;
+        else if (edge & (B_UP | B_DOWN)) s.create ^= 1;
+        if (edge & B_TRIANGLE) { s.screen = MENU; g.sound(SND_BACK); }
+        else if (edge & B_CROSS) { g.sound(SND_SELECT); return s.create == 0 ? LISTED : HOST; }
+        return NONE;
+    }
+    if (s.screen == LIST) { // the server's public rooms: X joins the one under the cursor
+        s_rooms = netplay_rooms();
+        const int rows = s_rooms.state == ROOMS_OK ? (int)s_rooms.rooms.size() : 0;
+        if (!s.pick.empty()) { // the list changed under the cursor: it stays on its room, or goes up when it is gone
+            s.item = 0;
+            for (size_t i = 0; i < s_rooms.rooms.size(); i++)
+                if (s_rooms.rooms[i].code == s.pick) s.item = (int)i;
+        }
+        s.item = std::max(0, std::min(s.item, rows - 1));
+        if (rows && (edge & B_UP)) s.item = (s.item + rows - 1) % rows;
+        else if (rows && (edge & B_DOWN)) s.item = (s.item + 1) % rows;
+        s.pick = rows ? s_rooms.rooms[s.item].code : std::string();
+        if (edge & B_TRIANGLE) {
+            s.screen = MENU;
+            const char* text[MAX_ITEMS];
+            Action acts[MAX_ITEMS];
+            const int n = menu_items(text, acts);
+            for (int i = 0; i < n; i++) if (acts[i] == ROOMS) s.item = i;
+            g.sound(SND_BACK);
+        } else if ((edge & B_CROSS) && rows) {
+            g.sound(SND_SELECT);
+            s.address = s.pick; // a room code: JOIN GAME's way in
+            return JOIN;
+        }
+        return NONE;
+    }
     if (s.screen == MENU) {
-        const char* text[4];
-        Action acts[4];
+        const char* text[MAX_ITEMS];
+        Action acts[MAX_ITEMS];
         const int n = menu_items(text, acts);
         if (s.item >= n) s.item = n - 1;
         if (edge & (B_CROSS | B_TRIANGLE)) s.note.clear();
@@ -631,7 +684,21 @@ Action screen_input(Game& g, u32 edge, const std::string& typed) {
             if (a == BACK) { s.screen = CLOSED; g.sound(SND_BACK); }
             else if (a == LEAVE) { s.screen = CONFIRM; g.sound(SND_SELECT); } // asks first
             else if (a == JOIN) { s.screen = ADDRESS; s.address = g_settings.online_address.substr(0, MAX_ADDRESS); g.sound(SND_SELECT); }
-            else { g.sound(SND_SELECT); return a; }
+            else if (a == ROOMS) {
+                s.screen = LIST;
+                s.item = 0;
+                s.pick.clear();
+                s_rooms = RoomListInfo{};
+                g.sound(SND_SELECT);
+                plog("online menu: room list\n");
+            }
+            else if (a == MAKE && !g_settings.match_server.empty()) { // which kind (no server: an ordinary host)
+                s.screen = CREATE;
+                s_rooms = RoomListInfo{};
+                g.sound(SND_SELECT);
+                plog("online menu: create room\n");
+            }
+            else { g.sound(SND_SELECT); return a == MAKE ? HOST : a; }
         }
         return NONE;
     }
@@ -659,8 +726,8 @@ Action screen_input(Game& g, u32 edge, const std::string& typed) {
     if (edge & B_TRIANGLE) back = true;
     if (back) {
         s.screen = MENU;
-        const char* text[4];
-        Action acts[4];
+        const char* text[MAX_ITEMS];
+        Action acts[MAX_ITEMS];
         const int n = menu_items(text, acts);
         for (int i = 0; i < n; i++) if (acts[i] == JOIN) s.item = i;
         g.sound(SND_BACK);
@@ -689,9 +756,70 @@ void draw_screen(Prims& p, Game& g, const LobbyInfo& L) {
         g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
         return;
     }
+    if (s.screen == CREATE) {
+        const Font f8 = font(FONT8);
+        const u32 GREY = rgb(72, 72, 72), ORANGE = rgb(224, 112, 24);
+        const bool pub = create_public_ok();
+        g.text(FONT12, 320, 28, "CREATE ROOM", F_CENTRED | F_SELECTED);
+        g.text(FONT12, 320, 66, "PUBLIC", F_CENTRED | (s.create == 0 ? F_SELECTED : 0), pub ? WHITE : GREY);
+        g.text(FONT12, 320, 84, "PRIVATE", F_CENTRED | (s.create == 1 ? F_SELECTED : 0));
+        const char* hint = s.create == 0 ? "ANYONE CAN JOIN: FROM THE ROOM LIST OR QUICK MATCH"
+                                         : "ONLY PLAYERS YOU GIVE THE ROOM CODE CAN JOIN";
+        g.text(FONT8, 320, 112, printable(f8, hint).c_str(), F_CENTRED, GREY);
+        if (!pub) {
+            const char* why = s_rooms.state == ROOMS_NO_SERVER ? "THE MATCHMAKING SERVER WAS NOT FOUND"
+                              : "NO PUBLIC ROOMS ON THIS SERVER: IT MAY NEED AN UPDATE";
+            g.text(FONT8, 320, 126, printable(f8, why).c_str(), F_CENTRED, ORANGE);
+        }
+        g.sprite(SPR_CROSS, 64, 160);
+        g.text(FONT8, 80, 176, g.game_text(STR_SELECT), F_CENTRED);
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+        return;
+    }
+    if (s.screen == LIST) {
+        const Font f8 = font(FONT8), f12 = font(FONT12);
+        const u32 GREY = rgb(72, 72, 72), ORANGE = rgb(224, 112, 24);
+        g.text(FONT12, 320, 28, "ROOM LIST", F_CENTRED | F_SELECTED);
+        const RoomListState st = s_rooms.state;
+        const int rows = st == ROOMS_OK ? (int)s_rooms.rooms.size() : 0, shown = 5;
+        if (st == ROOMS_ASKING) g.text(FONT8, 320, 84, printable(f8, "ASKING THE SERVER...").c_str(), F_CENTRED);
+        else if (st != ROOMS_OK) {
+            const char* why = st == ROOMS_NO_SERVER ? "THE MATCHMAKING SERVER WAS NOT FOUND"
+                                                    : "NO ROOM LIST FROM THE SERVER: IT MAY NEED AN UPDATE";
+            g.text(FONT8, 320, 84, printable(f8, why).c_str(), F_CENTRED, ORANGE);
+            g.text(FONT8, 320, 100, printable(f8, "PRIVATE ROOMS AND JOIN GAME STILL WORK").c_str(), F_CENTRED, GREY);
+        }
+        const int first = std::max(0, std::min(s.item - 2, rows - shown));
+        for (int r = first; r < rows && r < first + shown; r++) {
+            const ListedRoomInfo& room = s_rooms.rooms[r];
+            std::string t = "ROOM " + room.code + "   " + std::to_string(room.players);
+            t += room.players == 1 ? " PLAYER" : " PLAYERS";
+            const u32 sel = r == s.item ? F_SELECTED : 0;
+            g.text(FONT12, 320, 66 + 18 * (r - first), printable(f12, t).c_str(), F_CENTRED | sel);
+        }
+        if (st == ROOMS_OK) {
+            const int more = s_rooms.total - (int)s_rooms.rooms.size();
+            const int y = 70 + 18 * std::min(rows - first, shown); // under the last row, clear of the X hint
+            if (s_rooms.rooms.empty()) {
+                g.text(FONT8, 320, 84, printable(f8, "NO OPEN ROOMS YET").c_str(), F_CENTRED);
+                g.text(FONT8, 320, 100, printable(f8, "MAKE A PUBLIC ROOM WITH CREATE ROOM").c_str(), F_CENTRED, GREY);
+            } else if (more > 0) {
+                const std::string t = std::to_string(more) + " MORE, LESS FULL";
+                g.text(FONT8, 320, y, printable(f8, t).c_str(), F_CENTRED, GREY);
+            }
+            if (rows) {
+                g.sprite(SPR_CROSS, 64, 160);
+                g.text(FONT8, 80, 176, g.game_text(STR_SELECT), F_CENTRED);
+            }
+        }
+        g.sprite(SPR_TRIANGLE, 64, 194);
+        g.text(FONT8, 80, 210, g.game_text(STR_BACK), F_CENTRED);
+        return;
+    }
     if (s.screen == MENU) {
-        const char* items[4];
-        Action acts[4];
+        const char* items[MAX_ITEMS];
+        Action acts[MAX_ITEMS];
         const int n = menu_items(items, acts), y0 = 90 - 9 * (n - 1);
         if (!s.note.empty()) { // a long reason (a bye's: up to 95 letters) on two lines
             const Font f8 = font(FONT8);
@@ -726,16 +854,16 @@ void act(Action a) { // after the frame's work, the CPU state given back
         if (netplay_needs_leave() && netplay_leave()) online_menu_reopen(""); // the game restarts offline, into this screen
         return;
     }
-    if (a != QUICK && a != HOST && a != JOIN) return;
+    if (a != QUICK && a != HOST && a != JOIN && a != LISTED) return;
     const std::string addr = a == JOIN ? s.address : std::string();
-    const char* what = a == QUICK ? "quick match" : a == HOST ? "host" : "join ";
+    const char* what = a == QUICK ? "quick match" : a == HOST ? "host" : a == LISTED ? "listed room" : "join ";
     if (hidden_run() && !getenv("TB_NET_MENU")) { // test runs go online from the command line (TB_NET_MENU: from here)
         plog("online menu: %s%s (not started: hidden run)\n", what, addr.c_str());
         return;
     }
     plog("online menu: %s%s\n", what, addr.c_str());
     // the waiting room opens on this screen next frame (also with the reason when it cannot)
-    online_start(a == QUICK ? ONLINE_QUICK : a == HOST ? ONLINE_HOST : ONLINE_JOIN, addr);
+    online_start(a == QUICK ? ONLINE_QUICK : a == HOST ? ONLINE_HOST : a == LISTED ? ONLINE_LISTED : ONLINE_JOIN, addr);
 }
 
 // ---------------------------------------------------------------- online: the battle first, then the teams
@@ -986,9 +1114,14 @@ void flow_pre(CPU* c) {
         else { flow_off(c); return; } // a screen that is not part of this: the players' own buttons
     }
     if (f.phase != was) plog("online menu: flow %d (screen %d, %d players)\n", (int)f.phase, state, n);
+    online_series_menus();
 
     Keys in[FLOW_MAX], out[FLOW_MAX];
     flow_read(n, in);
+    if (f.phase == P_BATTLE || f.phase == P_TEAMS) { // quick chat: this machine's player only (it sends it)
+        const int mine = netplay_local_slot();
+        for (int i = 0; i < 4 && mine >= 0 && mine < n; i++) if (in[mine].edge & CHAT_BUTTONS[i]) netplay_emote(i + 1);
+    }
     if (f.phase != P_BATTLE && f.phase != P_TEAMS) memset(f.ask, 0, sizeof f.ask);
     else if (flow_party(c, n, in)) { // this machine leaves: the game sees no button until the restart
         flow_apply(n, out);
@@ -1292,6 +1425,11 @@ bool online_no_stars() { return netplay_active(); }
 bool online_ts_hide(u32 ra) { return g_six && ((ra >= 0x800C7FA4u && ra <= 0x800C8660u) || (ra >= 0x800C877Cu && ra <= 0x800C89D0u)); }
 bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
 bool online_flow_party() { return f.phase == P_BATTLE || f.phase == P_TEAMS; }
+int online_team_player(int team, int players) { // the menus' four teams by their pads; with 5 or 6, teams 5 and 6
+    if (team < 0) return -1;
+    if (team < TS_TEAMS) return flow_player(team, std::min(players, FLOW_MAX));
+    return players > TS_TEAMS && team < std::min(players, FLOW_MAX) ? team : -1;
+}
 void online_menu_reopen(const char* note) {
     s_reopen = note != nullptr; // nullptr: no soft reset after all
     s_reopen_note = note ? note : "";
@@ -1304,6 +1442,7 @@ void online_menu_frame(CPU* c) {
         s.screen = CLOSED;
         s.prev_state = s.prev_sel = -1;
         s_typed.clear();
+        netplay_room_list(false);
         return;
     }
     for (int i = 0; i < 8; i++) if (r16(HOME_POS + 2 * i) != LAYOUT[i]) w16(HOME_POS + 2 * i, LAYOUT[i]);
@@ -1316,7 +1455,13 @@ void online_menu_frame(CPU* c) {
     const int prev_sel = s.prev_sel;
     s.prev_state = state;
     s.prev_sel = home ? sel : -1;
-    if (!home) { s.screen = CLOSED; s_typed.clear(); flow_draw(c); return; }
+    if (!home) {
+        s.screen = CLOSED;
+        s_typed.clear();
+        netplay_room_list(false);
+        flow_draw(c);
+        return;
+    }
 
     Prims p;
     if (!p.begin()) return;
@@ -1386,5 +1531,6 @@ void online_menu_frame(CPU* c) {
         p.flush(s.screen == CLOSED ? 0 : OT_LEN - 1);
         if (!relink(env)) log_once("onlmenu_link", "online menu: the frame's list has no end\n");
     }
+    netplay_room_list(s.screen == LIST || s.screen == CREATE); // asks the server only while these are open
     act(action);
 }

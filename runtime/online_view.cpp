@@ -10,19 +10,22 @@
 //      from where the game put them: the primitive buffer's write position before and after the view's two build
 //      functions. This never touches emulated memory; the machines differ only in what they draw.
 //   3. The radar stays, without the other players' units (online_radar_mark): nobody sees where the others are,
-//      but everyone sees the map, the bases and their own team. With 3 or more players it moves to a corner and
-//      turns red while this player's base is under attack (radar_move). Also drawing only.
+//      but everyone sees the map, the bases and their own team. With 3 or more players it moves to a corner, is
+//      drawn as a circle and turns red while this player's base is under attack (radar_move). Also drawing only.
 //   4. Building views 3 and 4 takes no emulated time (view_build_begin): with them a step of the match took longer
 //      than its 2 vblanks, so matches of 4 ran in slow motion. No event runs inside such a build; when it is done the
 //      clock is put back. Every machine does this alike (part of the online protocol, netplay.cpp PROTO).
 // Offline nothing changes: without a session the layout and the clock are left alone and no primitive is left out.
 #include "psx.h"
+#include "platform_common.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
 bool g_view_filter;
 bool g_gpu_skip_draw;
+bool g_gpu_flat2d;
 extern u64 g_dbg_frames;
 
 namespace {
@@ -57,7 +60,6 @@ struct Box { int x0, y0, x1, y1; };
 Box s_radar;
 bool s_radar_on;
 bool s_rect;      // the radar found in this list is the rectangle
-int s_dx, s_dy;   // and where it moves
 struct Span { u32 lo, hi; };
 Span s_hide[128]; // primitives of the other players' units' marks, since the last list that drew some of them
 Span s_menu[8];   // the online menus: the other players' dialogs (every machine builds all of them), for the next list
@@ -68,7 +70,7 @@ u32 s_mark_lo;    // where the open mark began (s_mark_open: it is one to leave 
 bool s_mark_open;
 const u32 UNIT_MARK_2P = 0x8008960C, UNIT_MARK_3P = 0x80089D0C; // where the unit loops' calls return to
 const u32 TEAMS = 0x800BAC58, TEAM_SIZE = 228, PLAYER_TEAMS = 0x800BDFBC, NOW = 0x800BDF9C;
-const int RADAR_X = 8, RADAR_Y = 8;  // the rectangle's top left corner online
+const int RADAR_X = 8, RADAR_Y = 14; // the circle's top left corner online: clear of the FPS counter's chip
 
 inline u32 rd32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }
 inline u32 rd16(u32 a) { u16 v; memcpy(&v, g_ram + (a & 0x1FFFFE), 2); return v; }
@@ -174,25 +176,78 @@ bool radar_part(u32 addr, const u32* w, u32 n) {
     return false;
 }
 
-// The rectangle radar (3 or more players): moved to the top left corner, red while this player's base is under
-// attack. Returns whether the packet is a part of the radar.
+// The rectangle radar (3 or more players) is drawn as a circle in the top left corner, like the 2-player one, red
+// while this player's base is under attack. The game's rectangle is left out and a fan of see-through triangles goes
+// to the GPU in its place (same colour, same blend); the marks keep their size and move toward the middle, so that the
+// rectangle's corners fit in the circle. Only what is drawn changes. Returns whether the packet is a part of the radar.
+const int RADAR_FAN = 48;      // triangles of the circle
+float s_ox, s_oy, s_nx, s_ny;  // the rectangle's middle, the circle's middle
+float s_k = 1;                 // the marks' distance from the middle, scaled
+
+// the top left corner of a mark (half its size: hw, hh) on the circle
+u32 placed(u32 xy, float hw, float hh) {
+    const float x = (float)(s16)xy + hw, y = (float)(s16)(xy >> 16) + hh;
+    const int nx = (int)lroundf(s_nx + (x - s_ox) * s_k - hw), ny = (int)lroundf(s_ny + (y - s_oy) * s_k - hh);
+    return (u32)(u16)(s16)nx | (u32)(u16)(s16)ny << 16;
+}
+
+void radar_circle(u32 addr, u32* w) {
+    const float a = (float)(s_radar.x1 - s_radar.x0) / 2, b = (float)(s_radar.y1 - s_radar.y0) / 2;
+    const float sw = (float)std::max<u32>(rd16(SCREEN_W), 1), sh = (float)std::max<u32>(rd16(SCREEN_H), 1);
+    const float px = 4 / sw, py = 3 / sh;       // a 4:3 picture: the size of one unit across and down
+    const float rx = a * 1.08f, ry = rx * px / py;
+    s_ox = (float)(s_radar.x0 + s_radar.x1) / 2, s_oy = (float)(s_radar.y0 + s_radar.y1) / 2;
+    s_nx = (float)RADAR_X + rx, s_ny = (float)RADAR_Y + ry;
+    s_k = (rx - 3) * px / std::max(hypotf(a * px, b * py), 1e-6f);
+    const u32 colour = base_hit() ? 0x0000FFu : (w[1] & 0xFFFFFFu);
+    u32 rim[RADAR_FAN + 1];
+    for (int i = 0; i <= RADAR_FAN; i++) {
+        const float t = 6.2831853f * (float)(i % RADAR_FAN) / RADAR_FAN;
+        rim[i] = (u32)(u16)(s16)lroundf(s_nx + rx * cosf(t)) | (u32)(u16)(s16)lroundf(s_ny + ry * sinf(t)) << 16;
+    }
+    const u32 mid = (u32)(u16)(s16)lroundf(s_nx) | (u32)(u16)(s16)lroundf(s_ny) << 16;
+    const bool skip = g_gpu_skip_draw;
+    g_gpu_skip_draw = false;
+    g_gpu_flat2d = true; // a corner of the fan can lie on a position the 3D world's vertices just had: still the HUD
+    g_gpu_packet = addr;
+    gpu_dma_write(w, 1); // the rectangle's texture page: its blend
+    for (int i = 0; i < RADAR_FAN; i++) {
+        const u32 tri[4] = {0x22000000u | colour, mid, rim[i], rim[i + 1]};
+        gpu_dma_write(tri, 4);
+    }
+    g_gpu_packet = 0;
+    g_gpu_flat2d = false;
+    g_gpu_skip_draw = skip;
+    // the rectangle itself: no-ops. (Collapsed to a point it was still a polygon: with the point on a position the
+    // 3D world had just used, the widescreen 2D pass drew the circle held before it as the world's.)
+    for (u32 k = 1; k < 6; k++) w[k] = 0;
+}
+
 bool radar_move(u32 addr, u32* w, u32 n) {
     const bool was = s_radar_on;
     if (!radar_part(addr, w, n)) return false;
-    if (!was) {
-        s_rect = n == 6;
-        s_dx = RADAR_X - s_radar.x0, s_dy = RADAR_Y - s_radar.y0;
-    }
+    if (!was) s_rect = n == 6;
     if (!s_rect) return true;
     if (!was) {
-        if (base_hit()) w[1] = (w[1] & 0xFF000000u) | 0x0000FFu;
-        for (u32 k = 2; k < 6; k++) w[k] = moved(w[k], s_dx, s_dy);
+        radar_circle(addr, w);
         return true;
     }
     const u32 o = w[0] >> 24 == 0xE1 ? 1 : 0;
     const u32 cmd = (w[o] >> 24) & ~2u;
-    const u32 m = cmd == 0x20 ? 3 : 1; // a triangle has three corners, the rest one
-    for (u32 k = o + 1; k <= o + m && k < n; k++) w[k] = moved(w[k], s_dx, s_dy);
+    if (cmd == 0x64 && n - o >= 4) {
+        w[o + 1] = placed(w[o + 1], (float)(w[o + 3] & 0xFFFF) / 2, (float)(w[o + 3] >> 16) / 2);
+    } else if (cmd == 0x74 && n - o >= 3) {
+        w[o + 1] = placed(w[o + 1], 4, 4);
+    } else if (cmd == 0x60 && n >= 3) {
+        w[1] = placed(w[1], (float)(w[2] & 0xFFFF) / 2, (float)(w[2] >> 16) / 2);
+    } else if (cmd == 0x68 && n >= 2) {
+        w[1] = placed(w[1], 0.5f, 0.5f);
+    } else if (cmd == 0x20 && n == 4) { // an arrow: moved whole, by its middle
+        float x = 0, y = 0;
+        for (u32 k = 1; k <= 3; k++) x += (float)(s16)w[k] / 3, y += (float)(s16)(w[k] >> 16) / 3;
+        const int dx = (int)lroundf(s_nx + (x - s_ox) * s_k - x), dy = (int)lroundf(s_ny + (y - s_oy) * s_k - y);
+        for (u32 k = 1; k <= 3; k++) w[k] = moved(w[k], dx, dy);
+    }
     return true;
 }
 
@@ -216,10 +271,79 @@ void log_step() {
     steps++;
 }
 
+// The series of a session: who won each battle, from the game's RAM at the battle's last step (TEAMS: +84 the
+// team's units in the battle, +16 lost). Every machine reads the same RAM there, so every machine counts the same
+// without a packet. Only shown (notices), never written into the game, so runtimes without it can share the party.
+// Only Death Match counts: its winner is the one players' team left (units, not lost); none left or more (the
+// time ran out) is no winner. The other battle types end on their goal or the time with teams still in, which
+// this RAM does not tell apart, so they are shown as not counted. The score starts again with the session and
+// when a player leaves.
+const u32 SERIES_TEAMS = 8, DEATH_MATCH = 1; // TEAMS, TEAM_SIZE: above; CFG + 18: the battle type
+struct Series {
+    bool battle = false;        // a battle of this session ran: its result is due when the menus come back
+    u32 left = 0;               // as of its last step: the players' teams still in it (bits)
+    u32 type = 0;               // and its battle type
+    s8 player[SERIES_TEAMS] = {}; // and each team's player (-1: none, e.g. Capture's neutral groups)
+    int wins[FLOW_PLAYERS] = {};
+    int battles = 0;
+    u32 gone = 0;               // the players gone when this score started
+} s_series;
+
+int session_players() {
+    int n = 0;
+    while (n < FLOW_PLAYERS && g_pads[n].connected) n++;
+    return n;
+}
+
+void series_step() {
+    const int n = session_players();
+    u32 left = 0;
+    for (u32 i = 0; i < SERIES_TEAMS; i++) {
+        const int p = online_team_player((int)i, n);
+        s_series.player[i] = (s8)p;
+        const u32 t = TEAMS + i * TEAM_SIZE;
+        if (p >= 0 && rd32(t + 84) != 0 && rd32(t + 16) == 0) left |= 1u << i;
+    }
+    s_series.left = left;
+    s_series.type = rd16(CFG + 18);
+    s_series.battle = true;
+}
+
 } // namespace
+
+void online_series_menus() {
+    if (!s_series.battle) return;
+    s_series.battle = false;
+    const int n = session_players();
+    u32 gone = 0;
+    for (int i = 0; i < n; i++) if (netplay_player_gone(i)) gone |= 1u << i;
+    if (gone != s_series.gone) { // the party changed: a new score from the next battle on
+        s_series = Series{};
+        s_series.gone = gone;
+        plog("series: a player left, the score starts again\n");
+        return;
+    }
+    int winner = -1, teams = 0;
+    for (u32 i = 0; i < SERIES_TEAMS; i++)
+        if (s_series.left >> i & 1) teams++, winner = s_series.player[i];
+    s_series.battles++;
+    char head[40], score[64];
+    if (s_series.type != DEATH_MATCH) snprintf(head, sizeof head, "NOT COUNTED: DEATH MATCH ONLY");
+    else if (teams == 1 && winner >= 0 && winner < n) {
+        s_series.wins[winner]++;
+        snprintf(head, sizeof head, "PLAYER %d WINS", winner + 1);
+    } else snprintf(head, sizeof head, "NO WINNER");
+    int k = snprintf(score, sizeof score, "SCORE");
+    for (int i = 0; i < n && k < (int)sizeof score - 8; i++)
+        k += snprintf(score + k, sizeof score - k, "  P%d %d", i + 1, s_series.wins[i]);
+    notice_show(head, 8);
+    notice_show(score, 8);
+    plog("series: battle %d: %s (teams left %02X), %s\n", s_series.battles, head, s_series.left, score);
+}
 
 void view_match_step() {
     if (step_log()) log_step();
+    if (netplay_active()) series_step();
     // six players without a session (six.cpp's test harness): one view on screen as online
     const bool test = g_six && six_match_step() && !netplay_active();
     if (netplay_active() || netplay_ghosts() || test) {
@@ -364,6 +488,7 @@ void online_radar_mark_end() {
 
 // soft reset (an online session starting or ending): the new run starts with nothing filtered
 void online_view_reset() {
+    s_series = Series{};
     g_view_filter = false;
     g_gpu_skip_draw = false;
     s_ranges = 0;
@@ -375,7 +500,7 @@ void online_view_reset() {
     s_radar = Box{};
     s_radar_on = false;
     s_rect = false;
-    s_dx = s_dy = 0;
+    s_k = 1;
     s_hides = 0;
     s_mark_lo = 0;
     s_mark_open = false;

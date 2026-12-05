@@ -1,13 +1,18 @@
-// fps_counter.cpp - the FPS counter (show_fps, Shift+F10): the frames presented per second (in-between frames
-// included) and the game's own frames per second (its buffer flips; 30 in battle, lower when it slows down). Both
-// are measured over half-second windows and drawn into a small chip with a 5x7 pixel font, which the presenters
-// put over the window's top-left corner, where the battle HUD leaves room (screenshots include it).
+// fps_counter.cpp - the chips in the window's top corners, drawn with a 5x7 pixel font; the presenters put them
+// over the picture (screenshots include them).
+// Top left, the FPS counter (show_fps, Shift+F10), one line: what draws the window, the frames presented per
+// second (in-between frames included) and the time one of them took, measured over half-second windows; then
+// the GPU's time for a frame, this process's memory and the video memory in use, each only where the
+// presenter can say (present_gpu_us, present_vram_mb).
+// Top right, online, the ping chip (show_ping): this machine's round trip to each other player, a line a player.
 #include "platform_common.h"
 #include "font5x7.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 // ---------------------------------------------------------------- measuring
 // events per second between the first and the last event of a window, so a steady rate reads exactly
@@ -18,95 +23,146 @@ struct Rate {
         if (n < 0) { first = t; n = 0; }
         else { n++; last = t; }
     }
-    // the rate, then a new window from the last event; -1 = too few events yet (keep the value shown)
-    int take(long long now, long long hz) {
+    // the rate (hundredths: the time of one event in 0.01 ms), then a new window from the last event;
+    // -1 = too few events yet (keep the value shown)
+    int take(long long now, long long hz, int& hundredths) {
         if (n >= 1 && last > first) {
             int r = (int)std::lround((double)n * (double)hz / (double)(last - first));
+            hundredths = (int)std::lround((double)(last - first) * 100000.0 / ((double)n * (double)hz));
             first = last;
             n = 0;
             return r;
         }
-        if (n < 0 || now - first > hz) { n = -1; return 0; } // nothing for a second: stopped
+        if (n < 0 || now - first > hz) { n = -1; hundredths = 0; return 0; } // nothing for a second: stopped
         return -1;
     }
 };
 
-static Rate s_presents, s_flips;
-static int s_fps = -1, s_game = -1; // -1: not measured yet
+static Rate s_presents;
+static int s_fps = -1, s_hundredths = 0; // -1: not measured yet
+static int s_gpu_us = -1, s_ram_mb = -1, s_vram_mb = -1; // read with the rate, twice a second; -1: not known
+int platform_private_mb();
 
-void fps_game_frame() { s_flips.hit(plat_ticks()); }
+void fps_game_frame() {} // the game's own rate is no longer shown
 
 void fps_frame_presented() {
     static const long long hz = plat_tick_hz();
     const long long now = plat_ticks();
     s_presents.hit(now);
     if (s_presents.n < 1 || now - s_presents.first < hz / 2) return;
-    s_fps = s_presents.take(now, hz);
-    int g = s_flips.take(now, hz);
-    if (g >= 0) s_game = g;
+    int hundredths = 0;
+    const int r = s_presents.take(now, hz, hundredths);
+    if (r >= 0) { s_fps = r; s_hundredths = hundredths; }
+    if (!g_settings.show_fps) return;
+    s_gpu_us = present_gpu_us();
+    s_ram_mb = platform_private_mb();
+    s_vram_mb = present_vram_mb();
 }
 
 // ---------------------------------------------------------------- drawing
-// the glyphs: font5x7.h
-// layout in font pixels: a label column ("FPS", "GAME") and a right-aligned value column, two lines
-const int ADV = 6, GLYPH_H = 7, PAD_X = 4, PAD_Y = 3, LINE_GAP = 3, COL_GAP = 5, RADIUS = 3, MARGIN = 4;
-static int text_w(const char* s) { return std::max(0, (int)strlen(s) * ADV - 1); }
-
-static std::vector<u32> s_pixels;
-static FpsOverlay s_overlay;
-static int s_drawn_fps = -2, s_drawn_game = -2, s_drawn_unit;
+// the glyphs: font5x7.h; sizes in font pixels
+const int ADV = 6, GLYPH_H = 7, PAD_X = 4, PAD_Y = 3, LINE_GAP = 3, BORDER = 1, MARGIN = 4;
+static int text_w(const std::string& s) { return std::max(0, (int)s.size() * ADV - 1); }
 
 static u32 premul(int r, int g, int b, int a) {
     return (u32)(r * a / 255) | (u32)(g * a / 255) << 8 | (u32)(b * a / 255) << 16 | (u32)a << 24;
 }
 
-static void draw_text(const char* s, int x, int y, int unit, u32 color) {
-    for (; *s; s++, x += ADV * unit) {
-        const u8* rows = glyph5x7(*s);
-        if (!rows) continue;
-        for (int gy = 0; gy < GLYPH_H; gy++)
-            for (int gx = 0; gx < 5; gx++) {
-                if (!(rows[gy] & (0x10 >> gx))) continue;
-                for (int py = 0; py < unit; py++) {
-                    u32* row = &s_pixels[(size_t)(y + gy * unit + py) * s_overlay.w + x + gx * unit];
-                    std::fill(row, row + unit, color);
-                }
+struct Chip {
+    std::vector<u32> pixels;
+    FpsOverlay overlay;
+    std::vector<std::string> lines;
+    std::vector<u32> colors;
+    int unit = 0;
+
+    void text(const std::string& s, int x, int y, u32 color) {
+        for (const char ch : s) {
+            if (const u8* rows = glyph5x7(ch)) {
+                for (int gy = 0; gy < GLYPH_H; gy++)
+                    for (int gx = 0; gx < 5; gx++) {
+                        if (!(rows[gy] & (0x10 >> gx))) continue;
+                        for (int py = 0; py < unit; py++) {
+                            u32* row = &pixels[(size_t)(y + gy * unit + py) * overlay.w + x + gx * unit];
+                            std::fill(row, row + unit, color);
+                        }
+                    }
             }
+            x += ADV * unit;
+        }
     }
-}
+    // the chip with these lines, drawn again only when they change; its size is set, its place is the caller's
+    void set(const std::vector<std::string>& l, const std::vector<u32>& c, int u) {
+        if (l == lines && c == colors && u == unit) return;
+        lines = l;
+        colors = c;
+        unit = u;
+        int wide = 0;
+        for (const std::string& s : lines) wide = std::max(wide, text_w(s));
+        const int n = (int)lines.size();
+        overlay.w = (PAD_X + wide + PAD_X) * unit;
+        overlay.h = (PAD_Y + n * GLYPH_H + (n - 1) * LINE_GAP + PAD_Y) * unit;
+        pixels.assign((size_t)overlay.w * overlay.h, 0);
+        // a black box, 90% opaque (white text stays readable over the brightest grass), a thin light border
+        const int e = BORDER * unit;
+        const u32 box = premul(0, 0, 0, 230), edge = premul(190, 190, 190, 255);
+        for (int y = 0; y < overlay.h; y++)
+            for (int x = 0; x < overlay.w; x++)
+                pixels[(size_t)y * overlay.w + x] =
+                    x < e || y < e || x >= overlay.w - e || y >= overlay.h - e ? edge : box;
+        for (int i = 0; i < n; i++) text(lines[i], PAD_X * unit, (PAD_Y + i * (GLYPH_H + LINE_GAP)) * unit, colors[i]);
+        overlay.rgba = pixels.data();
+        overlay.version++;
+    }
+};
+
+// small at every size: the font's own pixels up to 1619 lines (7 pixel letters at 1080), doubled from there
+static int chip_unit(int window_h) { return std::max(1, (window_h + 540) / 1080); }
+static const u32 WHITE = premul(255, 255, 255, 255), ORANGE = premul(255, 150, 40, 255);
 
 const FpsOverlay* fps_overlay(int window_h) {
     if (!g_settings.show_fps || window_h <= 0) return nullptr;
-    const int unit = std::max(1, (window_h + 240) / 480); // 2 font pixels per screen pixel at 720 to 1199 lines
-    if (unit == s_drawn_unit && s_fps == s_drawn_fps && s_game == s_drawn_game) return &s_overlay;
-    s_drawn_unit = unit;
-    s_drawn_fps = s_fps;
-    s_drawn_game = s_game;
-    char fps[8] = "--", game[8] = "--";
-    if (s_fps >= 0) snprintf(fps, sizeof fps, "%d", std::min(s_fps, 9999));
-    if (s_game >= 0) snprintf(game, sizeof game, "%d", std::min(s_game, 9999));
-    const int label_w = text_w("GAME"), value_w = std::max({text_w("000"), text_w(fps), text_w(game)});
-    s_overlay.w = (PAD_X + label_w + COL_GAP + value_w + PAD_X) * unit;
-    s_overlay.h = (PAD_Y + GLYPH_H + LINE_GAP + GLYPH_H + PAD_Y) * unit;
-    s_overlay.x = s_overlay.y = MARGIN * unit;
-    s_pixels.assign((size_t)s_overlay.w * s_overlay.h, 0);
-    // the chip: dark, 80% opaque (light text stays readable over the brightest grass), rounded corners
-    const float r = (float)(RADIUS * unit);
-    for (int y = 0; y < s_overlay.h; y++)
-        for (int x = 0; x < s_overlay.w; x++) {
-            float cx = x + 0.5f, cy = y + 0.5f;
-            float dx = std::max({r - cx, cx - (s_overlay.w - r), 0.0f}), dy = std::max({r - cy, cy - (s_overlay.h - r), 0.0f});
-            float cover = std::clamp(r - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f);
-            s_pixels[(size_t)y * s_overlay.w + x] = premul(16, 16, 16, (int)std::lround(204 * cover));
-        }
-    const u32 label = premul(180, 180, 180, 255), value = premul(255, 255, 255, 255);
-    const int x0 = PAD_X * unit, x1 = (PAD_X + label_w + COL_GAP + value_w) * unit;
-    const int y0 = PAD_Y * unit, y1 = (PAD_Y + GLYPH_H + LINE_GAP) * unit;
-    draw_text("FPS", x0, y0, unit, label);
-    draw_text(fps, x1 - text_w(fps) * unit, y0, unit, value);
-    draw_text("GAME", x0, y1, unit, label);
-    draw_text(game, x1 - text_w(game) * unit, y1, unit, value);
-    s_overlay.rgba = s_pixels.data();
-    s_overlay.version++;
-    return &s_overlay;
+    static Chip chip;
+    char b[96];
+    const char* backend = g_settings.renderer == 0 ? "SOFTWARE" : present_backend();
+    int n;
+    if (s_fps >= 0)
+        n = snprintf(b, sizeof b, "%s %dFPS %d.%02dMS", backend, std::min(s_fps, 9999),
+                     std::min(s_hundredths / 100, 9999), s_hundredths % 100);
+    else n = snprintf(b, sizeof b, "%s --FPS", backend);
+    const auto more = [&](const char* f, int v0, int v1) {   // a value the backend could not give is left out
+        if (n > 0 && n < (int)sizeof b) n += snprintf(b + n, sizeof b - (size_t)n, f, v0, v1);
+    };
+    if (s_gpu_us >= 0) more(" GPU %d.%02dMS", std::min(s_gpu_us / 1000, 9999), s_gpu_us % 1000 / 10);
+    if (s_ram_mb >= 0) more(" RAM %dMB", std::min(s_ram_mb, 999999), 0);
+    if (s_vram_mb >= 0) more(" VRAM %dMB", std::min(s_vram_mb, 999999), 0);
+    const int unit = chip_unit(window_h);
+    chip.set(std::vector<std::string>(1, b), std::vector<u32>(1, WHITE), unit);
+    chip.overlay.x = chip.overlay.y = MARGIN * unit;
+    return &chip.overlay;
+}
+
+// "P2 PING  34MS", a line a player; H / S after it: through the host / through the server's relay; orange: this
+// machine just waited for that player's input. Shown while the game plays, not in the party's menus.
+const FpsOverlay* ping_overlay(int window_w, int window_h) {
+    if (!g_settings.show_ping || window_w <= 0 || window_h <= 0 || !netplay_active()) return nullptr;
+    if (online_flow_party()) return nullptr; // BATTLE SELECT / TEAM SELECT use that corner (six players: 5 lines)
+    const PingInfo pi = netplay_pings();
+    std::vector<std::string> lines;
+    std::vector<u32> colors;
+    for (int j = 0; j < pi.players && j < 6; j++) {
+        if (j == pi.me || !pi.there[j]) continue;
+        char b[32];
+        const char* via = pi.via[j] == 1 ? " H" : pi.via[j] == 2 ? " S" : "";
+        if (pi.ms[j] >= 0) snprintf(b, sizeof b, "P%d PING %3dMS%s", j + 1, std::min(pi.ms[j], 999), via);
+        else snprintf(b, sizeof b, "P%d PING  --MS%s", j + 1, via);
+        lines.push_back(b);
+        colors.push_back(pi.stall[j] ? ORANGE : WHITE);
+    }
+    if (lines.empty()) return nullptr;
+    static Chip chip;
+    const int unit = chip_unit(window_h);
+    chip.set(lines, colors, unit);
+    chip.overlay.x = window_w - chip.overlay.w - MARGIN * unit;
+    chip.overlay.y = MARGIN * unit;
+    return &chip.overlay;
 }

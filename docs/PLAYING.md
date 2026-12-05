@@ -38,12 +38,13 @@ The launcher's Settings page writes these; the file can also be edited by hand.
 | `window_width`, `window_height` | window size for `display = window` |
 | `fullscreen_resolution` | `desktop` or `WIDTHxHEIGHT` (e.g. `1920x1080`): the screen's mode for `display = fullscreen`, at the desktop's refresh rate when the monitor has it at that size; a size the monitor lacks keeps the desktop's |
 | `vsync` | `true` / `false` (always on under macOS) |
-| `show_fps` | `true` / `false`: an FPS counter in the top-left corner (Shift+F10): FPS = frames shown per second (in-between frames included), GAME = the game's own new frames per second (30 in battle, 60 in menus, lower when it slows down) |
+| `show_fps` | `true` / `false`: an FPS counter in the top-left corner (Shift+F10), one small line like `VULKAN 144FPS 6.94MS RAM 718MB`: what draws the picture (`DX11`, `VULKAN` or `SOFTWARE`), the frames shown per second (in-between frames included), the time one frame takes and the game's memory; `GPU` (its time for a frame) and `VRAM` where the system reports them |
+| `show_ping` | `true` / `false`: online, the other players' ping in the top-right corner (see Online play) |
 | `frame_rate` | `original` (gameplay runs at 30), a rate such as `60`, `120`, `144`, `240` (up to 500), or `monitor` (its refresh rate): in-between frames are drawn, the game keeps its speed; with `vsync` at most the monitor's rate (hardware renderer, F10) |
 | `aspect` | `4:3`, `16:9`, `wide` (the window's shape), `stretch`, `pixels` (whole-number scaling) |
 | `widescreen_hack` | widens the 3D view (to 16:9, or to the window's shape with `aspect = wide`); use it with `aspect = 16:9` or `wide`: with `stretch` in a 4:3 window the 3D looks squeezed |
 | `texture_filtering` | `off` (original texels), `bilinear` (small sprites such as text stay sharp), `xbr` (pixel art redrawn with smooth edges; heavy above 4x resolution) (F7) |
-| `ai_disk_cache_mb` | MB of disk for the pictures `texture_filtering = ai` has redrawn, kept in `aicache\` so they show at once next time (default `256`, up to `4096`; `0` = off). Deleting the folder is safe; the launcher's Graphics tab shows its size and empties it (Clear) |
+| `ai_disk_cache_mb` | MB of disk for the pictures `texture_filtering = ai` has redrawn, kept in `aicache\` so they show at once next time (default `-1` = no limit, it only stops when the disk has under 1 GB free; a number = at most that many MB; `0` = off). Deleting the folder is safe; the launcher's Graphics tab shows its size and empties it (Clear) |
 | `ai_disk_cache_clear` | `true`: the game empties `aicache\` once when it starts, then sets this back to `false` |
 | `hd_text` | the game's letters and HUD numbers redrawn from smooth high-resolution reconstructions (default `true`; hardware renderer) |
 | `true_color` | render without the PS1's 15-bit dithering |
@@ -77,53 +78,100 @@ between PlayStation, Xbox and keyboard glyphs to match the device you last used.
 Hotkeys: F1 anti-aliasing, F2/F3 internal resolution, F4 widescreen hack, F5 smooth output, F6 aspect ratio,
 F7 texture filtering, F8 true color, F9 online play, F10 frame rate (original / the configured rate),
 Shift+F10 FPS counter, F11 or Alt+Enter fullscreen, F12 screenshot (`screenshots\`), hold Tab (or the key set for fast-forward) to fast-forward.
+Online, Shift+F1 to F4 are quick chat (below).
 
-## Online play (2-6 players, work in progress)
+## Online play (2-6 players)
 
-Online play is experimental and still being worked on: expect connection problems or desyncs, and report them
-with every player's `teambuddies.log`.
+Online play is still experimental: if a match stops with a connection problem or "the games diverged", please
+report it with every player's `teambuddies.log`. Everyone needs the same version of the game and the same disc
+image; an older version cannot join a newer one.
 
-On the main menu pick *ONLINE* (right of *MULTI*), then *HOST GAME*, *JOIN GAME* or *QUICK MATCH*. The
-host's address is typed on the keyboard (Enter connects, Esc goes back) or with a controller (up/down change the
-last character, right adds one, left deletes). F9 opens the same choice as a window (there the address is asked
-by a desktop dialog: `zenity` or `kdialog` on Linux). Or start it with `TeamBuddies.exe --host [port]` /
-`--join <address>[:port]` (`--delay N` overrides the input delay, up to 15 frames).
-Everyone then waits in the waiting room on the main menu, without leaving the game: it shows the room code or
-address, the player slots with each player's ping and whether they are ready, and the progress while the
-host's memory cards are sent. The host is player 1; the others become players 2-6 in the order they join. When
-everyone is ready the host presses the start button shown on screen. The waiting room says *STARTING* for a
-moment while every PC gets the game ready, then the session begins. The leave button shown on screen leaves the
-waiting room. During a session, *ONLINE* offers
-*LEAVE SESSION*.
-With a matchmaking server (`match_server`, by default the project's public one; you can run your own
-`server/tbmatch`), *QUICK MATCH* puts up to 6 players in one game and picks the host. *HOST GAME* then gets a
-5-letter room code (shown in the waiting room) for up to 6 players; the others type it in *JOIN GAME* instead of an address. No port
-forwarding is needed: players find each other through the server, and those who still can't reach the host are
-passed along by the server. If the server can't be reached, *HOST GAME* hosts without a code. Command line:
-`--quick [port]`, `--room [port]`, `--code <CODE>`, `--server <host[:port]>` (overrides `match_server`).
-Everyone needs the same disc image and the same version. Once in the session the game opens *Battle Select* by
-itself: player 1 picks the battle type, map, limit and toys while the others watch, then presses *NEXT*. On
-*Team Select* everyone picks a colour (left/right) and presses the *READY* button shown on screen; there are no
-strength stars to set, every team plays at full strength (with 5 or 6 players the screen shows all six side by side).
-When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select. With 3 or more
-players the session turns the multitap on for everyone. With 5 or 6 players every battle type can be played (Capture with two
-neutral teams instead of four),
-the last two teams have their own colours, and every map gets two more bases, each with its house and flag. Every team
-can have up to four buddies, as with four players. Six Death Match maps (Quarrelsome Quarry to Temple Tantrum) also
-get a new version with reshaped ground, moved bases and new crate drop zones. Battle Hill, a two-player map
-otherwise, is open too, with four more bases around the middle.
-Default port: UDP 7845; each router is asked to forward it via UPnP. The host's port must be reachable (otherwise
-forward it manually and allow the game through the firewall); players who cannot reach each other directly are
-passed along by the host.
-All PCs run the whole game in lockstep and exchange only pad input, so play feels like local multiplayer
-with a small input delay chosen from the slowest connection; a RAM fingerprint every 2 s detects desyncs. Each
-PC shows only its own player, full screen. The radar map shows the bases and your own buddies, but not the other
-players' buddies; with 3 or more players it sits in the top left corner and turns red while your base is under
-attack. If a player leaves or loses the
-connection, a short message at the top of the screen says so ("Player 3 left", "Player 3 disconnected") and the
-others play on; that player's buddies stand still. If only the link between two players breaks, one of the two leaves.
-If the host leaves, or only one player is left, the session
-ends for everyone and the game continues offline. All players need the same version of the game.
+### Getting into a game
+
+On the main menu pick *ONLINE* (right of *MULTI*), then:
+
+- *QUICK MATCH*: puts you in a game with other players looking for one (up to 6) and picks the host.
+- *ROOM LIST*: the open public rooms, the fullest first. Pick one to join it.
+- *CREATE ROOM*: makes your own room and asks which kind. *PUBLIC*: anyone can join, from the room list or
+  Quick Match. *PRIVATE*: only those you give the room code can join. Either way the waiting room shows a
+  5-letter room code you can send to your friends.
+- *JOIN GAME*: type the room code (or the host's address). Keyboard: Enter connects, Esc goes back.
+  Controller: up/down change the last character, right adds one, left deletes.
+
+No port forwarding is needed for room codes and Quick Match: players find each other through the matchmaking
+server (`match_server`, by default the project's public one; you can run your own `server/tbmatch`). The game
+connects players straight to each other where it can, and passes the moves on for those who can't. If the server
+can't be reached, a *PRIVATE* room opens without a code and says why; friends then join with your address.
+
+F9 opens the same choice as a window (on Linux the address is asked by `zenity` or `kdialog`). Command line:
+`--quick [port]`, `--room [port]`, `--listed [port]`, `--code <CODE>`, `--host [port]`, `--join <address>[:port]`,
+`--server <host[:port]>` (overrides `match_server`), `--delay N` (input delay, up to 15 frames).
+
+### Waiting room
+
+Everyone waits in the waiting room on the main menu. It shows the room code, each player's ping and who is
+ready, and the progress while the host's memory cards are sent. The host is player 1; the others become players
+2-6 in the order they join. When everyone is ready the host presses the start button shown on screen; the
+screen says *STARTING* for a moment while every PC gets ready. The leave button shown on screen leaves the
+waiting room.
+
+Quick chat: L1 says GG, R1 WAIT, L2 GO and R2 THANKS in the waiting room, Battle Select and Team Select;
+Shift+F1 to F4 say the same at any time, battles included. Everyone sees it at the top of the screen for a few
+seconds.
+
+### Picking the battle
+
+- *Battle Select* opens by itself. Player 1 picks the battle type, map, limit and toys while the others watch,
+  then presses *NEXT*. Every map, battle type, toy and option is open online, whatever your story progress (your
+  save is not changed).
+- *Team Select*: everyone picks a colour (left/right) and presses *READY*. There are no strength stars: every team
+  plays at full strength. When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select.
+- Triangle in Battle Select or Team Select opens the party menu: *LEAVE* takes you back to the online menu while
+  the others play on; for player 1 it is *DISBAND*, which ends the party for everyone.
+- The host's analog stick setting counts for everyone.
+- After each Death Match the top of the screen says who won (the last team left) and every player's wins so
+  far. Other battle types are not counted. The score starts again with a new session or when a player leaves.
+
+### What's different online
+
+- Every battle starts with the teams' bases shuffled.
+- With 3 or more players the multitap is turned on for everyone.
+- With 5 or 6 players every battle type can be played (Capture with two neutral teams instead of four). Players
+  5 and 6 have their own colours, every map gets two more bases with a house and flag, and every team can have
+  up to four buddies. Six Death Match maps (Quarrelsome Quarry to Temple Tantrum) get a reshaped version, and
+  Battle Hill gets four more bases around the middle.
+- Battle Hill with 3 or more players has its bases further apart than the original, which was made for 2.
+  With 2 players it is the original map.
+- Four Fords and The Great Flood can be played by 2 to 6 players.
+- Each PC shows only its own player, full screen. The radar map shows the bases and your own buddies, but not
+  the other players' buddies; it is round, and with 3 or more players it sits in the top left corner and turns
+  red while your base is under attack.
+
+### Connections
+
+- All PCs run the whole game in lockstep and send only the pad input, so play feels like local multiplayer with
+  a small input delay picked from the slowest connection. A check every 2 seconds spots desyncs.
+- In a room made through the matchmaking server (room code, room list, Quick Match) the server keeps the
+  clock and collects everyone's input. When one player's connection is late the others do not stop: that
+  player's buddies repeat their last move for up to a quarter of a second, then stand still until its
+  input arrives again. The ping lines then show every player's ping to the server, your own too, all marked
+  `S`, and a line turns orange while the server has nothing from that player. A PC that cannot draw every
+  frame in time skips pictures to keep up, so only its own picture gets less smooth. A game joined by
+  address works as described above: everyone waits for everyone.
+- While you play, the top-right corner shows your ping to every other player, like `P2  34 MS`, about once a
+  second. One slow connection slows everyone, so this shows whose it is. `H` after it: that player reaches you
+  through the host; `S`: through the matchmaking server. A line turns orange when the game just had to wait for
+  that player. `--`: not known (yet, or that player has an older version). `show_ping = false` hides it.
+- When the game waits over a second for a player, the screen says who it is waiting for.
+- If a player leaves or drops, a short message at the top says so ("Player 3 left", "Player 3 disconnected") and
+  the others play on; that player's buddies stand still.
+- In a room code or Quick Match game, two players who lose the link to each other both stay: the host passes
+  their moves on. In a game joined by address, one of them leaves.
+- If the host leaves in the middle of a battle, you keep your team and camera until that battle is over; then
+  the game continues offline. The same happens when only one player is left.
+- Port: UDP 7845 (`online_port`). The game asks your router to open it (UPnP and other common methods) and
+  closes it again when you leave. Only for games joined by address must the host's port be reachable: if the
+  router won't open it, forward it by hand and allow the game through the firewall.
 
 ## Problems
 

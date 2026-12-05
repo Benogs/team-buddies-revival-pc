@@ -38,8 +38,10 @@ struct Settings {
     int fullscreen_w = 0, fullscreen_h = 0; // display = fullscreen: the screen's mode; 0 = the desktop's own
     bool vsync = true;
     bool show_fps = false;     // FPS counter in the window's top-left corner (Shift+F10)
+    bool show_ping = true;     // online: the other players' ping in the window's top-right corner
     int frame_rate = 0;        // 0 = the game's own (30 in gameplay); 60..500 = in-between frames drawn up to that rate;
                                // FRAME_RATE_MONITOR = the monitor's refresh rate (hardware renderer)
+    bool frame_low_latency = false; // with in-between frames: one vblank less behind (interp.cpp pick); ini only
     int anti_aliasing = AA_OFF;
     bool widescreen = false;   // GTE widescreen hack
     bool widescreen_2d = true; // with it: frames without 3D at 4:3, the HUD at its proper width (gpu.cpp)
@@ -50,7 +52,8 @@ struct Settings {
     bool hd_text = true;       // the game's letters drawn from smooth high-resolution reconstructions (hardware renderer)
     bool fmv_sharp = true;     // fmv_filter = sharp: movies deblocked and scaled with sharp edges (hardware renderer)
     int xbr_cache_mb = 64;     // video memory for textures xBR redrew, kept instead of redrawn every frame; 0 = off
-    int ai_disk_cache_mb = 256;       // disk for pictures texture_filtering = ai redrew (aicache/), 0 = off
+    int ai_disk_cache_mb = -1;        // disk for pictures texture_filtering = ai redrew (aicache/): MB,
+                                      // -1 = no limit, 0 = off
     bool ai_disk_cache_clear = false; // true: aicache/ emptied once at start (then saved as false)
     bool true_color = true;    // skip 15-bit dithering in the hardware renderer
     double cpu_cpi = 2.0;      // emulated CPU cycles per instruction (lower = faster CPU)
