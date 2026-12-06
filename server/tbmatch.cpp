@@ -61,6 +61,7 @@ const size_t MAX_ROOMS = 4096;
 const int MAX_MEMBERS_PER_IP = 16; // generous: CGNAT puts many players behind one IP
 const double CTRL_RATE = 20, CTRL_BURST = 40;            // control packets/s per IP
 const double JOINFAIL_RATE = 0.2, JOINFAIL_BURST = 10;   // wrong room codes per IP
+const double LIST_RATE = 2, LIST_BURST = 6;              // room lists per IP (a game asks every 2 s)
 // relayed packets per sending member. The host (member 0) has more: it sends to every other player, and passes on
 // what two players who cannot reach each other send (6 players, all relayed: about 1500 packets/s).
 const double RELAY_PPS = 400, RELAY_PPS_BURST = 800, RELAY_HOST_PPS = 1800, RELAY_HOST_PPS_BURST = 3600;
@@ -183,8 +184,9 @@ struct RoomS {
 };
 
 struct Stats {
+    uint64_t ref_rooms = 0, ref_frames = 0, ref_pkts = 0, ref_overflow = 0; // input referee
     uint64_t rx = 0, malformed = 0, ratelimited = 0, cookies = 0, bad_mac = 0, relay_drop = 0;
-    uint64_t relay_pkts = 0, relay_bytes = 0, send_fail = 0, errors = 0, rooms_made = 0, starts = 0;
+    uint64_t relay_pkts = 0, relay_bytes = 0, send_fail = 0, errors = 0, rooms_made = 0, starts = 0, lists = 0;
 };
 
 // ---------------------------------------------------------------- state
@@ -193,7 +195,7 @@ std::unordered_map<uint32_t, RoomS> g_rooms;                // id (server random
 std::unordered_map<uint64_t, uint32_t> g_codes;             // packed code (server random) -> id
 std::unordered_map<uint64_t, uint32_t, KeyedHash> g_tickets; // member ticket -> room id
 std::unordered_map<uint64_t, int, KeyedHash> g_ip_members;  // ip -> members charged to it
-std::vector<Bucket> g_ctrl, g_joinfail;                     // LIMIT_SLOTS each
+std::vector<Bucket> g_ctrl, g_joinfail, g_list;             // LIMIT_SLOTS each
 Stats g_st;
 
 size_t limit_slot(uint32_t ip) { return (size_t)siphash24(g_khash, &ip, sizeof ip) & (LIMIT_SLOTS - 1); }
@@ -414,7 +416,7 @@ void on_ping(const uint8_t* buf, const Endpoint& from) {
 void on_find(const uint8_t* buf, const Endpoint& from, uint64_t t) {
     Find f;
     memcpy(&f, buf, sizeof f);
-    if (f.ticket == 0 || f.mode < MODE_QUICK || f.mode > MODE_JOIN) return;
+    if (f.ticket == 0 || f.mode < MODE_QUICK || f.mode > MODE_PUBLIC) return;
     if (!cookie_ok(from, f.cookie, t)) return send_cookie(f.ticket, from, t);
 
     const uint64_t ticket = f.ticket; // aligned copy: packed fields must not bind to const& (find())
@@ -450,8 +452,8 @@ void on_find(const uint8_t* buf, const Endpoint& from, uint64_t t) {
         }
         if (!r) r = create_room(true, f.build, f.disc, t);
         if (!r) return send_error(f.ticket, ERR_BUSY, from);
-    } else if (f.mode == MODE_CREATE) {
-        r = create_room(false, f.build, f.disc, t);
+    } else if (f.mode == MODE_CREATE || f.mode == MODE_PUBLIC) { // PUBLIC: LIST shows it, QUICK may fill it
+        r = create_room(f.mode == MODE_PUBLIC, f.build, f.disc, t);
         if (!r) return send_error(f.ticket, ERR_BUSY, from);
     } else {
         Bucket& jb = g_joinfail[limit_slot(from.ip)];
@@ -484,6 +486,48 @@ void on_find(const uint8_t* buf, const Endpoint& from, uint64_t t) {
     }
     send_joined(*r, s, t);
     room_changed(*r, t);
+}
+
+// LIST: the open public rooms of this build + disc, the fullest (then the oldest) first, at most LIST_ROOMS of them.
+// Only after the cookie check; ROOMS (97 B) is under 3x the request (38 B).
+void on_list(const uint8_t* buf, const Endpoint& from, uint64_t t) {
+    List l;
+    memcpy(&l, buf, sizeof l);
+    if (l.ticket == 0) return;
+    if (!cookie_ok(from, l.cookie, t)) return send_cookie(l.ticket, from, t);
+    if (!g_list[limit_slot(from.ip)].take(LIST_RATE, LIST_BURST, t)) return void(g_st.ratelimited++);
+    auto better = [](const RoomS* a, const RoomS* b) {
+        const int x = a->count(), y = b->count();
+        return x != y ? x > y : a->created < b->created;
+    };
+    const RoomS* best[LIST_ROOMS];
+    int nb = 0;
+    unsigned total = 0;
+    for (const auto& kv : g_rooms) {
+        const RoomS& c = kv.second;
+        const int n = c.count();
+        if (!c.is_public || c.state != ROOM_LOBBY || c.build != l.build || c.disc != l.disc) continue;
+        if (n < 1 || n >= QUICK_SLOTS) continue;
+        total++;
+        int i = nb;
+        if (nb < LIST_ROOMS) nb++;
+        else if (better(&c, best[LIST_ROOMS - 1])) i = LIST_ROOMS - 1;
+        else continue;
+        for (; i > 0 && better(&c, best[i - 1]); i--) best[i] = best[i - 1];
+        best[i] = &c;
+    }
+    Rooms out;
+    init(out, T_ROOMS);
+    out.ticket = l.ticket;
+    out.cookie = cookie_now(from, t);
+    out.total = (uint16_t)std::min(total, 65535u);
+    out.count = (uint8_t)nb;
+    for (int i = 0; i < nb; i++) {
+        memcpy(out.r[i].code, best[i]->code, CODE_LEN);
+        out.r[i].players = (uint8_t)best[i]->count();
+    }
+    send_pkt(out, from);
+    g_st.lists++;
 }
 
 // Common checks for member messages. Returns the room (slot in *slot) or nullptr after replying
@@ -556,6 +600,288 @@ void on_member_req(uint8_t type, uint8_t* buf, const Endpoint& from, uint64_t t)
     send_pkt(ok, from);
 }
 
+// ---------------------------------------------------------------- input referee
+// See "input referee" in tbmatch_proto.h. One Ref per room that asked for it; all of it is bounded: REF_MAX rooms,
+// a ring of decided frames, a queue of REF_QUEUE inputs per player.
+uint64_t now_us() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
+}
+const size_t REF_MAX = 256;
+const uint32_t REF_RING = 600;       // decided frames kept (10 s): a game further behind is out
+const int REF_QUEUE = 8;
+const uint32_t REF_BEHIND = 180;     // frames behind (3 s) ...
+const uint64_t REF_BEHIND_US = 10 * 1000000ull; // ... for this long: out
+const uint64_t REF_SILENT_US = 10 * 1000000ull; // nothing valid from a player: out
+const uint64_t REF_HEARD_US = 2 * 1000000ull;   // frames go only to a player heard this recently
+const uint64_t REF_START_US = 30 * 1000000ull;  // players that never showed up are out, the clock starts
+const uint64_t REF_LOAD_US = 30 * 1000000ull;   // the clock is held this long for a loading player, then it is out
+const uint64_t REF_REPLY_US = 15000;            // answers to REF_IN while the clock stands: at most one per this
+bool g_ref_free = false; // test only: tick as soon as every player has an input (no clock)
+
+struct RefPlayer {
+    int member = -1;      // room slot that plays it (set by its first REF_IN)
+    bool gone = false, loading = false, pkt_init = false;
+    int qn = 0, rep = REF_REPEAT;
+    uint8_t q[REF_QUEUE][REF_INPUT] = {};
+    uint8_t last[REF_INPUT] = {};
+    uint32_t seq = 0;     // newest input counter queued
+    uint32_t need = 0, pkt = 0, echo = 0, hash_frame = 0;
+    uint64_t hash = 0, heard = 0, behind = 0, sent = 0, echo_at = 0;
+    uint16_t rtt = 0xFFFF;
+};
+struct Ref {
+    int players = 0;
+    bool running = false;
+    uint32_t frame = 0;   // next frame to decide
+    uint32_t tx[ROOM_SLOTS] = {}; // sequence of what it sends, per member
+    uint64_t opened = 0, next = 0, hold = 0;
+    RefPlayer p[REF_PLAYERS];
+    RefDecided ring[REF_RING];
+};
+std::unordered_map<uint32_t, Ref> g_refs;
+
+void ref_send(const RoomS& r, int slot, uint32_t seq, const void* body, size_t n) {
+    const Member& m = r.m[slot];
+    if (!m.used || !m.bound) return;
+    alignas(8) uint8_t buf[sizeof(RelayData) + sizeof(RefFrame) + REF_FRAMES_MAX * sizeof(RefDecided)];
+    if (n > sizeof buf - sizeof(RelayData)) return;
+    RelayData d;
+    d.h.magic = MAGIC;
+    d.h.version = VERSION;
+    d.h.type = T_RELAY_DATA;
+    d.room = r.id;
+    d.from = REF_MEMBER;
+    d.to = (uint8_t)slot;
+    d.seq = seq;
+    d.mac = 0;
+    memcpy(buf, &d, sizeof d);
+    memcpy(buf + sizeof d, body, n);
+    const size_t off = offsetof(RelayData, mac);
+    uint64_t mac = packet_mac(m.key, buf, sizeof d + n, off);
+    memcpy(buf + off, &mac, 8);
+    send_raw(buf, sizeof d + n, m.relay);
+}
+
+void ref_frames(const RoomS& r, Ref& f, int k, uint64_t now) { // the decided frames player k still needs
+    RefPlayer& p = f.p[k];
+    if (p.member < 0) return;
+    uint8_t body[sizeof(RefFrame) + REF_FRAMES_MAX * sizeof(RefDecided)];
+    RefFrame h = {};
+    h.type = REF_FRAME;
+    h.players = (uint8_t)f.players;
+    h.flags = (uint8_t)((f.running ? REF_RUNNING : 0) | (f.hold ? REF_HELD : 0) | (p.gone ? REF_OUT : 0) |
+                        (g_ref_free ? REF_FREE : 0));
+    h.queue = (uint8_t)p.qn;
+    const uint64_t held = (now - p.echo_at) / 100;
+    h.hold = held < 0xFFFF ? (uint16_t)held : 0xFFFF;
+    h.next = f.frame;
+    h.echo = p.echo;
+    uint32_t first = p.need, count = 0;
+    if (p.gone || f.frame - first > REF_RING) first = f.frame; // (also need > frame: a game cannot be ahead)
+    else count = std::min<uint32_t>(f.frame - first, REF_FRAMES_MAX);
+    h.first = first;
+    h.count = (uint8_t)count;
+    for (int j = 0; j < REF_PLAYERS; j++) {
+        h.rtt[j] = f.p[j].rtt;
+        h.hash_frame[j] = f.p[j].hash_frame;
+        h.hash[j] = f.p[j].hash;
+    }
+    memcpy(body, &h, sizeof h);
+    for (uint32_t i = 0; i < count; i++)
+        memcpy(body + sizeof h + i * sizeof(RefDecided), &f.ring[(first + i) % REF_RING], sizeof(RefDecided));
+    ref_send(r, p.member, ++f.tx[p.member], body, sizeof h + count * sizeof(RefDecided));
+    p.sent = now;
+    g_st.ref_pkts++;
+}
+
+void ref_out(const RoomS& r, Ref& f, int k, const char* why) {
+    if (f.p[k].gone) return;
+    f.p[k].gone = true;
+    f.p[k].loading = false;
+    log_line("referee room %08x: player %d out at frame %u (%s)", r.id, k + 1, f.frame, why);
+}
+
+void ref_tick(Ref& f) { // decide one frame
+    RefDecided d = {};
+    for (int k = 0; k < f.players; k++) {
+        RefPlayer& p = f.p[k];
+        if (p.gone) {
+            d.gone |= (uint8_t)(1u << k);
+            continue;
+        }
+        if (p.qn > 0) {
+            memcpy(p.last, p.q[0], REF_INPUT);
+            memmove(p.q[0], p.q[1], (size_t)(REF_QUEUE - 1) * REF_INPUT);
+            p.qn--;
+            p.rep = 0;
+        } else if (p.rep < REF_REPEAT) {
+            p.rep++;
+        } else {
+            d.idle |= (uint8_t)(1u << k);
+            continue;
+        }
+        memcpy(d.in[k], p.last, REF_INPUT);
+    }
+    f.ring[f.frame % REF_RING] = d;
+    f.frame++;
+    g_st.ref_frames++;
+}
+
+void on_ref(RoomS& r, int slot, uint32_t pkt, const uint8_t* b, size_t n) {
+    if (n < 1) return void(g_st.malformed++);
+    const uint64_t now = now_us();
+    auto it = g_refs.find(r.id);
+    if (b[0] == REF_OPEN) {
+        RefOpen o;
+        if (n != sizeof o || slot != 0) return void(g_st.malformed++);
+        memcpy(&o, b, sizeof o);
+        if (o.players < 2 || o.players > REF_PLAYERS || o.players > r.count()) return void(g_st.malformed++);
+        if (it == g_refs.end()) {
+            if (g_refs.size() >= REF_MAX) return; // full: no answer, the game plays without a referee
+            it = g_refs.emplace(r.id, Ref()).first;
+            it->second.players = o.players;
+            it->second.opened = now;
+            g_st.ref_rooms++;
+            log_line("referee room %08x: opened for %d players%s", r.id, o.players, g_ref_free ? " (free clock)" : "");
+        }
+        RefOk ok;
+        ok.type = REF_OK;
+        ok.players = (uint8_t)it->second.players;
+        ok.tick_us = REF_TICK_US;
+        return ref_send(r, 0, ++it->second.tx[0], &ok, sizeof ok);
+    }
+    if (it == g_refs.end()) return void(g_st.relay_drop++);
+    Ref& f = it->second;
+    RefIn in;
+    if (b[0] == REF_BYE) {
+        if (n != 2 || b[1] >= f.players || f.p[b[1]].member != slot) return void(g_st.malformed++);
+        return ref_out(r, f, b[1], "left");
+    }
+    if (b[0] != REF_IN || n < sizeof in) return void(g_st.malformed++);
+    memcpy(&in, b, sizeof in);
+    if (in.count > REF_IN_MAX || n != sizeof in + (size_t)in.count * REF_INPUT || in.player >= f.players)
+        return void(g_st.malformed++);
+    RefPlayer& p = f.p[in.player];
+    if (p.member < 0) {
+        for (int j = 0; j < f.players; j++)
+            if (f.p[j].member == slot) return void(g_st.malformed++); // one player per member
+        p.member = slot;
+        p.heard = now;
+    }
+    if (p.member != slot) return void(g_st.malformed++);
+    if (p.gone) { // tell it, at most once a second
+        if (now - p.sent > 1000000) ref_frames(r, f, in.player, now);
+        return;
+    }
+    p.heard = now;
+    const uint32_t fresh = in.seq - p.seq; // inputs not queued yet
+    if (fresh != 0 && fresh < 0x80000000u) {
+        const uint32_t take = std::min<uint32_t>(fresh, in.count);
+        const uint8_t* src = b + sizeof in + (size_t)(in.count - take) * REF_INPUT;
+        for (uint32_t i = 0; i < take; i++) {
+            if (p.qn == REF_QUEUE) { // guard only: a game holds samples back long before this
+                memmove(p.q[0], p.q[1], (size_t)(REF_QUEUE - 1) * REF_INPUT);
+                p.qn--;
+                g_st.ref_overflow++;
+            }
+            memcpy(p.q[p.qn++], src + (size_t)i * REF_INPUT, REF_INPUT);
+        }
+        p.seq = in.seq;
+    }
+    if (!p.pkt_init || (pkt - p.pkt != 0 && pkt - p.pkt < 0x80000000u)) { // the newest packet's word counts
+        p.pkt_init = true;
+        p.pkt = pkt;
+        if (in.need - p.need < 0x80000000u && f.frame - in.need < 0x80000000u) p.need = in.need;
+        p.loading = (in.flags & REF_LOADING) != 0;
+        p.echo = in.clock;
+        p.echo_at = now;
+        p.rtt = in.rtt;
+        if (in.hash_frame - p.hash_frame < 0x80000000u) {
+            p.hash_frame = in.hash_frame;
+            p.hash = in.hash;
+        }
+    }
+    // the clock stands (not started, held, or free): answer here, the tick will not
+    if ((!f.running || f.hold || g_ref_free) && now - p.sent > REF_REPLY_US) ref_frames(r, f, in.player, now);
+}
+
+// Runs the clocks. Returns the time of the next tick (0: none).
+uint64_t ref_service() {
+    uint64_t soonest = 0;
+    for (auto it = g_refs.begin(); it != g_refs.end();) {
+        Ref& f = it->second;
+        auto rit = g_rooms.find(it->first);
+        const uint64_t now = now_us();
+        int live = 0, shown = 0;
+        for (int k = 0; k < f.players; k++) {
+            live += !f.p[k].gone;
+            shown += f.p[k].member >= 0;
+        }
+        if (rit == g_rooms.end() || live == 0) {
+            it = g_refs.erase(it);
+            continue;
+        }
+        const RoomS& r = rit->second;
+        if (!f.running) {
+            if (shown < f.players && now - f.opened < REF_START_US) {
+                ++it;
+                continue;
+            }
+            for (int k = 0; k < f.players; k++)
+                if (f.p[k].member < 0) ref_out(r, f, k, "never came");
+            f.running = true;
+            f.next = now;
+            log_line("referee room %08x: clock started, %d of %d players", r.id, shown, f.players);
+        }
+        bool loading = false, ready = true;
+        for (int k = 0; k < f.players; k++) {
+            RefPlayer& p = f.p[k];
+            if (p.gone) continue;
+            if (now - p.heard > REF_SILENT_US) ref_out(r, f, k, "silent");
+            else if (f.frame - p.need >= REF_RING - REF_FRAMES_MAX) ref_out(r, f, k, "too far behind");
+            else if (f.frame - p.need > REF_BEHIND && !f.hold) {
+                if (!p.behind) p.behind = now;
+                else if (now - p.behind > REF_BEHIND_US) ref_out(r, f, k, "behind");
+            } else p.behind = 0;
+            if (p.gone) continue;
+            loading |= p.loading;
+            ready &= p.qn > 0;
+        }
+        if (loading) {
+            if (!f.hold) f.hold = now;
+            if (now - f.hold > REF_LOAD_US) {
+                for (int k = 0; k < f.players; k++)
+                    if (!f.p[k].gone && f.p[k].loading) ref_out(r, f, k, "loading too long");
+            }
+            ++it;
+            continue;
+        }
+        if (f.hold) {
+            f.hold = 0;
+            f.next = now;
+        }
+        int ticks = 0;
+        if (g_ref_free) {
+            if (ready) {
+                ref_tick(f);
+                ticks = 1;
+                soonest = now; // look again at once: more inputs may be queued
+            }
+        } else {
+            if (now > f.next + 5 * (uint64_t)REF_TICK_US) f.next = now; // the server stalled: no burst
+            for (; now >= f.next && ticks < 5; ticks++, f.next += REF_TICK_US) ref_tick(f);
+            if (!soonest || f.next < soonest) soonest = f.next;
+        }
+        if (ticks)
+            for (int k = 0; k < f.players; k++)
+                if (!f.p[k].gone && now - f.p[k].heard < REF_HEARD_US) ref_frames(r, f, k, now);
+        ++it;
+    }
+    return soonest;
+}
+
 bool seq_accept(Member& m, uint32_t seq) { // 64-packet sliding replay window
     if (!m.seq_init) {
         m.seq_init = true;
@@ -582,13 +908,15 @@ void on_relay_data(uint8_t* buf, size_t n, const Endpoint& from, uint64_t t) {
     memcpy(&d, buf, sizeof d);
     const uint32_t room_id = d.room; // aligned copy (see on_find)
     auto it = g_rooms.find(room_id);
-    if (d.h.version != VERSION || it == g_rooms.end() || d.from >= ROOM_SLOTS || d.to >= ROOM_SLOTS || d.from == d.to) {
+    const bool ref = d.to == REF_MEMBER; // to the input referee, not to a member
+    if (d.h.version != VERSION || it == g_rooms.end() || d.from >= ROOM_SLOTS || (!ref && d.to >= ROOM_SLOTS) ||
+        d.from == d.to) {
         g_st.relay_drop++;
         return;
     }
     RoomS& r = it->second;
     Member& a = r.m[d.from];
-    Member& b = r.m[d.to];
+    Member& b = r.m[ref ? d.from : d.to];
     if (!a.used || !a.bound || a.relay != from || !b.used || !b.bound) { // cheap checks before hashing
         g_st.relay_drop++;
         return;
@@ -599,13 +927,18 @@ void on_relay_data(uint8_t* buf, size_t n, const Endpoint& from, uint64_t t) {
         return;
     }
     const bool host = d.from == 0;
-    if (!seq_accept(a, d.seq) || !a.pps.take(host ? RELAY_HOST_PPS : RELAY_PPS, host ? RELAY_HOST_PPS_BURST : RELAY_PPS_BURST, t) ||
-        !a.bps.take(host ? RELAY_HOST_BPS : RELAY_BPS, host ? RELAY_HOST_BPS_BURST : RELAY_BPS_BURST, t, (double)n)) {
+    const bool metered = !(ref && g_ref_free); // tests: the free clock runs as fast as the games send
+    if (!seq_accept(a, d.seq) ||
+        (metered &&
+         (!a.pps.take(host ? RELAY_HOST_PPS : RELAY_PPS, host ? RELAY_HOST_PPS_BURST : RELAY_PPS_BURST, t) ||
+          !a.bps.take(host ? RELAY_HOST_BPS : RELAY_BPS, host ? RELAY_HOST_BPS_BURST : RELAY_BPS_BURST, t,
+                      (double)n)))) {
         g_st.relay_drop++;
         return;
     }
     a.last = t;
     r.active = t;
+    if (ref) return on_ref(r, d.from, d.seq, buf + sizeof d, n - sizeof d);
     uint64_t mac = packet_mac(b.key, buf, n, off); // re-MAC for the receiver (buf mac field is 0)
     memcpy(buf + off, &mac, 8);
     send_raw(buf, n, b.relay);
@@ -634,6 +967,9 @@ void handle_packet(uint8_t* buf, size_t n, const Endpoint& from, uint64_t t) {
         break;
     case T_FIND:
         if (n == sizeof(Find)) return on_find(buf, from, t);
+        break;
+    case T_LIST:
+        if (n == sizeof(List)) return on_list(buf, from, t);
         break;
     case T_HEARTBEAT:
         if (n == sizeof(Heartbeat)) return on_heartbeat(buf, from, t);
@@ -690,13 +1026,16 @@ void log_stats(uint64_t interval_ms, uint64_t pkts_before, uint64_t bytes_before
     double sec = interval_ms ? interval_ms / 1000.0 : 1;
     log_line("stats rooms=%zu lobby=%zu started=%zu members=%zu bound=%zu relay_pps=%.1f relay_kBps=%.1f "
          "rx=%llu relayed=%llu relay_drop=%llu bad_mac=%llu ratelimited=%llu malformed=%llu cookies=%llu "
-         "send_fail=%llu errors=%llu rooms_made=%llu starts=%llu",
+         "send_fail=%llu errors=%llu rooms_made=%llu starts=%llu lists=%llu "
+         "referees=%zu ref_rooms=%llu ref_frames=%llu ref_pkts=%llu ref_overflow=%llu",
          g_rooms.size(), lobby, started, members, bound, (g_st.relay_pkts - pkts_before) / sec,
          (g_st.relay_bytes - bytes_before) / 1024.0 / sec, (unsigned long long)g_st.rx,
          (unsigned long long)g_st.relay_pkts, (unsigned long long)g_st.relay_drop, (unsigned long long)g_st.bad_mac,
          (unsigned long long)g_st.ratelimited, (unsigned long long)g_st.malformed, (unsigned long long)g_st.cookies,
          (unsigned long long)g_st.send_fail, (unsigned long long)g_st.errors, (unsigned long long)g_st.rooms_made,
-         (unsigned long long)g_st.starts);
+         (unsigned long long)g_st.starts, (unsigned long long)g_st.lists, g_refs.size(),
+         (unsigned long long)g_st.ref_rooms, (unsigned long long)g_st.ref_frames,
+         (unsigned long long)g_st.ref_pkts, (unsigned long long)g_st.ref_overflow);
 }
 
 // ---------------------------------------------------------------- startup
@@ -847,6 +1186,16 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (health) return healthcheck(port, bind_addr);
+    if (const char* e = getenv("TBM_REF_FREE")) { // tests only: the referee ticks without a clock
+        const uint32_t a = ntohl(bind_addr);
+        const bool local = (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8;
+        if (!strcmp(e, "1") && !local) {
+            fprintf(stderr, "tbmatch: TBM_REF_FREE=1 is for tests: it needs --bind with a loopback or private "
+                            "address\n");
+            return 2;
+        }
+        g_ref_free = !strcmp(e, "1");
+    }
 
     umask(077);
     setvbuf(stdout, nullptr, _IOLBF, 0);
@@ -861,6 +1210,7 @@ int main(int argc, char** argv) {
     memset(master, 0, sizeof master);
     g_ctrl.assign(LIMIT_SLOTS, Bucket());
     g_joinfail.assign(LIMIT_SLOTS, Bucket());
+    g_list.assign(LIMIT_SLOTS, Bucket());
     g_rooms.reserve(MAX_ROOMS);
 
     struct sigaction sa = {};
@@ -876,6 +1226,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     log_line("tbmatch protocol %d listening on UDP %s:%d", VERSION, bind_str, port);
+    if (g_ref_free) log_line("TEST MODE: the referee clock is free (TBM_REF_FREE=1): not for a public server");
 
     uint64_t t = now_ms(), next_house = t + HOUSE_MS, next_stats = t + STATS_MS, last_stats = t;
     uint64_t stat_pkts = 0, stat_bytes = 0;
@@ -883,6 +1234,10 @@ int main(int argc, char** argv) {
     while (!g_stop) {
         t = now_ms();
         int wait = next_house > t ? (int)std::min<uint64_t>(next_house - t, HOUSE_MS) : 0;
+        if (const uint64_t due = ref_service()) { // a referee clock runs: wake for its next tick
+            const uint64_t us = now_us();
+            wait = due > us ? std::min(wait, (int)((due - us + 999) / 1000)) : 0;
+        }
         pollfd pf = {g_sock, POLLIN, 0};
         int pr = poll(&pf, 1, wait);
         if (pr < 0 && errno != EINTR) {
