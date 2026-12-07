@@ -8,8 +8,10 @@ Bring your own disc: this package contains no game data.
 START
   1. Unzip this package into a folder you can write to (not Program Files).
   2. Run TeamBuddiesLauncher.exe.
-  3. Choose the .cue of your European disc image (SCES-01923) and press Play.
+  3. Choose the .cue (or the .bin) of your European disc image (SCES-01923) and press Play.
      The game asks for the language (English, French, German, ...) after the logo.
+  Install, beside Choose disc, puts the disc into this folder (disc\) once: after that your own
+  .cue and .bin aren't needed any more.
   Needs Windows 10/11 64-bit and a Direct3D 11 graphics card.
   The programs aren't code-signed, so Windows may show "Windows protected your PC":
   choose More info, then Run anyway.
@@ -23,7 +25,8 @@ FILES
   LICENSE, licenses\        the licences of this port and of the code it uses
 
   The game writes teambuddies.ini (settings), teambuddies.log, savedata\ (saves) and screenshots\
-  into this folder. To update, unzip a new version over this one: settings and saves are kept.
+  into this folder, Install the disc\ folder. To update, unzip a new version over this one: settings,
+  saves and the installed disc are kept.
   If the game crashes or stalls, the reason is in teambuddies.log; attach it to a bug report.
 
 LEGAL
