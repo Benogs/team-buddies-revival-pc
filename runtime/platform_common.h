@@ -16,9 +16,20 @@ void plat_error_box(const char* s);   // a message box (never in hidden test run
 [[noreturn]] void plat_exit(int code);
 bool plat_focused();                  // the game window has the keyboard
 bool plat_key(int k);                 // key k (key_info(), keys.h) held right now
+void plat_mouse_capture(bool on);     // aim.cpp: hide the cursor and keep it in the window, report relative motion
 u16 bind_bit(int a);                  // the pad button of BindAction a (0 for fast-forward)
 bool bind_key_held(int a);            // one of BindAction a's keys is held
 extern bool g_pad_fast;               // a controller holds the fast-forward button (gamepad_poll)
+
+// ---------------------------------------------------------------- aim.cpp: the mouse in a battle
+void aim_mouse_move(int dx, int dy);      // relative motion in counts (while captured)
+void aim_mouse_button(int m, bool down);  // MouseInput MI_LEFT..MI_FORWARD: in a battle its binding, in the menus
+                                          // left X, right and back triangle; in a battle not captured it captures
+void aim_mouse_wheel(int notches);        // positive: away from the player
+void aim_mouse_escape();                  // Esc: back in the menus, a pause offline, online lets go of the mouse
+bool aim_mouse_captured();
+void aim_input();                         // poll_input: the mouse and the right sticks into this machine's pads
+void aim_frame();                         // poll_input, after netplay_sync: every player's camera turns
 
 // ---------------------------------------------------------------- shared (platform_common.cpp)
 bool hidden_run();                    // TB_HIDDEN: no window, sound or message boxes (test harness)

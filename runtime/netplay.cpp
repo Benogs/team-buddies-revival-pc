@@ -75,6 +75,7 @@ const SOCKET INVALID_SOCKET = -1;
 #include <thread>
 #include <vector>
 #include "psx.h"
+#include "region.h"
 #include "platform_common.h"
 #include "../server/tbmatch_proto.h"
 
@@ -90,7 +91,8 @@ namespace {
 const u32 MAGIC = 0x504E4254; // "TBNP"
 // 16: the match server as input referee (ref_sync)
 // 17: Battle Hill's map variant redrawn, and with 3 or 4 players too (six.cpp: variant)
-const u16 PROTO = 17; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+// 18: the right stick turns the camera, sets its angle and aims (aim.cpp: the mouse, camera_stick, camera_angle)
+const u16 PROTO = 18; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
@@ -939,7 +941,8 @@ void fail(const char* msg) {
 }
 
 int delay_for_rtt(u32 rtt) {
-    int d = (int)((rtt / 2.0) / 16.68 + 0.999) + 1; // one-way latency in frames + one frame of jitter margin
+    const double frame_ms = 1000.0 * (double)CYCLES_PER_FRAME / (double)CPU_HZ; // 16.7 (NTSC), 20.1 (PAL)
+    int d = (int)((rtt / 2.0) / frame_ms + 0.999) + 1; // one-way latency in frames + one frame of jitter margin
     return d < 2 ? 2 : d > 12 ? 12 : d;
 }
 
@@ -1849,12 +1852,12 @@ void send_bye(const char* reason, u8 kind = BYE_LEFT) {
 
 // where the game keeps player i of a battle (+12 its number, +14 its pad); g_six: the moved table (six.cpp)
 const u32 PLAYER_SIZE = 316;
-u32 player_at(u32 i) { return (g_six ? 0x8000A400u : 0x800BA764u) + PLAYER_SIZE * i; }
+u32 player_at(u32 i) { return (g_six ? 0x8000A400u : GA(0x800BA764u)) + PLAYER_SIZE * i; }
 
 // The pause menu listens to the player who paused and to nobody else. When that player is out (the bits), nobody could
 // end the pause any more: the menu goes to player `next`, from its first page.
 void pass_pause(u32 out, u32 next) {
-    const u32 STATE = 0x800BDF8Cu, WHO = 0x800BDFA0u, PAGE = 0x800BC2A4u, ROW = 0x800BC2A0u;
+    const u32 STATE = GA(0x800BDF8Cu), WHO = GA(0x800BDFA0u), PAGE = GA(0x800BC2A4u), ROW = GA(0x800BC2A0u);
     if (mem_read32(STATE) != 2) return;            // 2: paused
     const u32 off = mem_read32(WHO) - player_at(0); // nobody (0): CONTROLLER REMOVED, which listens to everyone
     if (off % PLAYER_SIZE || off / PLAYER_SIZE >= (u32)MAX_PLAYERS || !((out >> (off / PLAYER_SIZE)) & 1)) return;
@@ -1872,12 +1875,12 @@ void pass_pause(u32 out, u32 next) {
 // players any more. It takes the pads from the last battle's players (not those of a six-player one, which are
 // elsewhere), so they are written there.
 void keep_ghosts() {
-    const u32 MNU_RUN = 0x800CF3BCu, MNU_STATE = 0x800CF3C0u, BS_COUNTDOWN = 0x800CD558u;
+    const u32 MNU_RUN = GAI(MNU, 0x800CF3BCu), MNU_STATE = GAI(MNU, 0x800CF3C0u), BS_COUNTDOWN = GAI(MNU, 0x800CD558u);
     if (!s_ghosts) return;
     const bool menus = rec_loaded_overlays().find("MNU") != std::string::npos;
     const bool leaving = mem_read32(MNU_RUN) == 2 || (mem_read32(MNU_STATE) == 2 && (s16)mem_read16(BS_COUNTDOWN) >= 0);
     if (s_warp || (menus && !leaving)) { // s_warp: the menus were not even there yet
-        for (u32 p = 0; menus && p < 4; p++) mem_write8(0x800BA764u + PLAYER_SIZE * p + 14, (u8)p);
+        for (u32 p = 0; menus && p < 4; p++) mem_write8(GA(0x800BA764u) + PLAYER_SIZE * p + 14, (u8)p);
         s_ghosts = 0;
         six_session(0);
         return;
@@ -2832,9 +2835,12 @@ static bool warp_frame() {
     }
     // stored right before it is used: a packet from a machine far ahead may have landed in this ring slot
     // (that machine sends it again while it waits)
+    // Europe (SCES-01923): the LANGUAGE screen after the logo takes ✕ for the flag it shows first, English (START
+    // does not leave it)
+    const bool language = online_flow_idle() && rec_loaded_overlays().find("LNG") != std::string::npos;
     for (int j = 0; j < s_players; j++) {
         NetInput in = neutral;
-        if (j == 0 && online_flow_idle() && s_frame % 16 < 6) in.buttons = PAD_START;
+        if (j == 0 && online_flow_idle() && s_frame % 16 < 6) in.buttons = language ? PAD_CROSS : PAD_START;
         store(j, s_frame, in);
     }
     s_local_upto = s_frame;

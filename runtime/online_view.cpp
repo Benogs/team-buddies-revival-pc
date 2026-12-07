@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include "region.h"
 
 bool g_view_filter;
 bool g_gpu_skip_draw;
@@ -30,10 +31,10 @@ extern u64 g_dbg_frames;
 
 namespace {
 
-const u32 CFG = 0x8004B394;       // match setup: u16 +0 views, u16 +2 human players, u32 +8 split layout (0 = full screen)
-inline u32 links() { return g_six ? 0x8000B000u : 0x800BB37Cu; }   // per view 12 bytes: view, camera, player
-const u32 DRAW_BUF = 0x80042F50;  // -> frame buffer record in use; its first word = where the next primitive goes
-const u32 SCREEN_W = 0x80046B2C, SCREEN_H = 0x80046B2E; // u16 each
+const u32 CFG = GA(0x8004B394u);       // match setup: u16 +0 views, u16 +2 human players, u32 +8 split layout (0 = full screen)
+inline u32 links() { return g_six ? 0x8000B000u : GA(0x800BB37Cu); }   // per view 12 bytes: view, camera, player
+const u32 DRAW_BUF = GA(0x80042F50u);  // -> frame buffer record in use; its first word = where the next primitive goes
+const u32 SCREEN_W = GA(0x80046B2Cu), SCREEN_H = GA(0x80046B2Eu); // u16 each
 const u32 MAX_VIEWS = 6;   // four in the game; six with g_six (six.cpp)
 
 struct Range { u32 lo, hi, view; };
@@ -68,8 +69,8 @@ bool s_menu_list; // the list going out is the menus'
 int s_hides;
 u32 s_mark_lo;    // where the open mark began (s_mark_open: it is one to leave out)
 bool s_mark_open;
-const u32 UNIT_MARK_2P = 0x8008960C, UNIT_MARK_3P = 0x80089D0C; // where the unit loops' calls return to
-const u32 TEAMS = 0x800BAC58, TEAM_SIZE = 228, PLAYER_TEAMS = 0x800BDFBC, NOW = 0x800BDF9C;
+const u32 UNIT_MARK_2P = GA(0x8008960Cu), UNIT_MARK_3P = GA(0x80089D0Cu); // where the unit loops' calls return to
+const u32 TEAMS = GA(0x800BAC58u), TEAM_SIZE = 228, PLAYER_TEAMS = GA(0x800BDFBCu), NOW = GA(0x800BDF9Cu);
 const int RADAR_X = 8, RADAR_Y = 14; // the circle's top left corner online: clear of the FPS counter's chip
 
 inline u32 rd32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }

@@ -16,6 +16,8 @@
 #include <fstream>
 #include <sstream>
 #include <regex>
+#include <memory>
+#include <iterator>
 #ifndef _WIN32
 #include <strings.h>
 #define _fseeki64 fseeko
@@ -601,7 +603,8 @@ static std::string branch_cond(u32 i) {
 
 // Runtime hooks called when a game function returns (declared in runtime/rec.h), for port options that change
 // what the game computes. ENG 800AAA14 builds the view frustum's planes; the widescreen hack opens the side ones.
-static const struct { const char* img; u32 entry; const char* hook; } k_return_hooks[] = {
+// The addresses in these tables are the USA release's (SLUS-00869); region_apply() moves them for another release.
+static struct { const char* img; u32 entry; const char* hook; } k_return_hooks[] = {
     {"ENG", 0x800AAA14u, "rt_hook_frustum_planes"},
 };
 
@@ -634,6 +637,16 @@ static Patch k_patches[] = {
     // online with 3 or 4 teams: six_hill, set at the level's objects by six_hill_level)
     {"GAME", 0x800E2F58u, nullptr, "if (g_six || six_hill()) six_bases(c);"},
     {"ENG", 0x8006EC10u, nullptr, "if (g_six) six_perm(c);"},
+    // the mouse or a right stick turns the camera (runtime/aim.cpp): the yaw a camera turns to (its Select steps
+    // times 512, s2 = the camera) gets the turn its player added
+    {"ENG", 0x8009FB90u, nullptr, "c->r[2] = aim_camera_target(c->r[18], c->r[2]);"},
+    {"ENG", 0x8009FE7Cu, nullptr, "c->r[2] = aim_camera_target(c->r[18], c->r[2]);"},
+    // ... and the distance and height it moves to (camera +0x20, +0x2C; s2 = the camera) get the angle its player set
+    // (aim_camera_tilt): as it eases there, and as it jumps there when the camera is set anew
+    {"ENG", 0x800A00C4u, nullptr, "c->r[6] = aim_camera_tilt(c->r[18], 0, c->r[6]);"},
+    {"ENG", 0x800A0130u, nullptr, "c->r[2] = aim_camera_tilt(c->r[18], 1, c->r[2]);"},
+    {"ENG", 0x800A01DCu, nullptr, "c->r[4] = aim_camera_tilt(c->r[18], 0, c->r[4]);"},
+    {"ENG", 0x800A01E0u, nullptr, "c->r[5] = aim_camera_tilt(c->r[18], 1, c->r[5]);"},
     // online, every battle: the order in which the teams get the bases (six.cpp: bases_online); 8006EC18 is on the way
     // of every battle type, 8006ED48 after the loop over the teams
     {"ENG", 0x8006EC18u, nullptr, "if (netplay_active()) bases_online(c);"},
@@ -761,6 +774,7 @@ static Hook k_entry_hooks[] = {
     {"ENG", 0x80078D0Cu, "if (g_six) six_kill_reset();"},
     {"ENG", 0x800A1FD4u, "if (g_six) six_humans(c);"},
     {"ENG", 0x800A2758u, "if (g_six) six_pad_index(c);"},
+    {"ENG", 0x8009F6B4u, "aim_cameras_reset();"},   // a battle sets its cameras up: no turn added yet (aim.cpp)
     {"GAME", 0x800E118Cu, "if (g_six) six_unit();"},
     {"GAME", 0x800EE51Cu, "if (g_six && six_not_over(c)) return;"}, // a Death Match ends with one team left
     // online TEAM SELECT: no strength stars (full strength for all); with 5 or 6 players the screen's panels and
@@ -777,10 +791,13 @@ static Hook k_call_hooks[] = {
     // more land (six.cpp, Chocks Wahay! only, g_six or a hidden run's TB_MORE_LAND=1): after the zone map, the cliffs at
     // the map's edge become ground; the heights' bounds and the light are worked out again
     {"ENG", 0x800A5A88u, "six_more_land(c);"},
+    // the mouse or a right stick aims (runtime/aim.cpp): after a unit's step has turned it (ENG 80054598, s1 = the
+    // unit), a player's buddy faces where its camera looks
+    {"ENG", 0x80053F6Cu, "aim_unit(c);"},
 };
 // Tables with room for four, moved to free RAM (layout: runtime/six.cpp): in every function that holds one of `at`,
 // "register + imm" (the table's address, its upper half in the register) becomes the new address.
-static const struct { int set; s32 imm; u32 to; } k_move_imm[] = {
+static struct { int set; s32 imm; u32 to; } k_move_imm[] = {
     {0, -22684, 0x8000A400u}, {0, -22514, 0x8000A4AAu}, {0, -22664, 0x8000A414u},              // players
     {1, -8884, 0x8000AC00u},                                                                    // cameras
     {2, -8152, 0x8000AF00u},                                                                    // views
@@ -803,12 +820,117 @@ static Move k_moves[] = {
     {"GAME", 4, {0x800EFC48u, 0x800EFC5Cu, 0x800EFCC0u, 0x800EFD00u}},
 };
 // ENG code with the same numbers for other tables: must not share a function with a moved one
-static const u32 k_move_keep[] = {0x8006D22Cu, 0x8006D5A4u, 0x8006D638u, 0x8006D664u, 0x8006D6D8u, 0x8008E9DCu, 0x8008FEECu, 0x8009AAF4u};
+static u32 k_move_keep[] = {0x8006D22Cu, 0x8006D5A4u, 0x8006D638u, 0x8006D664u, 0x8006D6D8u, 0x8008E9DCu, 0x8008FEECu, 0x8009AAF4u};
 static std::map<u32, int> g_moved;
 
 static void patch_fail(const char* what, const std::string& img, u32 addr, const std::string& s) {
     fprintf(stderr, "patch %s %08X: %s: %s\n", img.c_str(), addr, what, s.c_str());
     exit(1);
+}
+
+// ---------------------------------------------------------------- other releases
+// The tables above name USA addresses. For another release, tools/region/gen_region.py writes recomp/region_*.inc:
+// where each of those instructions is in that release, the patches whose instruction reads a global that moved
+// (their `from` / `to` text for that release), and the moved tables' offsets there.
+
+struct RegionAddr { const char* img; u32 us, at; };
+struct RegionText { const char* img; u32 us; const char* from; const char* to; };
+struct RegionImm { s32 us, at; };
+struct Region {
+    const char* exe; // boot executable (SYSTEM.CNF)
+    const char* serial; const char* title; bool pal;
+    const RegionAddr* addrs; size_t n_addrs;
+    const RegionText* texts; size_t n_texts;
+    const RegionImm* imms; size_t n_imms;
+    const RegionAddr* runtime; size_t n_runtime; // the runtime's GA() addresses (runtime/region.h)
+};
+namespace sces01923 {
+#include "region_sces01923.inc"
+}
+#define REGION(ns) {ns::k_region_exe, ns::k_region_serial, ns::k_region_title, ns::k_region_pal, \
+                    ns::k_region_addrs, std::size(ns::k_region_addrs), ns::k_region_texts, std::size(ns::k_region_texts), \
+                    ns::k_region_move_imm, std::size(ns::k_region_move_imm), ns::k_region_runtime, std::size(ns::k_region_runtime)}
+static const Region k_regions[] = {REGION(sces01923)};
+static const Region* g_region = nullptr; // nullptr: the USA release, the tables as they are
+
+// generated/rec_addr.h: the runtime's USA addresses (GA in runtime/region.h) in this release
+static void region_write_header(const std::string& out) {
+    std::ofstream h(out + "/rec_addr.h");
+    h << "// generated by recomp - do not edit\n#pragma once\n\n";
+    if (!g_region) {
+        h << "// the USA release (SLUS-00869): the runtime's addresses as they are\n"
+             "template <unsigned A> struct RecAddr { static constexpr unsigned value = A; };\n";
+        return;
+    }
+    h << "// " << g_region->exe << ": where the runtime's USA addresses are (recomp/region_*.inc)\n"
+         "template <unsigned A> struct RecAddr {\n"
+         "    static_assert(A != A, \"this USA address is not in recomp/region_*.inc: run tools/region/gen_region.py\");\n"
+         "};\n";
+    for (size_t k = 0; k < g_region->n_runtime; k++)
+        h << "template <> struct RecAddr<0x" << H(g_region->runtime[k].us) << "u> { static constexpr unsigned value = 0x"
+          << H(g_region->runtime[k].at) << "u; };\n";
+}
+
+static u32 region_addr(const std::string& img, u32 us) {
+    if (!g_region) return us;
+    for (size_t k = 0; k < g_region->n_addrs; k++)
+        if (g_region->addrs[k].us == us && img == g_region->addrs[k].img) return g_region->addrs[k].at;
+    fprintf(stderr, "%s %08X: not in recomp/region for %s; run tools/region/gen_region.py again\n", img.c_str(), us,
+            g_region->exe);
+    exit(1);
+}
+
+// the code's labels (L_XXXXXXXX) moved too
+static const char* region_labels(const char* img, const char* s) {
+    static std::vector<std::unique_ptr<std::string>> pool;
+    if (!s || !strstr(s, "L_")) return s;
+    static const std::regex re("L_([0-9A-F]{8})");
+    std::string out, in = s;
+    std::smatch m;
+    while (std::regex_search(in, m, re)) {
+        out += m.prefix().str() + "L_" + H(region_addr(img, (u32)strtoul(m[1].str().c_str(), nullptr, 16)));
+        in = m.suffix().str();
+    }
+    pool.push_back(std::make_unique<std::string>(out + in));
+    return pool.back()->c_str();
+}
+
+// boot: the executable SYSTEM.CNF names; moves every table to that release
+static void region_apply(const std::string& boot) {
+    if (boot == "SLUS_008.69") return;
+    for (const Region& r : k_regions)
+        if (boot == r.exe) g_region = &r;
+    if (!g_region) {
+        fprintf(stderr, "%s: this release of the game is not supported (known: SLUS_008.69", boot.c_str());
+        for (const Region& r : k_regions) fprintf(stderr, ", %s", r.exe);
+        fprintf(stderr, ")\n");
+        exit(1);
+    }
+    for (auto& h : k_return_hooks) h.entry = region_addr(h.img, h.entry);
+    for (Patch& p : k_patches) {
+        const u32 us = p.addr;
+        p.addr = region_addr(p.img, us);
+        for (size_t k = 0; k < g_region->n_texts; k++) {
+            const RegionText& t = g_region->texts[k];
+            if (t.img && t.us == us && !strcmp(t.img, p.img)) { p.from = t.from; p.to = t.to; }
+        }
+        p.to = region_labels(p.img, p.to);
+    }
+    for (Hook& h : k_entry_hooks) { h.addr = region_addr(h.img, h.addr); h.code = region_labels(h.img, h.code); }
+    for (Hook& h : k_call_hooks) { h.addr = region_addr(h.img, h.addr); h.code = region_labels(h.img, h.code); }
+    for (Move& m : k_moves)
+        for (u32& a : m.at) a = region_addr(m.img, a);
+    for (u32& a : k_move_keep) a = region_addr("ENG", a);
+    for (auto& mi : k_move_imm) {
+        size_t k = 0;
+        while (k < g_region->n_imms && g_region->imms[k].us != mi.imm) k++;
+        if (k == g_region->n_imms) {
+            fprintf(stderr, "moved table offset %d: not in recomp/region for %s\n", mi.imm, g_region->exe);
+            exit(1);
+        }
+        mi.imm = g_region->imms[k].at;
+    }
+    printf("release %s: %zu addresses of the USA tables moved\n", boot.c_str(), g_region->n_addrs);
 }
 
 struct Emitter {
@@ -1125,6 +1247,7 @@ int main(int argc, char** argv) {
     std::string boot = cs.substr(bs, be - bs);
     std::vector<u8> exe = disc.read(boot.c_str());
     if (exe.size() < 0x800 || memcmp(exe.data(), "PS-X EXE", 8) != 0) { fprintf(stderr, "bad exe %s\n", boot.c_str()); return 1; }
+    region_apply(boot);
     u32 pc0 = *(u32*)&exe[0x10];
     {
         Image im;
@@ -1192,12 +1315,14 @@ int main(int argc, char** argv) {
             for (int j = 0; j < (int)imgs.size(); j++) if (j != ii && imgs[j].valid(v) && plausible_func(j, v)) add_seed(j, v, work);
         }
     }
-    // extra seeds discovered at runtime
+    // extra seeds discovered at runtime; extra_seeds.txt names USA addresses, misses.txt this release's
     for (int ai = 3; ai < argc; ai++) {
         std::ifstream es(argv[ai]);
-        std::string id, a;
+        std::string id, a, fn = argv[ai];
+        const bool usa = fn.size() >= 15 && fn.compare(fn.size() - 15, 15, "extra_seeds.txt") == 0;
         while (es >> id >> a) {
             u32 v = (u32)strtoul(a.c_str(), nullptr, 16);
+            if (usa && id != "*") v = region_addr(id, v);
             for (int j = 0; j < (int)imgs.size(); j++)
                 if ((imgs[j].id == id || id == "*") && classify(imgs[j].w(v)) != K_INVALID) add_seed(j, v, work);
         }
@@ -1306,6 +1431,12 @@ int main(int argc, char** argv) {
     for (auto& e : entries)
         table << "    { 0x" << H(e.addr) << "u, " << e.img << ", " << e.fn << ", 0x" << H(e.s0) << "u, 0x" << H(e.s1) << "u },\n";
     table << "};\nconst int g_rec_func_count = " << entries.size() << ";\n";
+    // the release this code is from (runtime/region.h)
+    table << "extern const char g_rec_boot[] = \"" << imgs[0].name << "\";\n";
+    table << "extern const char g_rec_serial[] = \"" << (g_region ? g_region->serial : "SLUS-00869") << "\";\n";
+    table << "extern const char g_rec_title[] = \"" << (g_region ? g_region->title : "Team Buddies (USA)") << "\";\n";
+    table << "extern const bool g_rec_pal = " << (g_region && g_region->pal ? "true" : "false") << ";\n";
+    region_write_header(out);
     std::ofstream(out + "/rec_table.cpp") << table.str();
     std::ofstream(out + "/functions.txt") << listing.str();
     {

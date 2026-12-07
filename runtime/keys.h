@@ -5,8 +5,11 @@
 #pragma once
 
 // what a key or a controller button can do: the pad's buttons, then fast-forward (held)
+// up to BA_FAST the PlayStation's buttons; then the keyboard's own: fast-forward, and the battle camera (aim.cpp:
+// higher, lower, turn left, turn right; in the menus they move like the d-pad)
 enum BindAction { BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_L1, BA_R1, BA_L2,
-                  BA_R2, BA_START, BA_SELECT, BA_L3, BA_R3, BA_FAST, BA_COUNT };
+                  BA_R2, BA_START, BA_SELECT, BA_L3, BA_R3, BA_FAST, BA_CAM_UP, BA_CAM_DOWN, BA_CAM_LEFT, BA_CAM_RIGHT,
+                  BA_COUNT };
 const int BIND_KEYS = 2; // keys per action
 
 struct BindActionInfo {
@@ -18,7 +21,8 @@ inline const BindActionInfo& bind_action(int a) {
         {"up", L"Up"}, {"down", L"Down"}, {"left", L"Left"}, {"right", L"Right"}, {"cross", L"Cross"},
         {"circle", L"Circle"}, {"square", L"Square"}, {"triangle", L"Triangle"}, {"l1", L"L1"}, {"r1", L"R1"},
         {"l2", L"L2"}, {"r2", L"R2"}, {"start", L"Start"}, {"select", L"Select"}, {"l3", L"L3"}, {"r3", L"R3"},
-        {"fast_forward", L"Fast-forward"}};
+        {"fast_forward", L"Fast-forward"}, {"camera_up", L"Camera up"}, {"camera_down", L"Camera down"},
+        {"camera_left", L"Camera left"}, {"camera_right", L"Camera right"}};
     return k[a];
 }
 
@@ -100,17 +104,45 @@ inline const PadInfo& pad_info(int p) {
     return t[p];
 }
 
-// the defaults: the keys and buttons the game has always used
-inline void bind_defaults(int (&keys)[BA_COUNT][BIND_KEYS], int (&pad)[BA_COUNT]) {
-    static const char* const k[BA_COUNT][BIND_KEYS] = {
+// the keys of each action up to fast-forward until ini_version 3 (arrows, Z X A S, Q W E R); settings.cpp moves an
+// ini that still has exactly these to the keyboard-and-mouse layout below once
+inline const char* const (&bind_keys_v3())[BA_FAST + 1][BIND_KEYS] {
+    static const char* const k[BA_FAST + 1][BIND_KEYS] = {
         {"Up", nullptr}, {"Down", nullptr}, {"Left", nullptr}, {"Right", nullptr}, {"Z", nullptr}, {"X", nullptr},
         {"A", nullptr}, {"S", nullptr}, {"Q", nullptr}, {"W", nullptr}, {"E", nullptr}, {"R", nullptr},
         {"Enter", nullptr}, {"Backspace", "Right Shift"}, {nullptr, nullptr}, {nullptr, nullptr}, {"Tab", nullptr}};
+    return k;
+}
+
+// the defaults: WASD walk, the mouse turns the camera and aims (aim.cpp), the arrows set the camera's height and
+// turn it; Space jumps (cross), E acts (circle), Left Ctrl fires (square; the left mouse button too), Q switches
+// buddy (triangle), F gives orders (L1), R build instructions (L2), Left Shift locks a target (R1), V the
+// binoculars (R2). In the menus the arrows move as well.
+inline void bind_defaults(int (&keys)[BA_COUNT][BIND_KEYS], int (&pad)[BA_COUNT]) {
+    static const char* const k[BA_COUNT][BIND_KEYS] = {
+        {"W", nullptr}, {"S", nullptr}, {"A", nullptr}, {"D", nullptr}, {"Space", "Z"}, {"E", "X"},
+        {"Left Ctrl", "C"}, {"Q", nullptr}, {"F", nullptr}, {"Left Shift", nullptr}, {"R", nullptr}, {"V", nullptr},
+        {"Enter", "P"}, {"Backspace", "Right Shift"}, {nullptr, nullptr}, {nullptr, nullptr}, {"Tab", nullptr},
+        {"Up", nullptr}, {"Down", nullptr}, {"Left", nullptr}, {"Right", nullptr}};
     static const int p[BA_COUNT] = {PI_DPAD_UP, PI_DPAD_DOWN, PI_DPAD_LEFT, PI_DPAD_RIGHT, PI_SOUTH, PI_EAST, PI_WEST,
                                     PI_NORTH, PI_LEFT_SHOULDER, PI_RIGHT_SHOULDER, PI_LEFT_TRIGGER, PI_RIGHT_TRIGGER,
-                                    PI_START, PI_BACK, PI_LEFT_STICK, PI_RIGHT_STICK, -1};
+                                    PI_START, PI_BACK, PI_LEFT_STICK, PI_RIGHT_STICK, -1, -1, -1, -1, -1};
     for (int a = 0; a < BA_COUNT; a++) {
         for (int i = 0; i < BIND_KEYS; i++) keys[a][i] = k[a][i] ? key_by_name(k[a][i]) : -1;
         pad[a] = p[a];
     }
+}
+
+// mouse buttons (aim.cpp): each presses a PlayStation button (BindAction up to BA_FAST, -1 = none) while the mouse
+// steers; a notch of the wheel taps its button once
+enum MouseInput { MI_LEFT, MI_RIGHT, MI_MIDDLE, MI_BACK, MI_FORWARD, MI_WHEEL_UP, MI_WHEEL_DOWN, MI_COUNT };
+inline const char* mouse_input_ini(int m) { // mouse_<this> in the ini
+    static const char* const n[MI_COUNT] = {"left", "right", "middle", "back", "forward", "wheel_up", "wheel_down"};
+    return n[m];
+}
+// left fires (square), right locks a target (R1), middle the binoculars (R2), the side buttons orders (L1) and
+// build instructions (L2), the wheel switches buddy (triangle)
+inline void mouse_defaults(int (&m)[MI_COUNT]) {
+    static const int d[MI_COUNT] = {BA_SQUARE, BA_R1, BA_R2, BA_L1, BA_L2, BA_TRIANGLE, BA_TRIANGLE};
+    for (int i = 0; i < MI_COUNT; i++) m[i] = d[i];
 }

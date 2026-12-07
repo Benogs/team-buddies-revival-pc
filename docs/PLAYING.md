@@ -4,7 +4,10 @@
 
 Run `TeamBuddiesLauncher.exe` (Linux and macOS: `./TeamBuddiesLauncher`) to change settings, choose the disc image
 and play; it hides while the game runs. `TeamBuddies.exe` (`./TeamBuddies`) also runs on its own: it finds
-the `.cue` next to it (or in parent folders) or asks for it, then remembers the path in `teambuddies.ini`. Only the USA disc (SLUS-00869) is supported.
+the `.cue` next to it (or in parent folders) or asks for it, then remembers the path in `teambuddies.ini`. The USA
+(SLUS-00869) and European (SCES-01923) discs are supported; each needs the game built for it (see
+[BUILDING.md](BUILDING.md)). The European version runs at 50 Hz like the PAL original and asks for the language
+after the logo.
 
 The Linux and macOS versions are experimental. On Linux without Vulkan drivers the game falls back to the software
 renderer. On macOS run `xattr -dr com.apple.quarantine .` once in Terminal in the game's folder after unpacking
@@ -16,11 +19,12 @@ Settings and saves are kept.
 
 Battle Select's Death Match list ends with Four Fords and The Great Flood, two maps the game builds when it starts
 from the disc's own art (2-4 players offline, up to 6 online). If they can't be built, the list has the game's own
-maps only.
+maps only. The European disc gets them too, with their names and loading pictures.
 
 ## Saves
 
-One file per save in `savedata\SLUS-00869\` (card 2: `savedata\SLUS-00869\card2\`), named after the save's
+One file per save in `savedata\SLUS-00869\` (card 2: `savedata\SLUS-00869\card2\`; the European disc:
+`savedata\SCES-01923\`), named after the save's
 PlayStation file name and holding its raw 8 KB blocks. The game sees an ordinary memory card built from those
 files; the previous version of a save it overwrites or deletes goes to `backup\`. Old `memcards\cardN.mcd`
 images are split into files on the first start and kept as `cardN.mcd.migrated`.
@@ -54,21 +58,64 @@ The launcher's Settings page writes these; the file can also be edited by hand.
 | `volume` | 0–200 (percent): 100 is the original loudness; above it is louder, with the loudest peaks rounded off instead of crackling |
 | `vibration` | controller rumble |
 | `analog_stick` | `true` / `false`: the controller works as a DualShock in analog mode, so the left stick walks in any direction (default `true`); `false`: 8 directions, the stick works like the d-pad. Online the host's setting counts for every player |
+| `mouse` | `true` / `false`: in a battle the mouse turns the camera freely and your buddy faces where it looks (see Controls; default `true`) |
+| `mouse_sensitivity` | 1–1000 (percent): how far the camera turns as the mouse moves (default 100) |
+| `camera_stick` | `true` / `false`: a controller's right stick turns the camera in a battle, pushed up the buddy faces where it looks (default `true`) |
+| `camera_angle` | 15–85 (degrees): how steeply the battle camera looks down; 45 is the original. The arrow keys up and down change it in a battle, and it is kept (default 45) |
+| `camera_tilt` | `fixed`: the camera stays at `camera_angle`; `free`: moving the mouse (or the right stick) up and down tilts it too (default `fixed`) |
+| `camera_invert_y` | `true` / `false`: with `camera_tilt = free`, moving the mouse up tilts the camera down (default `false`) |
+| `mouse_<button>` | what each mouse button presses in a battle (`left`, `right`, `middle`, `back`, `forward`, `wheel_up`, `wheel_down`): a PlayStation button by its `key_` name (`square`, `r1`, `triangle`, ...) or `none` |
 | `skip_intro` | tap Start through the logos, intro movies and title at boot |
 | `fast_loading` | `true` / `false`: loading screens run as fast as the PC allows, online too (default `true`) |
 | `check_updates` | `true` / `false`: the launcher asks GitHub for a newer release when it opens; "Update now" installs a signed one and keeps settings and saves |
 | `discord_presence` | `true` / `false`: Discord shows that you're playing and where (menus, story map, battle, a movie); needs the Discord app running on the same PC |
 | `button_icons` | `auto` (prompts follow the device used last), `playstation`, `xbox`, `keyboard` |
-| `key_<button>`, `pad_<button>` | what presses each PlayStation button (`up`, `down`, `left`, `right`, `cross`, `circle`, `square`, `triangle`, `l1`, `r1`, `l2`, `r2`, `start`, `select`, `l3`, `r3`) and `fast_forward`: `key_` takes up to two keys, comma-separated (`Z`, `Space`, `Page Down`, `Num 5`, `Left Shift`, ...; `none` = no key), `pad_` one controller button (`south`, `east`, `west`, `north`, `back`, `start`, `left_shoulder`, `right_trigger`, `dpad_up`, ...; `none`). A value the game doesn't know keeps the default. The launcher's Buttons tab (Settings) sets all but `fast_forward` |
+| `key_<button>`, `pad_<button>` | what presses each PlayStation button (`up`, `down`, `left`, `right`, `cross`, `circle`, `square`, `triangle`, `l1`, `r1`, `l2`, `r2`, `start`, `select`, `l3`, `r3`) and `fast_forward`; `key_camera_up`, `key_camera_down`, `key_camera_left`, `key_camera_right` (keyboard only) set the battle camera's height and turn it: `key_` takes up to two keys, comma-separated (`Z`, `Space`, `Page Down`, `Num 5`, `Left Shift`, ...; `none` = no key), `pad_` one controller button (`south`, `east`, `west`, `north`, `back`, `start`, `left_shoulder`, `right_trigger`, `dpad_up`, ...; `none`). A value the game doesn't know keeps the default. The launcher's Buttons tab (Settings) sets all but `fast_forward` |
 | `online_address`, `online_port` | last host joined and UDP port (ONLINE menu, F9 dialog) |
 | `match_server` | matchmaking server (`host[:port]`, default port 7847) for Quick Match and room codes; default: the project's public server; empty = direct play only |
 | `log_level` | 0 = errors only, 1 = warnings (default), 2 = live status log + console window |
 
 ## Controls
 
-Keyboard (player 1), by default: arrows = D-pad, Z = ✕, X = ○, A = □, S = △, Q/W = L1/R1, E/R = L2/R2,
-Enter = Start, Backspace or Right Shift = Select, hold Tab = fast-forward. Every PlayStation button, on the keyboard
+Keyboard and mouse (player 1), by default:
+
+| | Keys | Mouse | PlayStation |
+|---|---|---|---|
+| Walk | W A S D | | D-pad |
+| Turn the camera, aim | ← → | move | right stick |
+| Camera higher / lower | ↑ ↓ | | |
+| Fire | Left Ctrl or C | left button | □ |
+| Lock onto a target | Left Shift | right button | R1 |
+| Binoculars | V | middle button | R2 |
+| Jump | Space or Z | | ✕ |
+| Action (pick up, enter, ...) | E or X | | ○ |
+| Switch buddy | Q | wheel | △ |
+| Orders | F | back side button | L1 |
+| Build instructions | R | forward side button | L2 |
+| Start / Select | Enter or P / Backspace or Right Shift | | Start / Select |
+| Pause / back | Esc | | Start / △ |
+| Fast-forward (hold) | Tab | | |
+
+In the menus the mouse works too: a click picks (✕), the right or back side button goes back (△), the wheel moves
+up and down; the arrows move as the D-pad. Esc goes back in the menus and pauses a battle offline (Esc again
+carries on); online, where nobody can pause, it lets go of the mouse.
+
+In a battle the mouse turns the camera freely, not only in the game's 45 degree steps (Select still does those),
+and your buddy faces where the camera looks: W walks ahead, S backs off, A and D step sideways while you keep aiming.
+The game takes the mouse when a battle starts and hides the cursor; pausing (or Esc online) lets go of it, a click
+into the window takes it again (that click fires nothing). The camera's height stays where you set it: the launcher's
+Camera height slider or ↑ ↓ in a battle (15 to 85 degrees, 45 is the original); ← → turn it. With
+`camera_tilt = free` (launcher: Free camera tilt) moving the mouse up and down tilts it as well. Locking a target (R1) leaves the facing to the game. `mouse = false` turns
+this off, `mouse_sensitivity` sets the speed and `mouse_*` the buttons. A controller's right stick turns the camera
+the same way (`camera_stick`); pushed up, the buddy faces where the camera looks. Online the turns and heights
+travel with the other inputs, so every player can use the mouse and pick their own camera height.
+
+An ini from the version before kept the arrows for walking next to WASD: they become the camera keys.
+
+A `teambuddies.ini` from an older version whose keys were all still the old defaults (arrows, Z/X/A/S, Q/W/E/R)
+gets the new layout; one with keys you changed keeps them. Every PlayStation button, on the keyboard
 and on controllers, can be moved in the launcher (Settings, Buttons: click a key slot and press the new key;
+the Mouse page there picks what each mouse button does;
 Reset tab restores the defaults) or with `key_*` / `pad_*` in `teambuddies.ini`, fast-forward only there
 (`key_fast_forward`, `pad_fast_forward`); button prompts show the keys you chose.
 Controllers (Xbox, DualShock 4, DualSense, Switch Pro and other SDL-supported pads,
@@ -84,7 +131,8 @@ Online, Shift+F1 to F4 are quick chat (below).
 
 Online play is still experimental: if a match stops with a connection problem or "the games diverged", please
 report it with every player's `teambuddies.log`. Everyone needs the same version of the game and the same disc
-image; an older version cannot join a newer one.
+image; an older version cannot join a newer one, and the European and USA versions cannot play together. Online the
+European version plays in English.
 
 ### Getting into a game
 

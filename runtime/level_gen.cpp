@@ -1413,13 +1413,16 @@ std::vector<u16> label(const u16* vram, const u16 (*recs)[7], const char* const 
 
 // ---- the loading picture ----
 
-const s64 PW = 640, PH = 480;
+// the loading pictures' size: 640 x 480, or 640 x 512 on a PAL disc (the same pictures with 16 more lines above and
+// below); loading() takes the height from the disc's own pictures
+const s64 PW = 640;
+s64 PH = 480;
 
 std::vector<u16> picture(const std::vector<u8>& t, const char* what) {   // a 16-bit TIM of 640 x 480 at (0, 0)
     auto w16 = [&](size_t o) { return (u32)t[o] | (u32)t[o + 1] << 8; };
     if (t.size() < (size_t)(20 + PW * PH * 2) || w16(0) != 0x10 || w16(2) || w16(4) != 2 || w16(6) || w16(12) || w16(14) ||
         w16(16) != PW || w16(18) != PH)
-        fail(std::string(what) + " is not a 640 x 480 16-bit picture");
+        fail(std::string(what) + " is not a 640 x " + str(PH) + " 16-bit picture");
     std::vector<u16> p((size_t)(PW * PH));
     for (size_t i = 0; i < p.size(); i++) p[i] = (u16)w16(20 + 2 * i);
     return p;
@@ -1555,7 +1558,7 @@ std::vector<u16> ground(const Buf& level) {
             const s64 L[4] = {light[(size_t)(j * 65 + i)], light[(size_t)(j * 65 + i + 1)], light[(size_t)((j + 1) * 65 + i)],
                               light[(size_t)((j + 1) * 65 + i + 1)]};
             for (s64 sy = 0; sy < 10; sy++) {
-                const s64 y = 639 - (j * 10 + sy) - 80;   // north up, rows 80 .. 559 of the 640
+                const s64 y = 639 - (j * 10 + sy) - (640 - PH) / 2;   // north up, rows 80 .. 559 of the 640 (PAL 64 .. 575)
                 if (y < 0 || y >= PH) continue;
                 for (s64 sx = 0; sx < 10; sx++) {
                     const s64 fx = 2 * sx + 1, fy = 2 * sy + 1;
@@ -1728,7 +1731,7 @@ std::vector<MTri> level_models(const GroundArt& art, Parts& ts, std::vector<MTim
 std::vector<u16> perspective(const Buf& level, const LevelView& view) {
     const GroundArt art(level);
     const Pnd& pnd = art.pnd;
-    const s64 SW = 1280, SH = 960, Q = 16384;
+    const s64 SW = 2 * PW, SH = 2 * PH, Q = 16384;
     const s64 e[3] = {view.eye[0], view.eye[1], view.eye[2]};
     const s64 fw[3] = {(s64)view.at[0] - e[0], (s64)view.at[1] - e[1], (s64)view.at[2] - e[2]};
     const s64 fl = isqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]), rl = isqrt(fw[0] * fw[0] + fw[2] * fw[2]);
@@ -1888,6 +1891,8 @@ struct Letter { char c; int from; s64 x0, y0, x1, y1, n, dy; };
 
 // the map from above (no pads) or through view, with words[0] over words[1] in the game's letters (see level_gen.h)
 std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3], const char* const words[2], const LevelView* view) {
+    if (src[0]->size() >= 20) PH = (s64)((*src[0])[18] | (*src[0])[19] << 8) == 512 ? 512 : 480;
+    const s64 PAL = (PH - 480) / 2;   // PAL's pictures: the letters 16 lines lower
     const std::vector<u16> pic[3] = {picture(*src[0], "entry 367"), picture(*src[1], "entry 375"), picture(*src[2], "entry 380")};
     std::vector<u16> p = view ? perspective(level, *view) : ground(level);
     // the letters, as the coverage of their white (0 .. 256: black outline .. white), in two lines
@@ -1905,7 +1910,7 @@ std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3], const 
         {'T', 2, 342, 144, 385, 204, 1354, 1},    // HOT
     };
     const int rows = words[1] && *words[1] ? 2 : 1;   // one word: one line, half way between the two
-    const s64 TOP[2] = {rows == 2 ? 168 : 204, 241}, GAP = 3, M = 3;
+    const s64 TOP[2] = {(rows == 2 ? 168 : 204) + PAL, 241 + PAL}, GAP = 3, M = 3;
     if (!words[0] || !*words[0]) fail("the name has no letters");
     std::vector<s64> cover((size_t)(PW * PH), 0);
     for (int row = 0; row < rows; row++) {
@@ -1921,7 +1926,9 @@ std::vector<u16> loading(const Buf& level, const std::vector<u8>* src[3], const 
         }
         if (width + 2 * (M + 6) > PW) fail(std::string("the word ") + words[row] + " is too long for the picture");
         s64 x = PW / 2 - fdiv(width, 2);
-        for (const Letter* l : ls) {
+        for (const Letter* lt : ls) {
+            const Letter moved = {lt->c, lt->from, lt->x0, lt->y0 + PAL, lt->x1, lt->y1 + PAL, lt->n, lt->dy};
+            const Letter* l = &moved;
             const std::vector<Blob> bs = blobs(pic[l->from], l->x0 - M, l->y0 - M, l->x1 + M, l->y1 + M);
             const Blob* b = nullptr;
             for (const Blob& c : bs)

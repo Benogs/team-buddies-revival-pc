@@ -25,7 +25,8 @@ extern const char* const k_tex_filter_names[TEX_COUNT]; // ini values
 struct Bindings {
     int key[BA_COUNT][BIND_KEYS]; // key_info() index, -1 = none
     int pad[BA_COUNT];            // PadInput, -1 = none
-    Bindings() { bind_defaults(key, pad); }
+    int mouse[MI_COUNT];          // BindAction up to BA_FAST pressed by each mouse button, -1 = none (mouse_* in the ini)
+    Bindings() { bind_defaults(key, pad); mouse_defaults(mouse); }
 };
 
 struct Settings {
@@ -62,6 +63,13 @@ struct Settings {
     bool multitap = false;     // emulate a multitap in port 1 (4 players)
     bool vibration = true;     // controller rumble
     bool analog_stick = true;  // the pad is a DualShock in analog mode: the left stick steers in any direction
+    bool mouse = true;         // keyboard and mouse as a PC game has them (aim.cpp): in a battle the mouse turns the
+                               // camera and aims, its buttons press bind.mouse; in the menus wheel and clicks
+    int mouse_sensitivity = 100; // percent: at 100 a mouse count turns the camera by 1.25 of 4096 a circle
+    bool camera_stick = true;  // a controller's right stick turns the camera; pushed, the buddy faces where it looks
+    int camera_angle = 45;     // degrees, 15-85: how steeply the battle camera looks down (the game's: 45)
+    bool camera_tilt_free = false; // the mouse and the right stick also tilt the camera up and down from there
+    bool camera_invert_y = false;  // with camera_tilt_free: moving the mouse or stick up tilts the camera down
     bool skip_intro = true;    // press Start through the logo and intro movies at boot
     bool fast_loading = true;  // while the game reads the disc it runs unpaced (the loading screens go by quickly)
     bool check_updates = true; // the launcher looks for a newer release on GitHub when it opens

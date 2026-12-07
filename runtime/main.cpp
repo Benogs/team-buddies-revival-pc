@@ -14,6 +14,7 @@
 #include <map>
 #include <cstdlib>
 #include <cstring>
+#include "region.h"
 
 #ifdef _WIN32
 #pragma comment(lib, "comdlg32.lib")
@@ -40,7 +41,8 @@ static std::string ask_cue() {
     ofn.lpstrFilter = "PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = "Select your Team Buddies (USA, SLUS-00869) disc image";
+    static std::string title = std::string("Select your ") + g_rec_title + " (" + g_rec_serial + ") disc image";
+    ofn.lpstrTitle = title.c_str();
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (GetOpenFileNameA(&ofn)) return buf;
     return "";
@@ -81,7 +83,7 @@ static void raise_stack_limit() {
 }
 #endif
 
-// saves: savedata/SLUS-00869/*.bin; an old memcards/cardN.mcd is split up once (TB_CARD_DIR: test harness, both)
+// saves: savedata/<serial>/*.bin (SLUS-00869, SCES-01923); an old memcards/cardN.mcd is split up once (TB_CARD_DIR: test harness, both)
 void cards_open_own() {
     if (const char* cd = getenv("TB_CARD_DIR")) card_init(cd, cd);
     else card_init(g_base_dir + "savedata", g_base_dir + "memcards");
@@ -117,6 +119,7 @@ static void machine_reset(const std::vector<u8>& exe) {
     sio_reset();
     interp_reset();
     online_view_reset();
+    aim_reset();
     platform_common_reset();
     netplay_machine_reset(); // the session's settings, cards and input delay (or this machine's own again)
     power_on(exe);
@@ -162,11 +165,13 @@ int main(int argc, char** argv) {
     if (!cd_open(g_settings.disc)) fatal("Cannot open the disc image:\n%s", g_settings.disc.c_str());
     std::vector<u8> cnf = cd_read_file("SYSTEM.CNF");
     std::string cs(cnf.begin(), cnf.end());
-    if (cs.find("SLUS_008.69") == std::string::npos)
-        fatal("This disc is not Team Buddies (USA, SLUS-00869).\nPlease select the correct disc image.");
+    // the release the game code was recompiled from (region.h)
+    if (cs.find(g_rec_boot) == std::string::npos)
+        fatal("This disc is not %s (%s).\nThis build of the port was made from that disc; please select it.",
+              g_rec_title, g_rec_serial);
     settings_save(ini); // the disc path is remembered only once it is known to be the game
-    std::vector<u8> exe = cd_read_file("SLUS_008.69");
-    if (exe.size() < 0x800) fatal("Cannot read SLUS_008.69 from the disc");
+    std::vector<u8> exe = cd_read_file(g_rec_boot);
+    if (exe.size() < 0x800) fatal("Cannot read %s from the disc", g_rec_boot);
     // the recompiled code must match the executable on the disc
     {
         const RecImage& im = g_rec_images[0];

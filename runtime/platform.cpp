@@ -62,6 +62,30 @@ bool plat_key(int k) {
     return k >= 0 && k < KEY_COUNT && (GetAsyncKeyState(key_info(k).vk) & 0x8000) != 0;
 }
 
+// the mouse in a battle (aim.cpp): raw input gives its motion, the cursor is hidden and kept inside the window
+static bool s_mouse_held;
+static int s_wheel_rest;   // a wheel's part-notches (high-resolution wheels send less than WHEEL_DELTA)
+static void mouse_clip() {
+    RECT r;
+    GetClientRect(s_hwnd, &r);
+    POINT a = {r.left, r.top}, b = {r.right, r.bottom};
+    ClientToScreen(s_hwnd, &a);
+    ClientToScreen(s_hwnd, &b);
+    RECT c = {a.x, a.y, b.x, b.y};
+    ClipCursor(&c);
+}
+void plat_mouse_capture(bool on) {
+    s_mouse_held = on;
+    s_wheel_rest = 0;
+    if (on) {
+        mouse_clip();
+        SetCursor(nullptr);
+    } else {
+        ClipCursor(nullptr);
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    }
+}
+
 static void resize_swapchain();
 static void set_exclusive(bool on);
 static bool s_exclusive;          // DXGI exclusive fullscreen requested (display = fullscreen)
@@ -102,10 +126,34 @@ void platform_get_window_size(int& w, int& h) {
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CLOSE: platform_request_quit(); return 0;
-    case WM_SIZE: resize_swapchain(); return 0;
+    case WM_SIZE: resize_swapchain(); if (s_mouse_held) mouse_clip(); return 0;
+    case WM_MOVE: if (s_mouse_held) mouse_clip(); break;
     case WM_ACTIVATE:
         s_focus = LOWORD(w) != WA_INACTIVE;
         if (s_focus && s_exclusive) s_reenter_exclusive = true; // handled on the next present, outside the message
+        if (!s_focus && s_mouse_held) ClipCursor(nullptr);      // aim.cpp lets go of it at the next frame
+        return 0;
+    // the mouse (aim.cpp)
+    case WM_INPUT: {
+        RAWINPUT ri;
+        UINT size = sizeof ri;
+        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
+            aim_mouse_move(ri.data.mouse.lLastX, ri.data.mouse.lLastY);
+        break; // DefWindowProc cleans up
+    }
+    case WM_SETCURSOR:
+        if (s_mouse_held && LOWORD(l) == HTCLIENT) { SetCursor(nullptr); return TRUE; }
+        break;
+    case WM_LBUTTONDOWN: case WM_LBUTTONUP: aim_mouse_button(MI_LEFT, m == WM_LBUTTONDOWN); return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: aim_mouse_button(MI_RIGHT, m == WM_RBUTTONDOWN); return 0;
+    case WM_MBUTTONDOWN: case WM_MBUTTONUP: aim_mouse_button(MI_MIDDLE, m == WM_MBUTTONDOWN); return 0;
+    case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        aim_mouse_button(GET_XBUTTON_WPARAM(w) == XBUTTON1 ? MI_BACK : MI_FORWARD, m == WM_XBUTTONDOWN);
+        return TRUE;
+    case WM_MOUSEWHEEL:
+        s_wheel_rest += GET_WHEEL_DELTA_WPARAM(w);
+        if (s_wheel_rest / WHEEL_DELTA) { aim_mouse_wheel(s_wheel_rest / WHEEL_DELTA); s_wheel_rest %= WHEEL_DELTA; }
         return 0;
     case WM_SYSKEYDOWN:
         if (w == VK_RETURN && (l & (1 << 29))) { platform_toggle_fullscreen(); return 0; }
@@ -116,6 +164,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         break;
     case WM_KEYDOWN:
         if (!(l & (1 << 30)) && w >= VK_F1 && w <= VK_F12) hotkey((int)(w - VK_F1) + 1, GetKeyState(VK_SHIFT) < 0);
+        if (w == VK_ESCAPE && !(l & (1 << 30))) aim_mouse_escape(); // back, pause, or lets go of the mouse (aim.cpp)
         return 0;
     case WM_CHAR: online_menu_char((u32)w, (l & (1 << 30)) != 0); return 0; // the host address (online_menu.cpp)
     }
@@ -1031,6 +1080,10 @@ bool platform_init() {
     const bool hidden = hidden_run();
     if (hidden) SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     else ShowWindow(s_hwnd, SW_SHOW);
+    if (!hidden) { // the mouse's motion as it comes from the device (aim.cpp), not the cursor's
+        RAWINPUTDEVICE rid = {0x01, 0x02, 0, s_hwnd}; // generic desktop, mouse
+        if (!RegisterRawInputDevices(&rid, 1, sizeof rid)) plog("mouse: no raw input (%lu)\n", GetLastError());
+    }
     if (!d3d_init()) fatal("Direct3D 11 is not available");
     if (hidden) {
         IDXGIDevice* dx = nullptr;

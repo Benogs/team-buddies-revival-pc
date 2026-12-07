@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The European disc (SCES-01923) works, at 50 Hz like the PAL original, online too.
+- Mouse aiming in battles: the mouse turns the camera freely and your buddy faces where it looks, left click fires.
+- The controller's right stick turns the camera too.
+- New mouse, mouse_sensitivity, camera_stick and mouse_* settings.
+- Camera height: the arrow keys up and down set how steeply the battle camera looks down (15 to 85 degrees), left
+  and right turn it. The launcher has a slider for it, and the angle is kept. Optional free tilt with the mouse.
+- Esc pauses a battle offline and goes back in the menus; in the menus the mouse clicks, goes back and scrolls.
+- Launcher: mouse speed, camera height, free tilt and right stick settings, and a Mouse page for the mouse buttons.
+- Four Fords and The Great Flood on the European disc too, with their names and loading pictures.
+- Online on the European disc every battle, toy and option is open, as on the USA one.
+
+### Changed
+- New default keys: WASD walk, Space jumps, E acts, Q switches buddy. Old inis with untouched keys get them too.
+- The arrow keys no longer walk: they move the camera.
+- Everyone online needs this version, it can't play with 0.9.0 or older.
+- European and USA versions can't play together online.
+
 ## 0.9.0 - 2026-12-05
 
 ### Added

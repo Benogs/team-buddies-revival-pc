@@ -40,9 +40,12 @@ u64 cpu_now();             // current time in CPU cycles
 void sched_run();
 
 const u64 CPU_HZ = 33868800;
-const u64 CYCLES_PER_LINE = 2152;
-const u64 LINES_PER_FRAME = 263;
-const u64 CYCLES_PER_FRAME = CYCLES_PER_LINE * LINES_PER_FRAME;
+// the video standard is the release's (region.h, g_rec_pal): NTSC 263 lines of 2152 CPU cycles a frame (59.84
+// vblanks a second), PAL (Europe) 314 lines of 2168 (49.75)
+extern const bool g_rec_pal;
+#define CYCLES_PER_LINE (g_rec_pal ? (u64)2168 : (u64)2152)
+#define LINES_PER_FRAME (g_rec_pal ? (u64)314 : (u64)263)
+#define CYCLES_PER_FRAME (CYCLES_PER_LINE * LINES_PER_FRAME)
 
 // ------------------------------------------------------------------ interrupts
 enum { IRQ_VBLANK, IRQ_GPU, IRQ_CDROM, IRQ_DMA, IRQ_TIMER0, IRQ_TIMER1, IRQ_TIMER2, IRQ_SIO0, IRQ_SIO1, IRQ_SPU, IRQ_PIO };
@@ -396,6 +399,8 @@ extern bool g_gpu_skip_draw;     // GP0 commands keep setting state, but draw no
 extern bool g_gpu_flat2d;        // polygons being sent are the port's own 2D drawing: no PGXP, never the 3D world's,
                                  // still on in-between frames
 void view_match_step();          // rt_call: the match loop is about to run its next step
+void aim_match_step();           // the same, for aim.cpp (a battle is on)
+void aim_reset();                // machine reset: no battle
 void view_build_begin(u32 view); // rt_call: around the two functions that build a view's primitives
 void view_build_end();
 bool view_list_begin();          // dma_run, a GPU list: true = ask view_packet() for each packet

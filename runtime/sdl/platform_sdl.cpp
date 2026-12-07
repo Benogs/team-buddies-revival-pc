@@ -5,6 +5,7 @@
 #include "../files.h"
 #include "sdl_platform.h"
 #include "app_icon.h"
+#include "../region.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -116,9 +117,47 @@ double platform_refresh_exact() {
     return s_hz_exact;
 }
 
+// the mouse in a battle (aim.cpp): relative mode hides the cursor and reports the device's motion
+static float s_mouse_dx, s_mouse_dy, s_wheel_rest; // part-counts and part-notches not passed on yet
+void plat_mouse_capture(bool on) {
+    s_mouse_dx = s_mouse_dy = s_wheel_rest = 0;
+    if (s_window) SDL_SetWindowRelativeMouseMode(s_window, on);
+}
+static int mouse_input(Uint8 b) {
+    switch (b) {
+    case SDL_BUTTON_LEFT: return MI_LEFT;
+    case SDL_BUTTON_RIGHT: return MI_RIGHT;
+    case SDL_BUTTON_MIDDLE: return MI_MIDDLE;
+    case SDL_BUTTON_X1: return MI_BACK;
+    case SDL_BUTTON_X2: return MI_FORWARD;
+    default: return -1;
+    }
+}
+
 // ---------------------------------------------------------------- events
 static void handle_event(const SDL_Event& e) {
     switch (e.type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        if (aim_mouse_captured()) {
+            s_mouse_dx += e.motion.xrel;
+            s_mouse_dy += e.motion.yrel;
+            const int x = (int)s_mouse_dx, y = (int)s_mouse_dy;
+            s_mouse_dx -= (float)x;
+            s_mouse_dy -= (float)y;
+            if (x || y) aim_mouse_move(x, y);
+        }
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        aim_mouse_button(mouse_input(e.button.button), e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        break;
+    case SDL_EVENT_MOUSE_WHEEL: {
+        s_wheel_rest += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
+        const int n = (int)s_wheel_rest;
+        s_wheel_rest -= (float)n;
+        if (n) aim_mouse_wheel(n);
+        break;
+    }
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED: platform_request_quit(); break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: s_focus = true; break;
@@ -140,6 +179,7 @@ static void handle_event(const SDL_Event& e) {
             else if (e.key.key == SDLK_ESCAPE) online_menu_char(27, e.key.repeat);
         }
         if (e.key.repeat) break;
+        if (e.key.key == SDLK_ESCAPE) aim_mouse_escape(); // back, pause, or lets go of the mouse (aim.cpp)
         if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) { platform_toggle_fullscreen(); break; }
         if (e.key.key >= SDLK_F1 && e.key.key <= SDLK_F12) hotkey((int)(e.key.key - SDLK_F1) + 1, (e.key.mod & SDL_KMOD_SHIFT) != 0);
         break;
@@ -370,8 +410,8 @@ std::string platform_ask_disc() {
     }
     if (pick.path.empty())
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Team Buddies",
-                                 "No disc image was chosen.\nStart the game with the path of your Team Buddies (USA, SLUS-00869) "
-                                 ".cue file, or put the disc image next to the game.", nullptr);
+                                 (std::string("No disc image was chosen.\nStart the game with the path of your ") + g_rec_title +
+                                  " (" + g_rec_serial + ") .cue file, or put the disc image next to the game.").c_str(), nullptr);
     return pick.path;
 }
 

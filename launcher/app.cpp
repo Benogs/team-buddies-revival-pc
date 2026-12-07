@@ -65,7 +65,9 @@ static std::wstring ago(long long t) {
 // ---------------------------------------------------------------- app state
 static std::wstring s_dir;         // folder of the launcher (and the game)
 static std::string s_ini;          // teambuddies.ini (TB_INI overrides, like the game)
-static std::wstring s_saves;       // savedata/SLUS-00869 (TB_CARD_DIR overrides the savedata root, like the game)
+static std::wstring s_save_root;   // savedata/ (TB_CARD_DIR overrides it, like the game)
+static std::wstring s_serial = L"SLUS-00869"; // the release of the disc picked: its saves' folder
+static std::wstring s_saves;       // savedata/<serial>/
 static std::wstring s_legacy;      // folder of old cardN.mcd images
 static int s_page = 0;             // 0 play, 1 settings, 2 patch notes
 static int s_tab = 0;              // settings: graphics, display, game, controls
@@ -94,7 +96,7 @@ static void save() {
     if (!settings_save(s_ini)) snack(L"Couldn't save teambuddies.ini. Is the game folder read-only?");
 }
 
-// .cue -> first FILE's .bin; Team Buddies (USA) has SLUS_008.69 in SYSTEM.CNF near the start of the data track.
+// .cue -> first FILE's .bin; SYSTEM.CNF near the start of the data track names the release's executable.
 // Cached by path and timestamp: it runs whenever the window is activated.
 static void check_disc() {
     static std::string last_path;
@@ -139,23 +141,33 @@ static void check_disc() {
             return;
         }
     }
-    bool found = false;
+    // the releases the port can be built from (recomp/region_*.inc); the game checks it is the one it was built from
+    static const struct { const char* key; const wchar_t* title; const wchar_t* serial; } releases[] = {
+        {"SLUS_008.69", L"Team Buddies (USA)", L"SLUS-00869"},
+        {"SCES_019.23", L"Team Buddies (Europe)", L"SCES-01923"},
+    };
+    int found = -1;
     if (FILE* f = plat::open_file(bin, "rb")) {
         static char buf[1 << 16];
-        const char key[] = "SLUS_008.69";
         size_t total = 0, n;
         std::string tail;
-        while (!found && total < (8u << 20) && (n = fread(buf, 1, sizeof buf, f)) > 0) {
+        while (found < 0 && total < (8u << 20) && (n = fread(buf, 1, sizeof buf, f)) > 0) {
             std::string chunk = tail + std::string(buf, n);
-            found = chunk.find(key) != std::string::npos;
+            for (int k = 0; k < (int)(sizeof releases / sizeof releases[0]) && found < 0; k++)
+                if (chunk.find(releases[k].key) != std::string::npos) found = k;
             tail = chunk.substr(chunk.size() > 16 ? chunk.size() - 16 : 0);
             total += n;
         }
         fclose(f);
     }
-    s_disc.state = found ? 1 : 2;
-    s_disc.title = found ? L"Team Buddies (USA)" : L"Not Team Buddies (USA)";
-    s_disc.detail = found ? file_name(path) + L" · SLUS-00869" : file_name(path) + L" · the port needs SLUS-00869";
+    s_disc.state = found >= 0 ? 1 : 2;
+    if (found >= 0) {
+        s_serial = releases[found].serial;
+        if (!s_save_root.empty()) s_saves = s_save_root + s_serial + plat::kSep;
+    }
+    s_disc.title = found >= 0 ? releases[found].title : L"Not Team Buddies";
+    s_disc.detail = found >= 0 ? file_name(path) + L" · " + releases[found].serial
+                               : file_name(path) + L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)";
 }
 
 // the same search the game does: a .cue next to the launcher or up to two folders above
@@ -177,7 +189,7 @@ static void find_disc() {
     }
 }
 
-// saves are one file each in savedata/SLUS-00869 (card 1) and its card2 folder; an old memcards/card1.mcd
+// saves are one file each in savedata/<serial> (card 1) and its card2 folder; an old memcards/card1.mcd
 // still counts until the game's next start splits it up
 static void check_saves() {
     SaveInfo v;
@@ -285,7 +297,7 @@ void app_disc_chosen(const std::wstring& path) {
     g_settings.disc = a;
     save();
     check_disc();
-    if (s_disc.state == 2) snack(L"That disc isn't Team Buddies (USA). This port only runs SLUS-00869.");
+    if (s_disc.state == 2) snack(L"That disc isn't Team Buddies. This port runs SLUS-00869 (USA) and SCES-01923 (Europe).");
     plat::redraw();
     if (s_play_after_choose && (s_disc.state == 1 || s_disc.state == 2)) { s_play_after_choose = false; play(); }
 }
@@ -491,9 +503,10 @@ enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 
     ID_AICLEAR = 49,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
     ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH,
-    ID_ICONS = 70, ID_VIBRATION, ID_ANALOG,
+    ID_ICONS = 70, ID_VIBRATION, ID_ANALOG, ID_MOUSE, ID_MOUSE_SENS, ID_CAM_ANGLE, ID_CAM_TILT, ID_CAM_STICK,
     ID_UPDATE = 80, ID_UPDATE_AUTO, ID_UPDATE_PAGE, ID_UPDATE_BAR,
     ID_BIND_DEV = 90, ID_BIND = 100, // ID_BIND + action * 8 + 0/1: key slots, 2/3: their clear buttons, 4: controller
+    ID_BIND_MOUSE = 600, // + MouseInput: what each mouse button presses
     ID_DLG = 900, ID_DLG_SKIP, ID_DLG_LATER, ID_DLG_UPDATE, ID_DLG_NOTES, // the update pop-up
 };
 
@@ -594,7 +607,7 @@ static void footer() {
     u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::primary : col::error;
     circle(36, f.y + f.h / 2, 5, dot);
     std::wstring t = s_disc.state == 0 ? L"No disc yet" : s_disc.title;
-    std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies (USA) .cue and you're good to go" : s_disc.detail;
+    std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies .cue and you're good to go" : s_disc.detail;
     float bw = 148, cw = text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48;
     text(t, {52, f.y + 18, W - bw - cw - 120, 22}, F_TITLE, col::on_surface);
     text(d, {52, f.y + 40, W - bw - cw - 120, 20}, F_BODY_SMALL, col::on_surface_variant);
@@ -726,10 +739,10 @@ static void page_play() {
         sub = L"Team Buddies is up and running. Have fun!";
     } else if (s_disc.state == 0) {
         head = L"First, find your disc.";
-        sub = L"Pick your Team Buddies (USA) .cue with Choose disc, down in the corner.";
+        sub = L"Pick your Team Buddies .cue with Choose disc, down in the corner.";
     } else if (s_disc.state == 2) {
         head = L"Is that the right disc?"; // not recognised; Play stays on, the check may miss
-        sub = L"It doesn't look like Team Buddies (USA). Pick another disc, or hit Play to try it anyway.";
+        sub = L"It doesn't look like Team Buddies. Pick another disc, or hit Play to try it anyway.";
     } else if (s_disc.state != 1) {
         head = L"Can't find your disc.";
         sub = L"The disc image isn't where it used to be. Choose it again down below.";
@@ -799,7 +812,7 @@ static void page_play() {
     icon(ic::save, {sc.x + 14, sc.y + 10, 32, 32}, col::on_secondary_container);
     const std::wstring mv = s_save.count == 0 ? L"No saves yet"
                           : std::to_wstring(s_save.count) + (s_save.count == 1 ? L" save" : L" saves");
-    const std::wstring md = s_save.count == 0 ? std::wstring(L"They'll land in savedata") + plat::kSep + L"SLUS-00869"
+    const std::wstring md = s_save.count == 0 ? std::wstring(L"They'll land in savedata") + plat::kSep + s_serial
                                               : L"Last saved " + ago(s_save.newest);
     const float mw = text_width(mv, F_TITLE);
     text(mv, {sc.x + 60, sc.y, mw + 4, sc.h}, F_TITLE, col::on_surface);
@@ -859,7 +872,10 @@ static void reset_tab() {
     case 2: // CPU speed and smooth sound are set in the ini only, so Reset leaves them
         s.skip_intro = d.skip_intro; s.volume = d.volume;
         s.check_updates = d.check_updates; s.discord = d.discord; break;
-    case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick; break;
+    case 3:
+        s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick;
+        s.mouse = d.mouse; s.mouse_sensitivity = d.mouse_sensitivity; s.camera_angle = d.camera_angle;
+        s.camera_tilt_free = d.camera_tilt_free; s.camera_stick = d.camera_stick; break;
     case 4: s.bind = d.bind; break;
     }
     save();
@@ -899,7 +915,8 @@ static void recommend() {
 }
 
 // ---------------------------------------------------------------- settings: the Buttons tab
-static int s_bind_dev;            // what the Buttons tab shows: 0 = the keyboard's keys, 1 = the controller's buttons
+static int s_bind_dev;            // what the Buttons tab shows: 0 = the keyboard's keys, 1 = the controller's buttons,
+                                  // 2 = the mouse's
 static int s_cap_action = -1;     // the key slot waiting for its key (action, slot); -1 = none
 static int s_cap_slot;
 
@@ -978,6 +995,17 @@ static void ps_mark(int a, float x, float y) {
     case BA_START: line(x - 5, y - 6, x + 6, y, grey, 2); line(x + 6, y, x - 5, y + 6, grey, 2); line(x - 5, y + 6, x - 5, y - 6, grey, 2); break;
     case BA_SELECT: stroke({x - 8, y - 3, 16, 6}, grey, 3, 2); break;
     case BA_FAST: for (float d : {-6.0f, 1.0f}) { line(x + d, y - 6, x + d + 6, y, grey, 2); line(x + d + 6, y, x + d, y + 6, grey, 2); } break;
+    case BA_CAM_UP: case BA_CAM_DOWN: case BA_CAM_LEFT: case BA_CAM_RIGHT: { // a camera: body, lens, and which way
+        stroke({x - 9, y - 6, 14, 12}, grey, 2, 1.5f);
+        line(x + 5, y - 2, x + 10, y - 5, grey, 1.5f);
+        line(x + 5, y + 2, x + 10, y + 5, grey, 1.5f);
+        line(x + 10, y - 5, x + 10, y + 5, grey, 1.5f);
+        static const float dir[4][2] = {{0, -1}, {0, 1}, {-1, 0}, {1, 0}};
+        const float dx = dir[a - BA_CAM_UP][0], dy = dir[a - BA_CAM_UP][1], tx = x - 2 + dx * 3, ty = y + dy * 3;
+        line(tx, ty, tx - dx * 3 - dy * 3, ty - dy * 3 - dx * 3, grey, 1.5f);
+        line(tx, ty, tx - dx * 3 + dy * 3, ty - dy * 3 + dx * 3, grey, 1.5f);
+        break;
+    }
     default: {
         static const wchar_t* sh[] = {L"L1", L"R1", L"L2", L"R2"};
         static const wchar_t* st[] = {L"L3", L"R3"};
@@ -1033,25 +1061,51 @@ static bool key_chip(int a, int i, Rc r) {
 static void tab_buttons() {
     using namespace ui;
     const float cx = content_x(), cw = content_w();
-    std::vector<std::wstring> dev = {L"Keyboard", L"Controller"};
+    std::vector<std::wstring> dev = {L"Keyboard", L"Controller", L"Mouse"};
     if (segmented(ID_BIND_DEV, {cx, 198, segmented_width(dev), 40}, dev, s_bind_dev)) s_cap_action = -1;
     text(s_bind_dev == 0 ? L"Click a key, then press the new one. Esc keeps the old one."
-                         : L"Every controller plays with these; the left stick always walks.",
+         : s_bind_dev == 1 ? L"Every controller plays with these; the left stick always walks."
+                           : L"For battles. In the menus a click picks, a right-click goes back.",
          {cx + segmented_width(dev) + 20, 198, cw - segmented_width(dev) - 20, 40}, F_BODY_SMALL, col::on_surface_variant);
-    // two columns: the d-pad, the face buttons and Start; Select, the shoulders and the sticks (fast-forward: ini only)
-    const float y0 = 256, pitch = std::min(40.0f, std::floor((H - kFooterH - 8 - y0) / 9)), colw = (cw - 32) / 2;
-    static const int order[2][9] = {{BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_START},
-                                    {BA_SELECT, BA_L1, BA_R1, BA_L2, BA_R2, BA_L3, BA_R3, -1, -1}};
+    const float y0 = 256;
     bool hit = false;
+    if (s_bind_dev == 2) { // the mouse: what each button presses
+        static const wchar_t* names[MI_COUNT] = {L"Left button", L"Right button", L"Middle button", L"Back side button",
+                                                 L"Forward side button", L"Wheel up", L"Wheel down"};
+        const float pitch = std::min(44.0f, std::floor((H - kFooterH - 8 - y0) / MI_COUNT)), colw = std::min(cw, 520.0f);
+        std::vector<std::wstring> items = {L"None"};
+        for (int a = 0; a < BA_FAST; a++) items.push_back(act_name(a));
+        for (int m = 0; m < MI_COUNT; m++) {
+            const float y = y0 + m * pitch;
+            if (m > 0) line(cx, y + 0.5f, cx + colw, y + 0.5f, col::outline_variant);
+            text(names[m], {cx, y, colw - 200, pitch}, F_BODY, col::on_surface);
+            int v = g_settings.bind.mouse[m] + 1;
+            if (dropdown(ID_BIND_MOUSE + m, {cx + colw - 176, y + (pitch - 32) / 2, 176, 32}, items, v)) {
+                g_settings.bind.mouse[m] = v - 1;
+                save();
+                snack(std::wstring(names[m]) + L" is " + items[v] + L" now.");
+            }
+        }
+        return;
+    }
+    // two columns: the d-pad, the face buttons, Start and Select; the shoulders, the sticks and the camera keys
+    // (fast-forward: ini only)
+    const float pitch = std::min(40.0f, std::floor((H - kFooterH - 8 - y0) / 10)), colw = (cw - 32) / 2;
+    static const int order[2][10] = {
+        {BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_START, BA_SELECT},
+        {BA_L1, BA_R1, BA_L2, BA_R2, BA_L3, BA_R3, BA_CAM_UP, BA_CAM_DOWN, BA_CAM_LEFT, BA_CAM_RIGHT}};
     for (int c = 0; c < 2; c++)
-    for (int n = 0; n < 9 && order[c][n] >= 0; n++) {
+    for (int n = 0; n < 10 && order[c][n] >= 0; n++) {
         const int a = order[c][n];
         const float x = cx + c * (colw + 32), y = y0 + n * pitch;
         if (n > 0) line(x, y + 0.5f, x + colw, y + 0.5f, col::outline_variant);
         ps_mark(a, x + 14, y + pitch / 2);
         text(act_name(a), {x + 36, y, colw - 36, pitch}, F_BODY, col::on_surface);
         const float ch = 30, cy = y + (pitch - ch) / 2;
-        if (s_bind_dev == 0) {
+        if (s_bind_dev == 1 && a >= BA_CAM_UP) { // a controller turns the camera with its right stick
+            text(a <= BA_CAM_DOWN ? L"Right stick (free tilt)" : L"Right stick", {x + colw - 176, cy, 176, ch},
+                 F_BODY_SMALL, col::on_surface_variant, A_RIGHT);
+        } else if (s_bind_dev == 0) {
             const float w = 104;
             for (int i = 0; i < BIND_KEYS; i++) hit |= key_chip(a, i, {x + colw - (BIND_KEYS - i) * (w + 8) + 8, cy, w, ch});
         } else {
@@ -1099,7 +1153,7 @@ static void page_settings() {
     fill({ix + 8, ty + 45, iw - 16, 3}, col::primary, 1.5f);
 
     bool hw = s.renderer == 1;
-    s_rows = s_tab == 0 ? 8 : s_tab == 1 ? 7 : 6; // Graphics has 8 rows, Display 7
+    s_rows = s_tab == 0 ? 8 : s_tab == 1 ? 7 : s_tab == 3 ? 9 : 6; // Graphics has 8 rows, Display 7, Controls 9
     switch (s_tab) {
     case 0: {
         std::vector<std::wstring> ren = {L"Hardware", L"Software"};
@@ -1307,6 +1361,38 @@ static void page_settings() {
         if (toggle(ID_ANALOG,
                    row(3, L"Analog stick", L"Walk any way you like with the left stick (off: 8 directions)", 52),
                    s.analog_stick))
+            save();
+        if (toggle(ID_MOUSE,
+                   row(4, L"Mouse",
+                       L"Turns the camera and aims in a battle, Esc pauses. In the menus: click, right-click, wheel", 52),
+                   s.mouse))
+            save();
+        // the two sliders: one write per drag
+        auto percent_row = [&](int id, int r, const wchar_t* title, const wchar_t* sub, int& v, int lo, int hi,
+                               const wchar_t* unit, bool on) {
+            Rc vr = row(r, title, sub, 280, on);
+            Rc track = {vr.x + 10, vr.y, vr.w - 70, vr.h};
+            int x = v;
+            if (slider(id, track, x, lo, hi, on)) { v = x; request_frame(); }
+            static int saved[2] = {-1, -1};
+            int& sv = saved[id == ID_MOUSE_SENS ? 0 : 1];
+            if (!held(id) && sv != v) { if (sv >= 0) save(); sv = v; }
+            text(std::to_wstring(v) + unit, {vr.r() - 48, vr.y, 48, vr.h}, F_LABEL,
+                 on ? col::on_surface : col::alpha(col::on_surface, 0.38f), A_RIGHT);
+        };
+        percent_row(ID_MOUSE_SENS, 5, L"Mouse speed", L"How fast the camera turns as you move the mouse",
+                    s.mouse_sensitivity, 10, 400, L"%", s.mouse);
+        percent_row(ID_CAM_ANGLE, 6, L"Camera height",
+                    L"The arrow keys up and down change it in a battle. 45\u00B0 is the original",
+                    s.camera_angle, 15, 85, L"\u00B0", true);
+        if (toggle(ID_CAM_TILT,
+                   row(7, L"Free camera tilt",
+                       L"Moving the mouse or the right stick up and down tilts the camera too (off: it stays where you set it)", 52),
+                   s.camera_tilt_free))
+            save();
+        if (toggle(ID_CAM_STICK,
+                   row(8, L"Right stick camera", L"A controller's right stick turns the camera; pushed, your buddy aims that way", 52),
+                   s.camera_stick))
             save();
         break;
     }
@@ -1695,6 +1781,8 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
         draw();
     }, 4);
     ui::close_popup();
+    s_bind_dev = 2;
+    ui::snapshot(dir + L"launcher_settings_buttons_mouse.png", draw, 2);
     s_bind_dev = 0;
 }
 
@@ -1707,7 +1795,8 @@ static std::wstring folder(std::wstring d) {
 void app_init(const AppStart& st) {
     s_dir = st.dir;
     s_ini = st.ini;
-    s_saves = (st.card_dir.empty() ? s_dir + L"savedata" + plat::kSep : folder(st.card_dir)) + L"SLUS-00869" + plat::kSep;
+    s_save_root = st.card_dir.empty() ? s_dir + L"savedata" + plat::kSep : folder(st.card_dir);
+    s_saves = s_save_root + s_serial + plat::kSep;
     s_legacy = st.card_dir.empty() ? s_dir + L"memcards" + plat::kSep : folder(st.card_dir);
     s_cleanup_tries = st.updated ? 8 : 0;
     settings_load(s_ini);

@@ -1,7 +1,7 @@
 # Building
 
-Building needs your own disc image of *Team Buddies* (USA, SLUS-00869): the recompiler reads the game's
-executables from it. Nothing from the game is in this repository.
+Building needs your own disc image of *Team Buddies* (USA, SLUS-00869, or Europe, SCES-01923: see
+[Other releases](#other-releases)): the recompiler reads the game's executables from it. Nothing from the game is in this repository.
 
 Stack: C++17, MSVC (Visual Studio 2022 Build Tools, C++ workload + Windows SDK), Direct3D 11, XAudio2,
 Direct2D/DirectWrite (launcher), SDL3 3.4 for controllers (`third_party/SDL3`, zlib licence; `SDL3.dll` is
@@ -77,6 +77,30 @@ are committed, so building needs no shader compiler.
    `./build_mac.sh misses`) feeds `misses.txt` in as well, so a rebuild turns that code into native code. A
    plain build leaves `misses.txt` out on purpose: online play needs the same game build on every platform, so
    move a real find into `extra_seeds.txt` instead.
+
+## Other releases
+
+The recompiler's patch and hook tables, `extra_seeds.txt` and the runtime's `GA()` / `GAI()` (`runtime/region.h`)
+name addresses in the USA release (SLUS-00869). For another release, `recomp/region_<serial>.inc` says where the
+same code and data are there; the recompiler picks it from the executable `SYSTEM.CNF` boots, stops on a release it
+does not know, and writes `generated/rec_addr.h` (the runtime's addresses) and the release's name, serial and video
+standard (`g_rec_boot`, `g_rec_serial`, `g_rec_title`, `g_rec_pal` in `rec_table.cpp`). A build plays the release it
+was made from: the game checks the disc, keeps its saves in `savedata\<serial>\`, and a PAL release runs at 50 Hz
+(314 lines a frame) as on a European console, since its timers and speeds are made for that. Supported so far:
+Europe (SCES-01923; Four Fords and the 48th map are not built for it yet).
+
+`tools/region/gen_region.py` writes the region file. It needs the USA code, taken from the assembly of the
+[USA decompilation](https://github.com/hcbt/tbuddies-decomp) (no USA disc), and your disc image of the other
+release:
+
+```
+python tools/region/gen_region.py path\to\tbuddies-decomp "path\to\Team Buddies (Europe).bin"
+```
+
+Run it again after adding or moving a patch, hook, moved table, extra seed or runtime `GA()`: the recompiler names
+any address the file lacks.
+
+On Windows, keep the checkout's path short (MSVC cannot open `third_party\realesrgan\*.inc` past 260 characters).
 
 ## Testing
 

@@ -39,7 +39,14 @@ static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
 }
 
 // the ini's format: an older ini gets a changed default once when it is read (2: smooth_sound on)
-static const int INI_VERSION = 3;
+static const int INI_VERSION = 5;
+
+// mouse_<button> = the PlayStation button it presses (up, cross, square, l1...) or none
+static int parse_action(const std::string& v, int keep) {
+    if (v == "none") return -1;
+    for (int a = 0; a < BA_FAST; a++) if (v == bind_action(a).ini) return a;
+    return keep;
+}
 
 void settings_load(const std::string& path) {
     std::ifstream f(path);
@@ -115,6 +122,12 @@ void settings_load(const std::string& path) {
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("analog_stick", s.analog_stick);
+    B("mouse", s.mouse);
+    I("mouse_sensitivity", s.mouse_sensitivity);
+    B("camera_stick", s.camera_stick);
+    I("camera_angle", s.camera_angle);
+    if (kv.count("camera_tilt")) s.camera_tilt_free = kv["camera_tilt"] == "free";
+    B("camera_invert_y", s.camera_invert_y);
     B("skip_intro", s.skip_intro);
     B("fast_loading", s.fast_loading);
     B("check_updates", s.check_updates);
@@ -137,9 +150,45 @@ void settings_load(const std::string& path) {
             for (int p = 0; p < PI_COUNT; p++) if (v == pad_info(p).ini) s.bind.pad[a] = p;
         }
     }
+    // 4: keyboard and mouse (WASD, the mouse aims): an ini whose keys are all still the old defaults gets the new
+    // ones once; keys someone chose stay
+    if (ini_version < 4) {
+        bool old = true;
+        for (int a = 0; a <= BA_FAST && old; a++)
+            for (int i = 0; i < BIND_KEYS; i++) {
+                const char* n = bind_keys_v3()[a][i];
+                if (s.bind.key[a][i] != (n ? key_by_name(n) : -1)) old = false;
+            }
+        if (old) {
+            int pad[BA_COUNT];
+            bind_defaults(s.bind.key, pad);
+        }
+    }
+    // 5: the arrows set the battle camera's height and turn it (aim.cpp) instead of walking, where they still are
+    // the second keys of WASD
+    if (ini_version < 5) {
+        static const char* const was[4][2] = {{"W", "Up"}, {"S", "Down"}, {"A", "Left"}, {"D", "Right"}};
+        bool same = true;
+        for (int a = BA_UP; a <= BA_RIGHT; a++)
+            for (int i = 0; i < 2; i++) if (s.bind.key[a][i] != key_by_name(was[a][i])) same = false;
+        if (same) for (int a = BA_UP; a <= BA_RIGHT; a++) s.bind.key[a][1] = -1;
+    }
+    // the camera's keys an ini does not name yet: none of those another action has
+    for (int a = BA_CAM_UP; a <= BA_CAM_RIGHT; a++) {
+        if (kv.count("key_" + std::string(bind_action(a).ini))) continue;
+        for (int& k : s.bind.key[a])
+            for (int o = 0; o < BA_COUNT; o++)
+                if (o != a && k >= 0 && (s.bind.key[o][0] == k || s.bind.key[o][1] == k)) k = -1;
+    }
+    for (int m = 0; m < MI_COUNT; m++) {
+        const std::string k = std::string("mouse_") + mouse_input_ini(m);
+        if (kv.count(k)) s.bind.mouse[m] = parse_action(kv[k], s.bind.mouse[m]);
+    }
     s.window_w = std::clamp(s.window_w, 320, 16384);
     s.window_h = std::clamp(s.window_h, 240, 16384);
     s.volume = std::clamp(s.volume, 0, 200);
+    s.mouse_sensitivity = std::clamp(s.mouse_sensitivity, 1, 1000);
+    s.camera_angle = std::clamp(s.camera_angle, 15, 85);
     s.xbr_cache_mb = std::clamp(s.xbr_cache_mb, 0, 1024);
     s.ai_disk_cache_mb = std::clamp(s.ai_disk_cache_mb, -1, 1 << 20);   // -1: no limit
     if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
@@ -229,6 +278,20 @@ bool settings_save(const std::string& path) {
         f << "vibration = " << b(s.vibration) << "\n";
         f << "; the controller's left stick steers in any direction (off: like the d-pad, 8 directions)\n";
         f << "analog_stick = " << b(s.analog_stick) << "\n";
+        f << "; keyboard and mouse like a PC game: in a battle the mouse turns the camera and aims (your buddy faces\n";
+        f << "; where the camera looks, WASD walk and step sideways), its buttons: mouse_*; in the menus the wheel\n";
+        f << "; moves, a left click picks, a right click goes back; Esc goes back, and pauses a battle offline\n";
+        f << "mouse = " << b(s.mouse) << "\n";
+        f << "; how far the camera turns as the mouse moves, in percent (1-1000)\n";
+        f << "mouse_sensitivity = " << s.mouse_sensitivity << "\n";
+        f << "; a controller's right stick turns the camera; pushed, your buddy faces where the camera looks\n";
+        f << "camera_stick = " << b(s.camera_stick) << "\n";
+        f << "; how steeply the battle camera looks down, in degrees (15-85; the original: 45)\n";
+        f << "camera_angle = " << s.camera_angle << "\n";
+        f << "; fixed: the camera stays at camera_angle; free: moving the mouse (or the right stick) up and down tilts it\n";
+        f << "camera_tilt = " << (s.camera_tilt_free ? "free" : "fixed") << "\n";
+        f << "; with camera_tilt = free: moving the mouse up tilts the camera down instead of up\n";
+        f << "camera_invert_y = " << b(s.camera_invert_y) << "\n";
         f << "; skip the logos and intro movies at start\n";
         f << "skip_intro = " << b(s.skip_intro) << "\n";
         f << "; loading screens go by as fast as the PC can run the game (it still reads the whole disc file)\n";
@@ -250,14 +313,23 @@ bool settings_save(const std::string& path) {
         f << "; buttons (the launcher's Buttons tab): key_* = up to two keys, comma-separated (A-Z, 0-9, Up, Down, Left,\n";
         f << "; Right, Enter, Space, Backspace, Tab, Left Shift, Right Ctrl, Num 0, Comma, Page Up...) or none; pad_* = the\n";
         f << "; controller button: south, east, west, north, back, start, left_shoulder, right_shoulder, left_trigger,\n";
-        f << "; right_trigger, left_stick, right_stick, dpad_up, dpad_down, dpad_left, dpad_right or none\n";
+        f << "; right_trigger, left_stick, right_stick, dpad_up, dpad_down, dpad_left, dpad_right or none;\n";
+        f << "; key_camera_*: in a battle they set the camera's height (up, down) and turn it (left, right); in the\n";
+        f << "; menus they move like the d-pad\n";
         for (int a = 0; a < BA_COUNT; a++) {
             std::string k;
             for (int i = 0; i < BIND_KEYS; i++)
                 if (s.bind.key[a][i] >= 0 && s.bind.key[a][i] < KEY_COUNT) k += (k.empty() ? "" : ", ") + std::string(key_info(s.bind.key[a][i]).name);
             const int p = s.bind.pad[a];
             f << "key_" << bind_action(a).ini << " = " << (k.empty() ? "none" : k) << "\n";
-            f << "pad_" << bind_action(a).ini << " = " << (p >= 0 && p < PI_COUNT ? pad_info(p).ini : "none") << "\n";
+            if (a <= BA_FAST) f << "pad_" << bind_action(a).ini << " = " << (p >= 0 && p < PI_COUNT ? pad_info(p).ini : "none") << "\n";
+        }
+        f << "; mouse buttons (with mouse = true, in a battle): the PlayStation button each presses (up, down, left,\n";
+        f << "; right, cross, circle, square, triangle, l1, r1, l2, r2, start, select, l3, r3) or none; a notch of the\n";
+        f << "; wheel taps its button once\n";
+        for (int m = 0; m < MI_COUNT; m++) {
+            const int a = s.bind.mouse[m];
+            f << "mouse_" << mouse_input_ini(m) << " = " << (a >= 0 && a < BA_FAST ? bind_action(a).ini : "none") << "\n";
         }
         f.flush();
         if (!f) { f.close(); file_delete(tmp); return false; }

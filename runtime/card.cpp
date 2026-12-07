@@ -1,6 +1,6 @@
 // card.cpp - memory cards. The game sees two standard 128 KB cards; on disk every save is its own file:
-//   savedata\SLUS-00869\<PS1 file name>.bin          card 1: the save's raw 8 KB blocks
-//   savedata\SLUS-00869\card2\<PS1 file name>.bin    card 2
+//   savedata\<serial>\<PS1 file name>.bin          card 1: the save's raw 8 KB blocks (SLUS-00869, SCES-01923)
+//   savedata\<serial>\card2\<PS1 file name>.bin    card 2
 //   ...\backup\<PS1 file name>.bin                   the previous version of a save the game overwrote or deleted
 // The card image is assembled from those files at start. Game writes go to the image; once the game has
 // stopped writing for half a second (and at exit) the changed saves are written back (temp file + rename).
@@ -14,8 +14,9 @@
 #include <map>
 #include <set>
 #include "files.h"
+#include "region.h"
 
-static const char* const kGameCode = "SLUS-00869";
+static const char* const kGameCode = g_rec_serial;   // the release's (region.h)
 static const int FRAME = 128, BLOCK = 8192, CARD_SIZE = 128 * 1024, SYNC_DELAY = 30; // vblanks
 
 struct Slot {

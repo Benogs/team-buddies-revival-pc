@@ -1,6 +1,7 @@
 // cdrom.cpp - CD-ROM controller reading straight from the user's CUE/BIN image,
 // including XA-ADPCM streaming audio and CD-DA playback.
 #include "rec.h"
+#include "region.h"
 #include "psx.h"
 #include "level_gen.h"
 #include <atomic>
@@ -91,8 +92,8 @@ static u64 s_extra_hash;                      // FNV-1a of the built levels one 
 static const u32 EXTRA_FILE = 46, EXTRA_AS = 6, EXTRA_TYPE = 1, EXTRA_SPRITE = 35;
 static const char* const EXTRA_NAME[EXTRAS] = {"Four Fords (the 47th map)", "the 48th map"};
 static const char* const EXTRA_TAG[EXTRAS] = {"Four Fords", "the 48th map"};
-static const u32 MENU_FILE = 0x800CF392u, MENU_SPRITES = 0x800CDBC0u, MENU_SPRITE_OF = 0x800CD15Cu;
-static const u32 MENU_TYPE = 0x800CD1D8u, MENU_TYPES = 0x800CD1B8u;   // BATTLE SELECT: the type row, its record types
+static const u32 MENU_FILE = GAI(MNU, 0x800CF392u), MENU_SPRITES = GAI(MNU, 0x800CDBC0u), MENU_SPRITE_OF = GAI(MNU, 0x800CD15Cu);
+static const u32 MENU_TYPE = GAI(MNU, 0x800CD1D8u), MENU_TYPES = GAI(MNU, 0x800CD1B8u);   // BATTLE SELECT: the type row, its record types
 static const u32 LABEL_FROM[3] = {21, 23, 29};   // the labels the letters come from (level_label)
 
 bool extra_on() { return s_extra_pick.load(std::memory_order_relaxed) != 0; }
@@ -203,8 +204,8 @@ bool cd_find_file(const char* name, u32& lba, u32& size) {
     return false;
 }
 
-// BUDDIES.DAT's index ("BD\xff\x02", then u32 start sector and u32 size per entry): its first 6 sectors
-// size (if given): BUDDIES.DAT's size in bytes
+// BUDDIES.DAT's index ("BD", u16 its entries (USA 767, Europe 1229), then u32 start sector and u32 size per entry):
+// its first 6 sectors. size (if given): BUDDIES.DAT's size in bytes
 static bool dat_index(const char* tag, u32& dat, std::vector<u8>& index, u32* size = nullptr) {
     u32 dat_size;
     if (!cd_find_file("BUDDIES.DAT", dat, dat_size)) { plog("cd: %s: no BUDDIES.DAT\n", tag); return false; }
@@ -214,7 +215,11 @@ static bool dat_index(const char* tag, u32& dat, std::vector<u8>& index, u32* si
         if (!read_disc_sector(dat + s, raw)) { plog("cd: %s: BUDDIES.DAT index unreadable\n", tag); return false; }
         memcpy(&index[s * 2048], raw + 24, 2048);
     }
-    if (memcmp(index.data(), "BD\xff\x02", 4) != 0) { plog("cd: %s: BUDDIES.DAT index not found\n", tag); return false; }
+    const u32 entries = (u32)index[2] | (u32)index[3] << 8;
+    if (memcmp(index.data(), "BD", 2) != 0 || entries < 400 || 4 + 8 * (entries + 1) > index.size()) {
+        plog("cd: %s: BUDDIES.DAT index not found\n", tag);
+        return false;
+    }
     if (index[4] != 6 || index[5] || index[6] || index[7]) { plog("cd: %s: BUDDIES.DAT index is not 6 sectors\n", tag); return false; }
     if (size) *size = dat_size;
     return true;
@@ -222,10 +227,23 @@ static bool dat_index(const char* tag, u32& dat, std::vector<u8>& index, u32* si
 
 #include "fourfords.inc"
 
-// BUDDIES.DAT entry n from the disc as it is (the level files of TB_LEVEL_FILE left out), for level_gen
+// The BUDDIES.DAT entries used here are named by their number on the USA disc. The European one has the texts and
+// pictures of three languages: its battle levels (USA 213-258) are 260 entries further on, its loading pictures
+// (USA 366-386) 258 in English, 312 in French and 366 in German. The levels are the same files.
+static bool dat_europe() { return strcmp(g_rec_serial, "SCES-01923") == 0; }
+static u32 dat_number(u32 n, int language = 0) {
+    if (!dat_europe()) return n;
+    if (n >= 213 && n <= 258) return n + 260;
+    if (n >= 366 && n <= 386) return n + 258 + 54 * (u32)language;
+    return n;
+}
+
+// BUDDIES.DAT entry n (its USA number) from the disc as it is (the level files of TB_LEVEL_FILE left out), for level_gen
 static u32 s_dat, s_dat_size;   // BUDDIES.DAT's first sector and size: no entry reaches past its end
 static std::vector<u8> s_dat_index;
-static bool dat_entry(u32 n, std::vector<u8>& out) {
+static bool dat_entry_at(u32 n, std::vector<u8>& out);
+static bool dat_entry(u32 n, std::vector<u8>& out) { return dat_entry_at(dat_number(n), out); }
+static bool dat_entry_at(u32 n, std::vector<u8>& out) {
     if (s_dat_index.size() < 12 + 8 * ((size_t)n + 1)) return false;
     auto word = [](size_t off) { u32 v; memcpy(&v, &s_dat_index[off], 4); return v; };
     const u32 start = word(4 + 8 * (size_t)n), size = word(8 + 8 * (size_t)n), next = word(4 + 8 * ((size_t)n + 1));
@@ -242,7 +260,7 @@ static bool dat_entry(u32 n, std::vector<u8>& out) {
 static void cd_extra_level() {
     if (!dat_index("Four Fords", s_dat, s_dat_index, &s_dat_size)) return;
     auto word = [&](u32 off) { u32 v; memcpy(&v, &s_dat_index[off], 4); return v; };
-    const u32 e = 213 + EXTRA_AS, start = word(4 + 8 * e), size = word(8 + 8 * e), next = word(4 + 8 * (e + 1));
+    const u32 e = dat_number(213 + EXTRA_AS), start = word(4 + 8 * e), size = word(8 + 8 * e), next = word(4 + 8 * (e + 1));
     u64 all = 1469598103934665603ull;
     for (u32 m = 0; m < EXTRAS; m++) {   // Four Fords first: the 48th map only with it
         const auto t0 = std::chrono::steady_clock::now();
@@ -307,11 +325,12 @@ static u64 fnv16(const u16* p, size_t n) {
 
 const u16* extra_loading(int x, int y, int w, int h, const u16* data) {
     const u32 k = s_extra_pick.load(std::memory_order_relaxed);
-    if (!g_extra || !k || x || y || w != 640 || h != 480) return data;
+    const int ph = g_rec_pal ? 512 : 480;   // the pictures' height: PAL's have 16 more lines above and below
+    if (!g_extra || !k || x || y || w != 640 || h != ph) return data;
     const u32 m = k - 1;
     static int s_made[EXTRAS];              // 0 not yet, 1 made, -1 failed (Quarry's picture stays)
     static std::vector<u16> s_pic[EXTRAS];  // each map's picture
-    static u64 s_quarry;                    // FNV-1a of Quarry's picture as the game uploads it
+    static u64 s_quarry[3];                 // FNV-1a of Quarry's picture as the game uploads it, in each language
     if (!s_made[m]) {
         const auto t0 = std::chrono::steady_clock::now();
         std::vector<u8> quarry, flog, doggie;
@@ -319,16 +338,24 @@ const u16* extra_loading(int x, int y, int w, int h, const u16* data) {
         if (!dat_entry(367, quarry) || !dat_entry(375, flog) || !dat_entry(380, doggie)) err = "entries 367, 375, 380 unreadable";
         else if (m ? level_loading(s_extra_data[m], quarry, flog, doggie, k_map48_name, &k_map48_view, s_pic[m], err)
                    : level_loading(s_extra_data[m], quarry, flog, doggie, k_fourfords_name, &k_fourfords_view, s_pic[m], err)) {
-            std::vector<u16> q((size_t)640 * 480);
-            for (size_t i = 0; i < q.size(); i++) q[i] = (u16)(quarry[20 + 2 * i] | quarry[21 + 2 * i] << 8);
-            s_quarry = fnv16(q.data(), q.size());
+            for (int l = 0; l < (dat_europe() ? 3 : 1); l++) {   // the European disc: English, French, German
+                std::vector<u8> t;
+                if (l && !dat_entry_at(dat_number(367, l), t)) continue;
+                const std::vector<u8>& src = l ? t : quarry;
+                if (src.size() < 20 + (size_t)640 * ph * 2) continue;
+                std::vector<u16> q((size_t)640 * ph);
+                for (size_t i = 0; i < q.size(); i++) q[i] = (u16)(src[20 + 2 * i] | src[21 + 2 * i] << 8);
+                s_quarry[l] = fnv16(q.data(), q.size());
+            }
         }
         s_made[m] = err.empty() ? 1 : -1;
         const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         if (s_made[m] > 0) plog("cd: %s: loading picture made, %lld ms\n", EXTRA_TAG[m], ms);
         else plog("cd: %s: no loading picture (%s), Quarry's is shown\n", EXTRA_TAG[m], err.c_str());
     }
-    return s_made[m] > 0 && fnv16(data, (size_t)640 * 480) == s_quarry ? s_pic[m].data() : data;
+    if (s_made[m] <= 0) return data;
+    const u64 f = fnv16(data, (size_t)640 * ph);
+    return f == s_quarry[0] || f == s_quarry[1] || f == s_quarry[2] ? s_pic[m].data() : data;
 }
 
 std::vector<u8> cd_read_file(const char* name) {
@@ -681,9 +708,9 @@ static void command(u8 cmd) {
         else push_int(3, {stat()}, ACK);
         break;
     }
-    case 0x1A: // GetID: licensed NTSC-U data disc
+    case 0x1A: // GetID: licensed data disc, NTSC-U (SCEA) or PAL (SCEE) as the release
         push_int(3, {stat()}, ACK);
-        push_int(2, {0x02, 0x00, 0x20, 0x00, 'S', 'C', 'E', 'A'}, 33000);
+        push_int(2, {0x02, 0x00, 0x20, 0x00, 'S', 'C', 'E', (u8)(g_rec_pal ? 'E' : 'A')}, 33000);
         break;
     case 0x1C: push_int(3, {stat()}, ACK); break;
     case 0x1E: push_int(3, {stat()}, ACK); push_int(2, {stat()}, 500000); break;

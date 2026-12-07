@@ -19,7 +19,8 @@ program is statically recompiled to C++, and native code takes the place of the 
 CD-ROM, BIOS). No emulator and no BIOS file.
 
 > [!IMPORTANT]
-> Bring your own disc: you need a disc image of the **USA release (SLUS-00869)**. Nothing from the game is included.
+> Bring your own disc: you need a disc image of the **USA release (SLUS-00869)**, or of the **European release
+> (SCES-01923)** for a build made for it ([BUILDING.md](docs/BUILDING.md)). Nothing from the game is included.
 
 <p align="center">
   <img src="docs/images/launcher-play.png" width="49%" alt="The launcher: disc, controllers, saves and keys">
@@ -34,7 +35,7 @@ CD-ROM, BIOS). No emulator and no BIOS file.
 | <img src="docs/images/tile-framerate.svg" width="36" alt=""><br>**Frame&nbsp;rate** | 60 fps or more (up to 500, or your monitor's rate) at the game's own speed<br><sub>PlayStation: 30 fps in battle</sub> |
 | <img src="docs/images/tile-loading.svg" width="36" alt=""><br>**Loading** | About a second, online too<br><sub>PlayStation: up to 12 seconds</sub> |
 | <img src="docs/images/tile-online.svg" width="36" alt=""><br>**Multiplayer** | [Online](#online-play) for 2–6 players with a whole screen each (experimental), or up to 4 on one PC<br><sub>PlayStation: up to 4 on one TV</sub> |
-| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble and analog movement; full keyboard play; every key and button can be changed; the button prompts follow what you use |
+| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble and analog movement; keyboard and mouse play with free mouse aiming and an adjustable camera height; every key and button can be changed; the button prompts follow what you use |
 | <img src="docs/images/tile-saves.svg" width="36" alt=""><br>**Saves** | Files, with the previous version of each kept<br><sub>PlayStation: memory card</sub> |
 | <img src="docs/images/tile-launcher.svg" width="36" alt=""><br>**Launcher** | Settings, disc check, saves, patch notes; updates itself |
 | <img src="docs/images/tile-discord.svg" width="36" alt=""><br>**Discord** | Your status shows where you are: menus, story map, battle |
@@ -94,7 +95,8 @@ image, so nothing builds without it. Details, layout and tests: [docs/BUILDING.m
 - This repository and its releases contain **no game data**: no disc image, no files from the disc, no
   graphics, sound, music or movies. The game's executable holds the game's program translated to native code
   only; at every start it reads the game's data from your disc image.
-- To play you need your own copy of the USA disc. Other regions are not supported.
+- To play you need your own copy of the USA disc, or of the European disc for a build made for it. Other regions
+  are not supported.
 - The project sells nothing.
 
 ## Credits and licence

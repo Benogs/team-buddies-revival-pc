@@ -168,6 +168,10 @@ u32 gte_read_ctrl(u32 reg);
 void gte_write_ctrl(u32 reg, u32 v);
 void gte_command(u32 op);
 void rt_hook_frustum_planes(CPU* c); // after ENG 800AAA14 (the recompiler's return hooks): widescreen side planes
+void aim_unit(CPU* c);               // aim.cpp, after a unit's step turned it (ENG 80053F6C): a player's buddy aims
+u32 aim_camera_target(u32 camera, u32 yaw); // aim.cpp: the yaw a camera turns to, with its player's turn
+u32 aim_camera_tilt(u32 camera, int which, u32 value); // aim.cpp: the distance (0) or height (1) it moves to, tilted
+void aim_cameras_reset();            // aim.cpp: a battle sets its cameras up (ENG 8009F6B4)
 
 // more than four players (six.cpp); called from the recompiler's patches (recomp.cpp: k_patches), only with g_six on
 extern bool g_six;

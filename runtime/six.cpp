@@ -30,6 +30,7 @@
 // chase each other, TB_SIX_VIEW=0..5 or "cycle": the view shown, TB_SIX_LOG=1: where the players are,
 // TB_SIX_BUDDIES=n: a crate with a buddy for a team every n steps, TB_SIX_KILL=n: a unit of teams 1 to 3 dies every n steps.
 #include "rec.h"
+#include "region.h"
 #include "psx.h"
 #include "platform_common.h"
 #include <algorithm>
@@ -46,18 +47,18 @@ extern u64 g_dbg_frames;
 
 namespace {
 
-const u32 CFG = 0x8004B394u;    // match setup: u16 +0 views, +2 human players, +4 teams, u32 +8 split layout
-const u32 TEAMS = 0x800BAC58u, TEAM_SIZE = 228;   // +0 colour, +16 lost, +84 in the battle
+const u32 CFG = GA(0x8004B394u);    // match setup: u16 +0 views, +2 human players, +4 teams, u32 +8 split layout
+const u32 TEAMS = GA(0x800BAC58u), TEAM_SIZE = 228;   // +0 colour, +16 lost, +84 in the battle
 const u32 BASES = 0x8000A000u, SPAWN = 0x8000A200u, HUMANS = 0x8000A400u, HUMAN_SIZE = 316, KILLS = 0x8000B300u;
 const u32 KILL_ROWS = 0x8000B080u;   // the game's kill rows (800B9B6C) for six teams (recomp.cpp k_moves)
-const u32 OPTIONS = 0x8004A9C4u, OPTIONS6 = 0x8000B340u;   // a player: u32 +12 button layout, +28 vibration, u8 +80 +84 camera
-const u32 GROUND = 0x800BB3F4u, FRAMES = 0x800BB3FCu, ANIMS = 0x800BB400u, ANIM_COUNT = 0x800BB404u, PAD_FRAMES = 0x8000B400u;
-const u32 PADS = 0x8004A904u, PAD_STATUS = 0x8004A994u, PAD_FLAGS = 0x8004A98Cu;   // 16 bytes a pad; a byte a pad
-const u32 OBJECTS = 0x800BB40Cu, OBJECT_COUNT = 0x800BE000u, OBJECT_SIZE = 244, SECTIONS = 0x800BE004u, RECORDS = 0x8000C000u;
-const u32 BASE = 0x801166A0u, BASE_SIZE = 328;
-const u32 HEIGHTS = 0x800BB3E4u;   // the ground's vertices: 65 x 65, 8 bytes each, s16 +0 height
-const u32 UNITS = 0x8010C230u, UNIT_PLACES = SIX_UNIT_PLACES;   // the list of units (buddies and ghosts): u32 +4 in use
-const u32 GHOSTS = 0x8004AA6Cu;  // the battle's GHOSTS (a Death Match's lives, 0 = OFF), as BATTLE SELECT's START set it
+const u32 OPTIONS = GA(0x8004A9C4u), OPTIONS6 = 0x8000B340u;   // a player: u32 +12 button layout, +28 vibration, u8 +80 +84 camera
+const u32 GROUND = GA(0x800BB3F4u), FRAMES = GA(0x800BB3FCu), ANIMS = GA(0x800BB400u), ANIM_COUNT = GA(0x800BB404u), PAD_FRAMES = 0x8000B400u;
+const u32 PADS = GA(0x8004A904u), PAD_STATUS = GA(0x8004A994u), PAD_FLAGS = GA(0x8004A98Cu);   // 16 bytes a pad; a byte a pad
+const u32 OBJECTS = GA(0x800BB40Cu), OBJECT_COUNT = GA(0x800BE000u), OBJECT_SIZE = 244, SECTIONS = GA(0x800BE004u), RECORDS = 0x8000C000u;
+const u32 BASE = GAI(GAME, 0x801166A0u), BASE_SIZE = 328;
+const u32 HEIGHTS = GA(0x800BB3E4u);   // the ground's vertices: 65 x 65, 8 bytes each, s16 +0 height
+const u32 UNITS = GAI(GAME, 0x8010C230u), UNIT_PLACES = SIX_UNIT_PLACES;   // the list of units (buddies and ghosts): u32 +4 in use
+const u32 GHOSTS = GA(0x8004AA6Cu);  // the battle's GHOSTS (a Death Match's lives, 0 = OFF), as BATTLE SELECT's START set it
 const u32 ZONES = 0x8000C400u, ZONES_SIZE = 0x800, CRATES = 0x8000CC00u, CRATES_ROW = 40, MAX_ZONES = 16;
 const int PAD_OF[6] = {0, 4, 1, 2, 3, 5};   // test harness: player -> pad slot (players 1 and 2 keep the real pads)
 int s_session;   // the players of the online session (5 or 6), 0 without one
@@ -361,7 +362,7 @@ bool six_hill() { return s_hill_teams != 0; }
 // it in the 2 MB of RAM the online check covers. The model of the rule (and a check against a RAM dump) is the test
 // harness's more_land.py.
 namespace {
-const u32 ZONE_MAP = 0x800BB3F8u;   // 128 x 128 half-cells of 256 units, a byte each: bit 0x10 = no unit goes there
+const u32 ZONE_MAP = GA(0x800BB3F8u);   // 128 x 128 half-cells of 256 units, a byte each: bit 0x10 = no unit goes there
 const u16 CHOCKS_WAHAY = 0x1B;      // CFG +16, the level (+12 is only its row in a menu list)
 u8 s_new[4096], s_pure[4096];       // cells, from land() for ground_tiles(): ground now / never any no-go
 
@@ -568,9 +569,13 @@ bool variant_ground() {
 }
 } // namespace
 
-// the level loader's own steps, run again on the new grids (generated code)
-void f_ENG_800A7FBC(CPU* c);   // the heights' bounds: a0, a1 = the 8 x 8 blocks' lowest and highest, a2 = the heights
-void f_ENG_800A74C0(CPU* c);   // the light of the cells, from the heights and the tiles
+// the level loader's own steps, run again on the new grids (generated code; looked up, as their names are the
+// release's addresses): ENG 800A7FBC the heights' bounds (a0, a1 = the 8 x 8 blocks' lowest and highest, a2 = the
+// heights), ENG 800A74C0 the light of the cells, from the heights and the tiles
+static void eng_call(CPU* c, u32 a) {
+    if (RecFn fn = rec_lookup(a)) fn(c);
+    else fatal("six: no recompiled function at %08X", a);
+}
 
 // ENG 800A5A88, loading a level: after the zone map (800A65BC). The heights, their bounds, the tiles, the animated cells
 // and the light (800A5AC8) are in already: change the grids, then work out the bounds and the light again. The CPU's
@@ -583,13 +588,13 @@ void six_more_land(CPU* c) {
     u32 r[32];
     memcpy(r, c->r, sizeof r);
     const u32 hi = c->hi, lo = c->lo;
-    c->r[4] = mem_read32(0x800BB3ECu);
-    c->r[5] = mem_read32(0x800BB3E8u);
+    c->r[4] = mem_read32(GA(0x800BB3ECu));
+    c->r[5] = mem_read32(GA(0x800BB3E8u));
     c->r[6] = mem_read32(HEIGHTS);
-    c->r[31] = 0x800A5A90u;
-    f_ENG_800A7FBC(c);
-    c->r[31] = 0x800A5A90u;
-    f_ENG_800A74C0(c);
+    c->r[31] = GA(0x800A5A90u);
+    eng_call(c, GA(0x800A7FBCu));
+    c->r[31] = GA(0x800A5A90u);
+    eng_call(c, GA(0x800A74C0u));
     memcpy(c->r, r, sizeof r);
     c->hi = hi;
     c->lo = lo;
@@ -889,7 +894,7 @@ void six_perm(CPU* c) { c->r[21] = 0; }
 // Test harness, hidden runs only (TB_HIDDEN): TB_BASES=<number> draws with that seed instead, TB_BASES=2,0,1 gives
 // team 1 base 2, team 2 base 0, team 3 base 1 (a different base for every team, else it is drawn as usual).
 namespace {
-const u32 BASE_COUNT = 0x8011669Cu, TEAM_COUNT = 0x800BDFBCu;
+const u32 BASE_COUNT = GAI(GAME, 0x8011669Cu), TEAM_COUNT = GA(0x800BDFBCu);
 const u32 ORDER = 0x8000A1F0u;     // 8 bytes: team -> base, s5 of the loop
 const u32 NO_HOUSE = 0x8000A100u;  // what the loop colours for a base without a house or a flag pole (+70, +72)
 u32 s_no_house;                    // the bases that got NO_HOUSE (bit a base), for bases_online_end
@@ -1134,7 +1139,7 @@ u32 six_zone_team(u32 t) { return capture() && t >= 6 && t < 8 ? t - 2 : t; }
 // or 4 players (s_hill: six_hill_level adds the bases). Otherwise (offline, or a session of 2) it says two again,
 // should the file in RAM still be the one a 3-6 player session changed.
 void six_menu_maps() {
-    const u32 a = mem_read32(0x800CDBB4u) & 0x1FFFFF, t = 0x80000000u | a;
+    const u32 a = mem_read32(GAI(MNU, 0x800CDBB4u)) & 0x1FFFFF, t = 0x80000000u | a;
     if (!a || a >= 0x1FF000) return;
     const bool open = g_six || s_hill;   // online, 3 to 6 players
     const u32 n = mem_read16(t + 4), first = mem_read16(t + 6), from = open ? 2 : 4, to = open ? 4 : 2;
@@ -1174,14 +1179,14 @@ void six_unit() {
 const u32 s_buddies = [] { const char* e = getenv("TB_SIX_BUDDIES"); return e ? (u32)atoi(e) : 0u; }();
 static void buddies(CPU* c) {
     static u32 was;
-    const u32 now = mem_read32(0x800BDF98u), items = mem_read32(0x800BC328u), item = mem_read32(0x800BC32Cu);   // steps
+    const u32 now = mem_read32(GA(0x800BDF98u)), items = mem_read32(GA(0x800BC328u)), item = mem_read32(GA(0x800BC32Cu));   // steps
     if (now == was || now % s_buddies) return;
     was = now;
     const u32 t = now / s_buddies % (u32)teams(), team = TEAMS + t * TEAM_SIZE;
     const u32 who = mem_read32(team + 28);
     u32 k = 0;
     while (k < items && mem_read32(item + k * 24 + 4) != 3) k++;
-    RecFn open = rec_lookup(0x800704B4u);
+    RecFn open = rec_lookup(GA(0x800704B4u));
     if (!who || !mem_read32(team + 84) || k == items || !open) return;
     const CPU keep = *c;
     c->r[4] = item + k * 24; c->r[5] = who | 0x80000000u; c->r[6] = (who | 0x80000000u) + 8;
@@ -1198,7 +1203,7 @@ static void buddies(CPU* c) {
 const u32 s_kill = [] { const char* e = getenv("TB_SIX_KILL"); return e ? (u32)atoi(e) : 0u; }();
 static void kill() {
     static u32 was;
-    const u32 now = mem_read32(0x800BDF98u);
+    const u32 now = mem_read32(GA(0x800BDF98u));
     if (now == was || now % s_kill) return;
     was = now;
     const u32 t = now / s_kill % 3u, team = TEAMS + t * TEAM_SIZE, n = mem_read32(team + 84);

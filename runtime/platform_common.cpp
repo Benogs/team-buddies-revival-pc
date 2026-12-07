@@ -608,6 +608,7 @@ void poll_input() {
     prev_kb = kb;
     // controllers (SDL3); the first one shares player 1 with the keyboard
     int pad_family = gamepad_poll(0);
+    aim_input(); // the mouse (in a battle) and the controllers' right sticks: the camera's turn and the aim
     switch (g_settings.button_icons) {
     case 1: g_input_device = DEV_PLAYSTATION; break;
     case 2: g_input_device = DEV_XBOX; break;
@@ -724,6 +725,7 @@ void poll_input() {
         }
     }
     netplay_sync(); // online: replaces the pads with both players' input for this frame
+    aim_frame();    // every player's camera turns by what its pad holds (the same on every machine)
     discord_tick();
 }
 
