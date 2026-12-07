@@ -225,7 +225,7 @@ static void SDLCALL dialog_done(void*, const char* const* files, int) {
     SDL_PushEvent(&e);
 }
 void choose_disc() {
-    static const SDL_DialogFileFilter filters[] = {{"PlayStation disc image (*.cue)", "cue"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter filters[] = {{"PlayStation disc image (*.cue, *.bin)", "cue;bin"}, {"All files", "*"}};
     if (s_dialog_open.exchange(true)) return; // one at a time
     SDL_ShowOpenFileDialog(dialog_done, nullptr, s_window, filters, 2, nullptr, false);
 }

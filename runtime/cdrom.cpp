@@ -27,11 +27,27 @@ static u32 msf_to_lba(int m, int s, int f) { return (u32)((m * 60 + s) * 75 + f)
 
 static void cd_extra_level();
 
+// a .cue, or a lone image (.bin, .img): one data track of 2352-byte sectors, as a PlayStation disc has it
 bool cd_open(const std::string& cue_path) {
     std::string path = cue_path;
     std::string dir;
     size_t sl = path.find_last_of("/\\");
     if (sl != std::string::npos) dir = path.substr(0, sl + 1);
+    std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    for (char& ch : ext) ch = (char)tolower((unsigned char)ch);
+    if (ext != ".cue") {
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        _fseeki64(f, 0, SEEK_END);
+        const u32 n = (u32)(_ftelli64(f) / 2352);
+        if (!n) { fclose(f); return false; }
+        s_files.push_back({f, 0, n});
+        s_tracks.push_back({1, false, 0, n});
+        s_disc_sectors = n;
+        plog("cd: one track, %u sectors (no .cue)\n", n);
+        cd_extra_level();
+        return true;
+    }
     std::ifstream cue(path);
     if (!cue) return false;
     std::string line;

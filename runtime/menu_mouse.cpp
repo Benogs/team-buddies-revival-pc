@@ -13,11 +13,14 @@
 //   - lists of words (SINGLE, the ONLINE screen): the word drawn selected (flag 16) and the words like it above and
 //     below it (same x, same alignment, evenly spaced)
 //   - HOME's five boxes (online_menu.cpp knows them, ONLINE is the port's)
+//   - the European disc's language screen at the start (its own code, LNG, draws its pictures with a function like
+//     FN_SPRITE, hooked the same way): its two arrows, picture 2 left and 3 right; a click on one presses left or
+//     right, anywhere else X
 // Pointing at another row, word or box selects it, as in a PC game: the port presses up or down (on HOME also left
 // or right) until the game has selected it, looking at each new frame what the press did (a list may wrap, or end).
 // A click then picks it (X); on a row that has values a click only selects. Everything goes through player 1's pad,
-// as if pressed, so online every machine sees the same. Where none of this is on the screen (the LANGUAGE screen,
-// the pause in a battle, the results, TEAM SELECT) a click is X, as before.
+// as if pressed, so online every machine sees the same. Where none of this is on the screen (the pause in a battle,
+// the results, TEAM SELECT) a click is X, as before.
 // TB_MOUSE="frame=x,y;frame=x,y,down" (test harness): the cursor in the game's screen pixels (or "frame=wx,y": the
 // window's) and the left button, on the frames of TB_INPUT; TB_MENU_LOG=1 (or all, every frame) logs the frame's words and pictures.
 #include "rec.h"
@@ -52,15 +55,15 @@ bool ram_ptr(u32 a) { return (a >> 24) == 0x80 && (a & 0x1FFFFF) < 0x200000 - 4;
 u32 prim_pos() { const u32 rec = r32(DRAW_BUF); return ram_ptr(rec) ? r32(rec) & 0x1FFFFF : 0; }
 
 struct Item {
-    bool text;
+    bool text, lng;      // lng: a picture of the language screen
     u32 ra, flags, what; // what: the text's address, or the sprite's number
     int x, y;            // as called
     int x0, y0, x1, y1;  // the primitives' box (x1, y1 past the end); x0 >= x1: none
 };
 std::vector<Item> s_cur, s_last; // this frame's, the last frame's
-int s_depth[2];
-u32 s_start[2];
-Item s_open[2];
+int s_depth[3];          // the words, the pictures, the language screen's pictures
+u32 s_start[3];
+Item s_open[3];
 
 // the box of the primitives the game wrote from `from` to `to` (one packet after the other)
 void prim_box(u32 from, u32 to, Item& it) {
@@ -145,8 +148,16 @@ void build_spots() {
     for (const Item& i : s_last) if (i.x0 < i.x1 && (!port_only || i.ra == RA_PORT)) it.push_back(&i);
     std::vector<bool> used(it.size());
 
+    // the language screen's arrows
+    for (size_t k = 0; k < it.size(); k++)
+        if (it[k]->lng && (it[k]->what == 2 || it[k]->what == 3)) {
+            sp.arrows.push_back({grow(box(*it[k]), 8, 8), -1, (u16)(it[k]->what == 2 ? PAD_LEFT : PAD_RIGHT)});
+            used[k] = true;
+        } else if (it[k]->lng) used[k] = true;
+
     // button lines: the button's picture and the word right after it, under or beside it
     for (size_t k = 0; k < it.size(); k++) {
+        if (used[k]) continue;
         const Item& a = *it[k];
         const u16 b = a.text ? 0 : a.what == SPR_CROSS ? PAD_CROSS : a.what == SPR_TRIANGLE ? PAD_TRIANGLE : a.what == SPR_START ? PAD_START : 0;
         if (!b) continue;
@@ -292,7 +303,7 @@ void log_frame() {
                 if (!ch) break;
                 t += ch >= 32 && ch < 127 ? (char)ch : '?';
             }
-        snprintf(b, sizeof b, "  %s ra=%08X fl=%02X %s%s @%d,%d box %d,%d-%d,%d\n", it.text ? "T" : "S", it.ra, it.flags,
+        snprintf(b, sizeof b, "  %s ra=%08X fl=%02X %s%s @%d,%d box %d,%d-%d,%d\n", it.text ? "T" : it.lng ? "L" : "S", it.ra, it.flags,
                  it.text ? "" : "#", it.text ? t.c_str() : std::to_string(it.what).c_str(), it.x, it.y, it.x0, it.y0, it.x1,
                  it.y1);
         o += b;
@@ -316,6 +327,7 @@ void open(CPU* c, int k) {
     if (s_depth[k]++) return; // the selected word draws itself again inside (its shadow)
     Item& it = s_open[k];
     it.text = k == 0;
+    it.lng = k == 2;
     it.ra = c->r[31];
     if (k == 0) { it.what = c->r[7]; it.x = (s16)c->r[5]; it.y = (s16)c->r[6]; it.flags = r32(c->r[29] + 16); }
     else { it.what = c->r[4]; it.x = (s16)c->r[6]; it.y = (s16)c->r[7]; it.flags = r32(c->r[29] + 28); }
@@ -440,12 +452,14 @@ void menu_mouse_text(CPU* c) { open(c, 0); }
 void menu_mouse_text_end(CPU*) { close(0); }
 void menu_mouse_sprite(CPU* c) { open(c, 1); }
 void menu_mouse_sprite_end(CPU*) { close(1); }
+void menu_mouse_lng(CPU* c) { open(c, 2); }
+void menu_mouse_lng_end(CPU*) { close(2); }
 
 // DrawOTag of the flip: the frame's words and pictures are complete
 void menu_mouse_frame() {
     s_last.swap(s_cur);
     s_cur.clear();
-    s_depth[0] = s_depth[1] = 0;
+    s_depth[0] = s_depth[1] = s_depth[2] = 0;
     build_spots();
     log_frame();
 }
@@ -509,8 +523,8 @@ void menu_mouse_input(PadState& p0, int frame) {
             else if (then) press(then);
             done = true;
         }
-        // nothing there, or nothing on the frame to move a selection to (the LANGUAGE screen, the pause, the results,
-        // TEAM SELECT): a click is X, as on a pad
+        // nothing there, or nothing on the frame to move a selection to (the language screen beside its arrows, the
+        // pause, the results, TEAM SELECT): a click is X, as on a pad
         if (!done && sp.selected < 0) press(PAD_CROSS);
     } else if (moved && sp.selected >= 0) { // pointing at another row, word or box selects it
         const int t = target_at(mx, my);

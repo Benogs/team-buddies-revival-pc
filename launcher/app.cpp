@@ -10,6 +10,7 @@
 #include "update_impl.h" // release_notes: the snapshots feed it a release as GitHub sends it
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,10 +19,11 @@
 #include <cwctype>
 #include <filesystem>
 #include <initializer_list>
+#include <set>
 
 static const float kWinW = 1040, kWinH = 680;  // DIPs
 static const float kNavW = 248, kFooterH = 80;
-enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS, TIMER_DLG_PAD };
+enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS, TIMER_DLG_PAD, TIMER_DISC };
 
 // ---------------------------------------------------------------- text helpers
 static std::wstring file_name(const std::wstring& p) {
@@ -38,6 +40,18 @@ static bool exists(const std::wstring& p) {
 }
 static bool absolute(const std::wstring& p) {
     return (!p.empty() && (p[0] == L'/' || p[0] == L'\\')) || p.find(L':') != std::wstring::npos;
+}
+static bool ends_with(std::wstring s, const wchar_t* suffix) { // any case
+    std::transform(s.begin(), s.end(), s.begin(), ::towlower);
+    const size_t n = wcslen(suffix);
+    return s.size() > n && s.compare(s.size() - n, n, suffix) == 0;
+}
+static std::filesystem::path fs_path(const std::wstring& p) {
+#ifdef _WIN32
+    return std::filesystem::path(p);
+#else
+    return std::filesystem::path(plat::to_utf8(p));
+#endif
 }
 static std::wstring ago(long long t) {
     long long s = std::max(0LL, plat::now_seconds() - t);
@@ -98,6 +112,19 @@ static void snack(const std::wstring& s) {
 
 static void save() {
     if (!settings_save(s_ini)) snack(L"Couldn't save teambuddies.ini. Is the game folder read-only?");
+}
+
+// disc/ next to the launcher: where Install puts the disc (as the game looks there first, runtime/main.cpp)
+static const wchar_t* const kInstalledCue = L"Team Buddies.cue";
+static std::wstring disc_dir() { return s_dir + L"disc" + plat::kSep; }
+static bool disc_installed() {
+    const std::wstring p = plat::from_ini_path(g_settings.disc), d = disc_dir();
+    if (g_settings.disc.empty() || p.size() <= d.size()) return false;
+#ifdef _WIN32
+    return _wcsnicmp(p.c_str(), d.c_str(), d.size()) == 0;
+#else
+    return p.compare(0, d.size(), d) == 0;
+#endif
 }
 
 // .cue -> first FILE's .bin; SYSTEM.CNF near the start of the data track names the release's executable.
@@ -171,27 +198,219 @@ static void check_disc() {
         if (!s_save_root.empty()) s_saves = s_save_root + s_serial + plat::kSep;
     }
     s_disc.title = found >= 0 ? releases[found].title : L"Not Team Buddies";
-    s_disc.detail = found >= 0 ? file_name(path) + L" · " + releases[found].serial
-                               : file_name(path) + (lang::de() ? L" · die Portierung braucht SLUS-00869 (USA) oder SCES-01923 (Europa)"
-                                                               : L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)");
+    const std::wstring where = disc_installed() ? (lang::de() ? L"Im Spielordner installiert" : L"Installed in the game folder")
+                                                : file_name(path);
+    s_disc.detail = found >= 0 ? where + L" · " + releases[found].serial
+                               : where + (lang::de() ? L" · die Portierung braucht SLUS-00869 (USA) oder SCES-01923 (Europa)"
+                                                     : L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)");
 }
 
-// the same search the game does: a .cue next to the launcher or up to two folders above
+// the same search the game does (runtime/main.cpp), when no disc is set or it is gone (the folder moved): the disc
+// Install put in disc/, then a .cue next to the launcher or up to two folders above
 static void find_disc() {
-    if (!g_settings.disc.empty()) return;
+    if (!g_settings.disc.empty() && exists(plat::from_ini_path(g_settings.disc))) return;
+    std::vector<std::wstring> dirs = {disc_dir()};
     std::wstring d = s_dir;
     for (int up = 0; up < 3 && !d.empty(); up++) {
-        std::vector<std::wstring> cues = plat::list_files(d, L".cue");
-        if (!cues.empty()) {
-            std::sort(cues.begin(), cues.end());
-            std::string a;
-            if (plat::to_ini_path(d + cues[0], a)) { g_settings.disc = a; save(); }
-            return;
-        }
+        dirs.push_back(d);
         if (d.size() < 2) break;
         size_t s = d.find_last_of(L"\\/", d.size() - 2);
         if (s == std::wstring::npos) break;
         d = d.substr(0, s + 1);
+    }
+    for (const std::wstring& dir : dirs) {
+        std::vector<std::wstring> cues = plat::list_files(dir, L".cue");
+        if (cues.empty()) continue;
+        std::sort(cues.begin(), cues.end());
+        std::string a;
+        if (plat::to_ini_path(dir + cues[0], a)) { g_settings.disc = a; save(); }
+        return;
+    }
+}
+
+// ---------------------------------------------------------------- Install: the disc into the game folder
+// Takes the disc picked (its .cue and every track file it names, or a lone .bin) once into disc/ next to the
+// launcher, as "Team Buddies.cue" and its tracks, and points the ini there: after that the player's own files are
+// not needed any more. On the same drive each track is a second name of the file (a hard link: instant, no space
+// used), elsewhere a copy. It runs on a worker thread. Files are written as .part and renamed only when every one is
+// complete, so a copy cut short (the launcher closed) leaves what was there; its .part files go at the next start.
+static bool s_installing;
+static std::atomic<long long> s_inst_done{0}, s_inst_total{0};
+static std::wstring s_inst_src, s_inst_err; // the worker's job and its answer (set before it starts / posts)
+
+static bool copy_part(const std::wstring& from, const std::wstring& to, std::wstring& err) {
+    const bool de = lang::de();
+    FILE* in = plat::open_file(from, "rb");
+    if (!in) { err = (de ? L"kann " : L"can't read ") + file_name(from) + (de ? L" nicht lesen" : L""); return false; }
+    FILE* out = plat::open_file(to, "wb");
+    if (!out) {
+        fclose(in);
+        err = de ? L"kann nicht in den Spielordner schreiben" : L"can't write to the game folder";
+        return false;
+    }
+    static std::vector<char> buf(8 << 20); // one worker at a time
+    bool good = true;
+    for (size_t n; (n = fread(buf.data(), 1, buf.size(), in)) > 0;) {
+        if (fwrite(buf.data(), 1, n, out) != n) { good = false; break; }
+        s_inst_done += (long long)n;
+    }
+    if (ferror(in)) {
+        good = false;
+        err = (de ? L"kann " : L"can't read ") + file_name(from) + (de ? L" nicht lesen" : L"");
+    }
+    fclose(in);
+    if (fclose(out) != 0) good = false;
+    if (!good && err.empty()) err = de ? L"kann nicht in den Spielordner schreiben (Platte voll?)" : L"can't write to the game folder (is the drive full?)";
+    return good;
+}
+
+static bool install_disc(const std::wstring& src, std::wstring& err) {
+    const bool de = lang::de();
+    struct Part { std::wstring from, name; };
+    std::vector<Part> parts;
+    std::vector<std::string> cue; // its lines, the FILE names replaced
+    if (ends_with(src, L".cue")) {
+        std::vector<std::string> lines;
+        FILE* f = plat::open_file(src, "rb");
+        if (!f) { err = (de ? L"kann " : L"can't read ") + file_name(src) + (de ? L" nicht lesen" : L""); return false; }
+        char line[1024];
+        while (fgets(line, sizeof line, f)) lines.push_back(line);
+        fclose(f);
+        int files = 0;
+        for (const std::string& ln : lines) if (ln.find("FILE") != std::string::npos && ln.find('"') != std::string::npos) files++;
+        for (std::string ln : lines) {
+            const size_t p = ln.find("FILE"), q0 = p == std::string::npos ? p : ln.find('"', p),
+                         q1 = q0 == std::string::npos ? q0 : ln.find('"', q0 + 1);
+            if (q1 != std::string::npos) {
+                const std::wstring name = plat::from_ini_path(ln.substr(q0 + 1, q1 - q0 - 1));
+                const size_t dot = name.find_last_of(L'.');
+                const std::wstring ext = dot == std::wstring::npos || name.find_first_of(L"\\/", dot) != std::wstring::npos ? L".bin" : name.substr(dot);
+                wchar_t nn[64];
+                if (files == 1) swprintf(nn, 64, L"Team Buddies%ls", ext.c_str());
+                else swprintf(nn, 64, L"Team Buddies (Track %02d)%ls", (int)parts.size() + 1, ext.c_str());
+                parts.push_back({absolute(name) ? name : dir_of(src) + name, nn});
+                std::string a;
+                plat::to_ini_path(nn, a); // plain ASCII
+                ln = ln.substr(0, q0 + 1) + a + ln.substr(q1);
+            }
+            cue.push_back(ln);
+        }
+        if (parts.empty()) { err = de ? L"die .cue nennt keine Spurdatei" : L"the .cue lists no track file"; return false; }
+    } else { // a lone image: one data track, as a PlayStation disc has it
+        parts.push_back({src, L"Team Buddies.bin"});
+        cue = {"FILE \"Team Buddies.bin\" BINARY\r\n", "  TRACK 01 MODE2/2352\r\n", "    INDEX 01 00:00:00\r\n"};
+    }
+    long long total = 0;
+    for (const Part& p : parts) {
+        const plat::FileInfo fi = plat::file_info(p.from);
+        if (!fi.exists || fi.dir) { err = file_name(p.from) + (de ? L" fehlt" : L" is missing"); return false; }
+        total += fi.size;
+    }
+    s_inst_total = total;
+    const std::wstring dir = disc_dir();
+    plat::make_dirs(dir);
+    std::set<std::wstring> keep = {kInstalledCue};
+    auto drop_parts = [&] {
+        for (const Part& p : parts) { std::error_code e; std::filesystem::remove(fs_path(dir + p.name + L".part"), e); }
+    };
+    // a second name on the same drive; else a copy, if the drive has the room (a disc is up to 800 MB)
+    std::vector<const Part*> copies;
+    long long to_copy = 0;
+    for (const Part& p : parts) {
+        keep.insert(p.name);
+        std::error_code e;
+        std::filesystem::remove(fs_path(dir + p.name + L".part"), e);
+        if (!getenv("TB_DISC_COPY")) std::filesystem::create_hard_link(fs_path(p.from), fs_path(dir + p.name + L".part"), e);
+        if (getenv("TB_DISC_COPY") || e) { copies.push_back(&p); to_copy += plat::file_info(p.from).size; }
+        else s_inst_done += plat::file_info(p.from).size;
+    }
+    if (to_copy) {
+        std::error_code e;
+        const std::filesystem::space_info sp = std::filesystem::space(fs_path(dir), e);
+        if (!e && (long long)sp.available < to_copy + (32LL << 20)) {
+            drop_parts();
+            wchar_t t[160];
+            swprintf(t, 160, de ? L"zu wenig Platz: %.0f MB frei, %.0f MB nötig" : L"not enough room: %.0f MB free, %.0f MB needed",
+                     sp.available / 1048576.0, (to_copy + (32LL << 20)) / 1048576.0);
+            err = t;
+            return false;
+        }
+    }
+    for (const Part* p : copies)
+        if (!copy_part(p->from, dir + p->name + L".part", err)) { drop_parts(); return false; }
+    // the .cue last; then every file into place
+    FILE* f = plat::open_file(dir + kInstalledCue + L".part", "wb");
+    bool good = f != nullptr;
+    for (const std::string& ln : cue) if (good && fwrite(ln.data(), 1, ln.size(), f) != ln.size()) good = false;
+    if (f && fclose(f) != 0) good = false;
+    for (const std::wstring& n : keep) {
+        std::error_code e;
+        if (good) std::filesystem::rename(fs_path(dir + n + L".part"), fs_path(dir + n), e);
+        if (e) good = false;
+    }
+    if (!good) {
+        drop_parts();
+        std::error_code e;
+        std::filesystem::remove(fs_path(dir + kInstalledCue + L".part"), e);
+        err = de ? L"kann nicht in den Spielordner schreiben" : L"can't write to the game folder";
+        return false;
+    }
+    // the tracks of a disc installed before that this one doesn't have
+    for (const std::wstring& n : plat::list_files(dir, L""))
+        if (n.rfind(L"Team Buddies", 0) == 0 && !keep.count(n)) { std::error_code e; std::filesystem::remove(fs_path(dir + n), e); }
+    return true;
+}
+
+static void disc_worker() {
+    std::wstring err;
+    const bool ok = install_disc(s_inst_src, err);
+    s_inst_err = err;
+    plat::post(MSG_DISC_INSTALLED, ok);
+}
+
+// the Install button: only for a disc that is Team Buddies and not installed yet
+static bool install_offered() { return s_disc.state == 1 && !disc_installed() && !s_game; }
+
+static void install_start() {
+    if (s_installing || !install_offered()) return;
+    std::string a;
+    if (!plat::to_ini_path(disc_dir() + kInstalledCue, a)) {
+        snack(L"The game folder's name has characters the game can't open. Move it to a plain-named folder.");
+        return;
+    }
+    s_inst_src = plat::from_ini_path(g_settings.disc);
+    s_inst_err.clear();
+    s_inst_done = 0;
+    s_inst_total = 0;
+    s_installing = true;
+    if (plat::run_thread(disc_worker)) plat::set_timer(TIMER_DISC, 100); // redraws the progress bar
+    else {
+        s_installing = false;
+        snack(L"Couldn't start the copy.");
+    }
+    plat::redraw();
+}
+
+static void install_done(bool ok) {
+    plat::kill_timer(TIMER_DISC);
+    s_installing = false;
+    if (ok) {
+        std::string a;
+        plat::to_ini_path(disc_dir() + kInstalledCue, a);
+        g_settings.disc = a;
+        save();
+        check_disc();
+        snack(L"Installed. Your disc is in the game folder now, the .cue isn't needed any more.");
+    } else snack((lang::de() ? L"Installieren ging nicht: " : L"Couldn't install: ") + s_inst_err + L".");
+    if (getenv("TB_DISC_INSTALL")) plat::close(); // test harness
+    plat::redraw();
+}
+
+// what a copy cut short left
+static void install_cleanup() {
+    for (const std::wstring& n : plat::list_files(disc_dir(), L".part")) {
+        std::error_code e;
+        std::filesystem::remove(fs_path(disc_dir() + n), e);
     }
 }
 
@@ -243,13 +462,7 @@ static void check_pads() {
 
 // aicache/: the pictures texture_filtering = ai has redrawn, kept by the game next to itself (like savedata/)
 static long long s_aic_bytes; // its size, read at start, on activation, after the game and after Clear
-static std::filesystem::path aicache_dir() {
-#ifdef _WIN32
-    return std::filesystem::path(s_dir + L"aicache");
-#else
-    return std::filesystem::path(plat::to_utf8(s_dir) + "aicache");
-#endif
-}
+static std::filesystem::path aicache_dir() { return fs_path(s_dir + L"aicache"); }
 static std::vector<std::filesystem::path> aicache_files(long long* bytes) { // never throws
     std::vector<std::filesystem::path> v;
     std::error_code ec;
@@ -317,6 +530,7 @@ void app_disc_chosen(const std::wstring& path) {
 static void play() {
     if (s_game) return;
     if (s_update == UPD_INSTALLING || s_update == UPD_RESTARTING) return; // the game's files may be mid-swap
+    if (s_installing) return; // the disc is being copied
     const std::wstring exe = s_dir + plat::kGameExe;
     if (!exists(exe)) { snack(std::wstring(plat::kGameExe) + (lang::de() ? L" fehlt in diesem Ordner." : L" is missing from this folder.")); return; }
     if (s_disc.state == 3 || s_disc.state == 0) { s_play_after_choose = true; choose_disc(); return; }
@@ -510,7 +724,7 @@ static void cleanup_tick() {
 // ---------------------------------------------------------------- drawing: shared pieces
 enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 1000)
     ID_MIN = 1, ID_CLOSE, ID_SAVES, ID_NEWS, ID_SEAT, // ID_SEAT + 0..3: the Play page's four players
-    ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW,
+    ID_NAV = 10, ID_TABS = 20, ID_RESET = 30, ID_CHOOSE, ID_PLAY, ID_PLAY_BIG, ID_DISC_ROW, ID_INSTALL, ID_INSTALL_BAR,
     ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT, ID_RECOMMEND,
     ID_AICLEAR = 49,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
@@ -632,11 +846,25 @@ static void footer() {
     std::wstring t = s_disc.state == 0 ? L"No disc yet" : s_disc.title;
     std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies .cue and you're good to go" : s_disc.detail;
     float bw = 148, cw = text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48;
-    text(t, {52, f.y + 18, W - bw - cw - 120, 22}, F_TITLE, col::on_surface);
-    text(d, {52, f.y + 40, W - bw - cw - 120, 20}, F_BODY_SMALL, col::on_surface_variant);
-    if (button_outlined(ID_CHOOSE, {W - 28 - bw - 12 - cw, f.y + 18, cw, 44}, L"Choose disc", ic::disc)) choose_disc();
+    const bool inst = s_installing || install_offered();
+    const float iw = inst ? std::max(text_width(L"Install", F_LABEL), text_width(L"Installing", F_LABEL)) + 18 + 8 + 48 : 0, tw = W - bw - cw - (inst ? iw + 12 : 0) - 120;
+    text(t, {52, f.y + 18, tw, 22}, F_TITLE, col::on_surface);
+    if (s_installing) { // M3 linear progress, as the update's
+        const long long done = s_inst_done, total = s_inst_total;
+        const float share = total > 0 ? (float)std::min(1.0, (double)done / total) : 0.0f;
+        Rc bar = {52, f.y + 49, std::min(tw, 200.0f), 4};
+        fill(bar, col::alpha(col::primary, 0.24f), 2);
+        if (share > 0) fill({bar.x, bar.y, std::max(4.0f, bar.w * anim(ID_INSTALL_BAR, share, 12)), bar.h}, col::primary, 2);
+        wchar_t mb[64];
+        swprintf(mb, 64, lang::de() ? L"%.0f von %.0f MB" : L"%.0f of %.0f MB", done / 1048576.0, total / 1048576.0);
+        text(mb, {bar.r() + 12, f.y + 40, tw - bar.w - 12, 20}, F_BODY_SMALL, col::on_surface_variant);
+    } else text(d, {52, f.y + 40, tw, 20}, F_BODY_SMALL, col::on_surface_variant);
+    if (inst && button_tonal(ID_INSTALL, {W - 28 - bw - 12 - cw - 12 - iw, f.y + 18, iw, 44}, s_installing ? L"Installing" : L"Install",
+                             ic::download, !s_installing))
+        install_start();
+    if (button_outlined(ID_CHOOSE, {W - 28 - bw - 12 - cw, f.y + 18, cw, 44}, L"Choose disc", ic::disc, !s_installing)) choose_disc();
     const bool updating = s_update == UPD_INSTALLING || s_update == UPD_RESTARTING; // the game's files may be mid-swap
-    const bool can_play = (s_disc.state == 1 || s_disc.state == 2) && !updating;
+    const bool can_play = (s_disc.state == 1 || s_disc.state == 2) && !updating && !s_installing;
     if (button_hero(ID_PLAY, {W - 28 - bw, f.y + 14, bw, 52}, L"Play", ic::play, can_play)) play();
 }
 
@@ -771,9 +999,14 @@ static void page_play() {
     } else if (s_disc.state != 1) {
         head = L"Can't find your disc.";
         sub = L"The disc image isn't where it used to be. Choose it again down below.";
+    } else if (s_installing) {
+        head = L"Installing\u2026";
+        sub = L"Your disc is going into the game folder. Play is ready in a moment.";
+    } else if (install_offered()) {
+        sub = L"Tip: Install puts your disc into the game folder once. After that you won't need the .cue any more.";
     }
     text(head, {cx, 30, cw, 56}, F_DISPLAY, col::on_surface);
-    text(sub, {cx, 86, cw, 22}, F_BODY, col::on_surface_variant);
+    text(sub, {cx, 86, cw, 40}, F_BODY, col::on_surface_variant, A_LEFT, true);
 
     // who can play on this PC right now: the keyboard is player 1 and shares it with the first controller; every
     // controller after that is the next player, up to two, or four with the multitap
@@ -1727,6 +1960,20 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
         s_disc.title = L"Not Team Buddies (USA)";
         s_disc.detail = L"Other Game.cue \u00B7 the port needs SLUS-00869";
         ui::snapshot(dir + L"launcher_play_othergame.png", draw, 2);
+        // Install: offered for a disc outside the game folder, then on its way in
+        const std::string disc_ini = g_settings.disc;
+        g_settings.disc = "C:\\Games\\Team Buddies (Europe).cue";
+        s_disc.state = 1;
+        s_disc.title = L"Team Buddies (Europe)";
+        s_disc.detail = L"Team Buddies (Europe).cue \u00B7 SCES-01923";
+        ui::snapshot(dir + L"launcher_play_install.png", draw, 2);
+        s_installing = true;
+        s_inst_total = 747952464;
+        s_inst_done = 312475648;
+        ui::snapshot(dir + L"launcher_play_installing.png", draw, 12); // the progress bar eases in
+        s_installing = false;
+        s_inst_done = s_inst_total = 0;
+        g_settings.disc = disc_ini;
         s_disc = disc;
         s_game = true;
         ui::snapshot(dir + L"launcher_play_running.png", draw, 2);
@@ -1900,6 +2147,13 @@ void app_start() {
         update_cleanup(s_dir); // what an interrupted install left
         if (g_settings.check_updates || s_update_auto) check_updates(true);
     }
+    install_cleanup(); // what a disc copy cut short left
+    // test harness: TB_DISC_INSTALL installs the disc set in the ini, then closes (TB_DISC_COPY: a copy even on the
+    // same drive)
+    if (getenv("TB_DISC_INSTALL")) {
+        install_start();
+        if (!s_installing) plat::close();
+    }
 }
 
 void app_draw() { draw(); }
@@ -1915,6 +2169,7 @@ void app_message(int msg, int arg) {
     if (msg == MSG_GAME_EXITED) game_exited(arg);
     else if (msg == MSG_UPDATE_CHECKED) update_checked(arg);
     else if (msg == MSG_UPDATE_INSTALLED) update_installed(arg != 0);
+    else if (msg == MSG_DISC_INSTALLED) install_done(arg != 0);
 }
 
 void app_activated() {

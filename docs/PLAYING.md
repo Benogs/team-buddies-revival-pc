@@ -3,8 +3,11 @@
 ## Starting
 
 Run `TeamBuddiesLauncher.exe` (Linux and macOS: `./TeamBuddiesLauncher`) to change settings, choose the disc image
-and play; it hides while the game runs. `TeamBuddies.exe` (`./TeamBuddies`) also runs on its own: it finds
-the `.cue` next to it (or in parent folders) or asks for it, then remembers the path in `teambuddies.ini`. The USA
+and play; it hides while the game runs. The disc image is a `.cue` with its `.bin`, or a `.bin` alone. **Install**,
+beside Choose disc, puts it into the game folder once (`disc\Team Buddies.cue` and its tracks): after that your own
+files aren't needed any more. On the same drive it is a second name for the same file (a hard link: no extra space),
+on another drive a copy. `TeamBuddies.exe` (`./TeamBuddies`) also runs on its own: it takes the installed disc, else
+the `.cue` next to it (or in parent folders), or asks for it, then remembers the path in `teambuddies.ini`. The USA
 (SLUS-00869) and European (SCES-01923) discs are supported; each needs the game built for it (see
 [BUILDING.md](BUILDING.md)). The European version runs at 50 Hz like the PAL original and asks for the language
 after the logo.

@@ -609,6 +609,7 @@ static struct { const char* img; u32 entry; const char* hook; } k_return_hooks[]
     // the menus' words and pictures: where each one went on the screen (runtime/menu_mouse.cpp)
     {"MNU", 0x800CB4B8u, "menu_mouse_text_end"},
     {"MNU", 0x800CAB78u, "menu_mouse_sprite_end"},
+    {"LNG", 0x800C4374u, "menu_mouse_lng_end"},
 };
 
 // More than four players (runtime/six.cpp, switch g_six). The game's tables hold four, so its code is patched
@@ -785,6 +786,8 @@ static Hook k_entry_hooks[] = {
     {"MNU", 0x800C8B14u, "if (online_no_stars()) return;"},
     {"MNU", 0x800CAB78u, "if (online_ts_hide(c->r[31])) return; menu_mouse_sprite(c);"},
     {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return; menu_mouse_text(c);"},
+    // the European disc's language screen at the start: its pictures (the arrows) for the mouse (menu_mouse.cpp)
+    {"LNG", 0x800C4374u, "menu_mouse_lng(c);"},
     // online: a mark on the radar (2 players, 3 or more); the other players' units are left out (online_view.cpp)
     {"ENG", 0x80088A28u, "online_radar_mark(c->r[31], c->r[7]);"},
     {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},
@@ -874,8 +877,17 @@ static void region_write_header(const std::string& out) {
           << H(g_region->runtime[k].at) << "u; };\n";
 }
 
+// images only some releases have (the European disc's language screen, LNG.BIN): the tables name their own
+// addresses, and a release without the image leaves their entries out
+static const char* const k_own_images[] = {"LNG"};
+static bool own_image(const std::string& img) {
+    for (const char* o : k_own_images) if (img == o) return true;
+    return false;
+}
+static std::set<std::string> g_images; // the images of the disc being recompiled
+
 static u32 region_addr(const std::string& img, u32 us) {
-    if (!g_region) return us;
+    if (!g_region || own_image(img)) return us;
     for (size_t k = 0; k < g_region->n_addrs; k++)
         if (g_region->addrs[k].us == us && img == g_region->addrs[k].img) return g_region->addrs[k].at;
     fprintf(stderr, "%s %08X: not in recomp/region for %s; run tools/region/gen_region.py again\n", img.c_str(), us,
@@ -1290,6 +1302,7 @@ int main(int argc, char** argv) {
     for (size_t j = 1; j < imgs.size(); j++)
         if (imgs[j].base > imgs[0].base && imgs[j].base < imgs[0].end) imgs[0].end = imgs[j].base;
     printf("exe %s %08X-%08X entry %08X\n", boot.c_str(), imgs[0].base, imgs[0].end, pc0);
+    for (const Image& im : imgs) g_images.insert(im.id);
 
     // debugging aid: recomp <cue> --dis IMAGE ADDR [COUNT]
     if (argc >= 5 && std::string(argv[2]) == "--dis") {
@@ -1448,7 +1461,8 @@ int main(int argc, char** argv) {
         lst << "rec_table.cpp\n";
     }
     for (const Patch& p : k_patches) if (!p.used) patch_fail("never emitted", p.img, p.addr, p.to);
-    for (const Hook& h : k_entry_hooks) if (!h.used) patch_fail("no function starts here", h.img, h.addr, h.code);
+    for (const Hook& h : k_entry_hooks)
+        if (!h.used && (!own_image(h.img) || g_images.count(h.img))) patch_fail("no function starts here", h.img, h.addr, h.code);
     for (const Hook& h : k_call_hooks) if (!h.used) patch_fail("no call here", h.img, h.addr, h.code);
     for (const Move& m : k_moves)
         for (size_t k = 0; k < m.at.size(); k++) if (!m.seen[k]) patch_fail("never emitted", m.img, m.at[k], "moved table");

@@ -54,7 +54,7 @@ void quit();                    // closes for good (after restart_updated)
 } // namespace plat
 
 // app.cpp, called by the platform layer
-enum AppMsg { MSG_GAME_EXITED = 1, MSG_UPDATE_CHECKED, MSG_UPDATE_INSTALLED };
+enum AppMsg { MSG_GAME_EXITED = 1, MSG_UPDATE_CHECKED, MSG_UPDATE_INSTALLED, MSG_DISC_INSTALLED };
 struct AppStart {
     std::wstring dir;   // the launcher's folder (ends in the separator)
     std::string ini;    // teambuddies.ini

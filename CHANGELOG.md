@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.23 - 2026-12-07
+
+### Added
+- Install in the launcher: it puts your disc into the game folder once (the `disc` folder), so your own `.cue` and
+  `.bin` aren't needed any more. On the same drive it takes a moment and no extra space; elsewhere it copies.
+- A disc image without a `.cue` works too: choose the `.bin` itself.
+
+### Fixed
+- The language screen at the start takes the mouse: the arrows change the language, a click anywhere else picks it.
+
 ## 0.0.22 - 2026-12-07
 
 ### Added

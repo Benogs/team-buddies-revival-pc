@@ -22,7 +22,11 @@
 #endif
 
 // ---------------------------------------------------------------- disc discovery
+// the disc the launcher installed (disc/ next to the game, launcher/app.cpp: Install), then a .cue next to the game
+// or up to two folders above
 static std::string find_cue(std::string dir) {
+    const std::vector<std::string> own = list_files(dir + "disc", ".cue");
+    if (!own.empty()) return dir + "disc" + dir.back() + own.front();
     for (int up = 0; up < 3; up++) {
         std::vector<std::string> cues = list_files(dir.size() > 1 ? dir.substr(0, dir.size() - 1) : dir, ".cue");
         if (!cues.empty()) return dir + cues.front();
@@ -38,7 +42,7 @@ static std::string find_cue(std::string dir) {
 static std::string ask_cue() {
     char buf[MAX_PATH] = "";
     OPENFILENAMEA ofn = {sizeof ofn};
-    ofn.lpstrFilter = "PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
+    ofn.lpstrFilter = "PlayStation disc image (*.cue, *.bin)\0*.cue;*.bin\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH;
     static std::string title = std::string("Select your ") + g_rec_title + " (" + g_rec_serial + ") disc image";

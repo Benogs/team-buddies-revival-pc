@@ -161,8 +161,8 @@ void choose_disc() {
     wchar_t buf[MAX_PATH] = L"";
     OPENFILENAMEW ofn = {sizeof ofn};
     ofn.hwndOwner = s_hwnd;
-    ofn.lpstrFilter = lang::de() ? L"PlayStation-Disc-Abbild (*.cue)\0*.cue\0Alle Dateien\0*.*\0"
-                                 : L"PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
+    ofn.lpstrFilter = lang::de() ? L"PlayStation-Disc-Abbild (*.cue, *.bin)\0*.cue;*.bin\0Alle Dateien\0*.*\0"
+                                 : L"PlayStation disc image (*.cue, *.bin)\0*.cue;*.bin\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle = lang::de() ? L"Wähl dein Team-Buddies-Disc-Abbild" : L"Choose your Team Buddies disc image";

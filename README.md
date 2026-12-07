@@ -47,7 +47,8 @@ without Vulkan drivers) draws the original picture.
 
 1. **Download** the file for your system from [Releases](../../releases/latest) and unpack it into a folder you can
    write to (on Windows not Program Files).
-2. **Run the launcher** and choose the `.cue` of your disc.
+2. **Run the launcher** and choose the `.cue` of your disc. **Install** puts it into the game folder, after that you
+   don't need it any more.
 3. **Press Play.** From then on the launcher offers new versions by itself.
 
 | System | File, launcher and what it needs |
