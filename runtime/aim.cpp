@@ -4,9 +4,9 @@
 // In a battle the mouse turns the camera and the player's buddy faces where the camera looks; a controller's right
 // stick does the same. The camera keys (the arrows) turn it too, and set its height: how steeply it looks down
 // (camera_angle, kept; the game's is 45 degrees). With camera_tilt = free the mouse and the stick tilt it as well. The game has none of it: its camera turns only in
-// 45 degree steps (Select) and a buddy faces where it walks. In the menus the cursor stays free: the
-// wheel moves through the items, a left click picks (X), a right click goes back (triangle), and the camera keys move
-// like the d-pad. Esc goes back in the menus and pauses a battle offline (Start); online, where a pause stops
+// 45 degree steps (Select) and a buddy faces where it walks. In the menus the cursor stays free: pointing selects
+// and a left click picks (menu_mouse.cpp), the wheel moves through the items, a right click goes back (triangle), and
+// the camera keys move like the d-pad. Esc goes back in the menus and pauses a battle offline (Start); online, where a pause stops
 // everyone, it lets go of the mouse.
 //
 // Online every machine must move the same cameras at the same moment, so the camera travels in the pads like every
@@ -219,6 +219,8 @@ void aim_mouse_wheel(int notches) {
     }
 }
 void aim_mouse_escape() { s_escape = true; }
+bool aim_menu_mouse() { return s_menu; }
+bool aim_menu_left() { return s_menu && s_menu_held[MI_LEFT]; }
 bool aim_mouse_captured() { return s_captured; }
 
 // ---------------------------------------------------------------- this machine's pads (poll_input)
@@ -250,7 +252,7 @@ void aim_input() {
         for (int m = MI_LEFT; m <= MI_FORWARD; m++)
             if (s_held[m]) p0.buttons |= bind_bit(g_settings.bind.mouse[m]);
     } else if (s_menu) {
-        if (s_menu_held[MI_LEFT]) p0.buttons |= PAD_CROSS;
+        // the left click: menu_mouse.cpp (it picks what it is on, elsewhere it is X)
         if (s_menu_held[MI_RIGHT] || s_menu_held[MI_BACK]) p0.buttons |= PAD_TRIANGLE;
     }
     if (s_tap_frames == 0 && s_tap_count) s_tap_frames = 6;

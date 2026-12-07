@@ -120,7 +120,10 @@ void rt_call(CPU* c, u32 a) {
         log_once(key, "call into kernel memory %08X ignored (ra=%08X a0=%08X v0=%08X v1=%08X tbl=%08X %08X %08X %08X %08X)\n", a, c->r[31], c->r[4], c->r[2], c->r[3], mem_read32(GA(0x800198D8u)), mem_read32(GA(0x800198DCu)), mem_read32(GA(0x800198E0u)), mem_read32(GA(0x800198E4u)), mem_read32(GA(0x800198E8u)));
         return;
     }
-    if (c->r[31] == GA(0x8001C204u)) online_menu_frame(c); // online_menu.cpp: DrawOTag, the frame's list is linked
+    if (c->r[31] == GA(0x8001C204u)) { // DrawOTag, the frame's list is linked
+        menu_mouse_frame();   // menu_mouse.cpp: the frame's words, before online_menu.cpp adds its own
+        online_menu_frame(c); // online_menu.cpp
+    }
     RecFn fn = rec_lookup(a);
     if (fn) {
         // online_view.cpp: the match loop (f_SYS_80039C64) calls its next step; a view builds its scene / its HUD

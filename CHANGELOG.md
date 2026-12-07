@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.22 - 2026-12-07
+
+### Added
+- The mouse in the game's menus: pointing at a box, row or word selects it, a click picks it. The arrows beside a
+  setting change it, the button lines (SELECT, BACK, CONTINUE, START) can be clicked. Online too.
+
 ## 0.0.21 - 2026-12-07
 
 Benogs Edition: built for the European disc (SCES-01923), based on Team Buddies Revival PC 0.9.0.

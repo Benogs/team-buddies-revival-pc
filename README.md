@@ -35,7 +35,7 @@ CD-ROM, BIOS). No emulator and no BIOS file.
 | <img src="docs/images/tile-framerate.svg" width="36" alt=""><br>**Frame&nbsp;rate** | 60 fps or more (up to 500, or your monitor's rate) at the game's own speed<br><sub>PlayStation: 30 fps in battle</sub> |
 | <img src="docs/images/tile-loading.svg" width="36" alt=""><br>**Loading** | About a second, online too<br><sub>PlayStation: up to 12 seconds</sub> |
 | <img src="docs/images/tile-online.svg" width="36" alt=""><br>**Multiplayer** | [Online](#online-play) for 2–6 players with a whole screen each (experimental), or up to 4 on one PC<br><sub>PlayStation: up to 4 on one TV</sub> |
-| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble and analog movement; keyboard and mouse play with free mouse aiming and an adjustable camera height; every key and button can be changed; the button prompts follow what you use |
+| <img src="docs/images/tile-controllers.svg" width="36" alt=""><br>**Controllers** | Xbox, DualSense, DualShock 4, Switch Pro and more, with rumble and analog movement; keyboard and mouse play with free mouse aiming, point-and-click menus and an adjustable camera height; every key and button can be changed; the button prompts follow what you use |
 | <img src="docs/images/tile-saves.svg" width="36" alt=""><br>**Saves** | Files, with the previous version of each kept<br><sub>PlayStation: memory card</sub> |
 | <img src="docs/images/tile-launcher.svg" width="36" alt=""><br>**Launcher** | Settings, disc check, saves, patch notes; updates itself |
 | <img src="docs/images/tile-discord.svg" width="36" alt=""><br>**Discord** | Your status shows where you are: menus, story map, battle |

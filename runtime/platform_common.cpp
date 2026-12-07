@@ -211,6 +211,27 @@ void picture_size(int ww, int wh, int native_h, double& vw, double& vh) {
     if (gpu_frame_flat() && g_settings.aspect != ASPECT_STRETCH) vw *= g_gpu_widescreen_q16 / 65536.0;
 }
 
+// the cursor over the picture (placed as the presenters place it: picture_size, in the middle of the window), in
+// the pixels of the game's screen
+bool mouse_on_picture(float& x, float& y) {
+    int mx, my;
+    return plat_mouse_pos(mx, my) && window_to_picture(mx, my, x, y);
+}
+bool window_to_picture(int mx, int my, float& x, float& y) {
+    int ww, wh;
+    platform_get_window_size(ww, wh);
+    const DisplayInfo d = gpu_display();
+    if (ww <= 0 || wh <= 0 || d.w <= 0 || d.h <= 0) return false;
+    double vw, vh;
+    picture_size(ww, wh, d.h, vw, vh);
+    if (vw <= 0 || vh <= 0) return false;
+    const double u = (mx + 0.5 - std::floor((ww - vw) / 2)) / vw, v = (my + 0.5 - std::floor((wh - vh) / 2)) / vh;
+    if (u < 0 || v < 0 || u >= 1 || v >= 1) return false;
+    x = (float)(u * d.w);
+    y = (float)(v * d.h);
+    return true;
+}
+
 // widescreen hack strength: 3/4 for 16:9; "wide" follows the window's shape (offline only, it changes the 3D maths)
 void update_widescreen_factor(int ww, int wh) {
     int q = 49152;
@@ -707,6 +728,7 @@ void poll_input() {
         g_pads[pad].rx = cur ? cur->st[2] : 0x80;
         g_pads[pad].ry = cur ? cur->st[3] : 0x80;
     }
+    menu_mouse_input(g_pads[0], frame); // the mouse in the menus: pointing selects, a click picks (menu_mouse.cpp)
     if (s_restart_left > 0) // the restart after a session: nothing pressed on the way to the ONLINE screen
         for (PadState& p : g_pads) { p.buttons = 0; p.lx = p.ly = p.rx = p.ry = 0x80; }
     // skip_intro: tap Start while the boot logos and intro movies (24-bit MDEC frames) play. Ends once a

@@ -432,6 +432,9 @@ struct RoomListInfo {
 void netplay_room_list(bool on); // starts or stops asking (cheap to call every frame)
 RoomListInfo netplay_rooms();    // the last answer, any time
 // the ONLINE box of the main menu and its screen (online_menu.cpp)
+int online_home(int xy[10]);                 // online_menu.cpp, for the mouse: HOME's boxes and the selected one (-1: not up)
+bool online_menu_screen_open();             // online_menu.cpp: the ONLINE screen covers HOME
+void menu_mouse_frame();                     // menu_mouse.cpp, at DrawOTag of the flip: the frame's words are complete
 void online_menu_frame(CPU* c);             // rt_call: DrawOTag of the flip (ra 0x8001C204), the frame's list linked
 bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
 void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape)

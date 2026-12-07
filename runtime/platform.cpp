@@ -58,6 +58,16 @@ void plat_debug_out(const char* s) { if (IsDebuggerPresent()) OutputDebugStringA
 void plat_error_box(const char* s) { MessageBoxA(nullptr, s, "Team Buddies", MB_OK | MB_ICONERROR); }
 void plat_exit(int code) { ExitProcess(code); }
 bool plat_focused() { return s_focus; }
+bool plat_mouse_pos(int& x, int& y) {
+    POINT s, p;
+    RECT r;
+    if (!s_hwnd || !GetCursorPos(&s) || WindowFromPoint(s) != s_hwnd) return false; // not there, or under another window
+    p = s;
+    if (!ScreenToClient(s_hwnd, &p) || !GetClientRect(s_hwnd, &r)) return false;
+    x = p.x;
+    y = p.y;
+    return x >= 0 && y >= 0 && x < r.right && y < r.bottom;
+}
 bool plat_key(int k) {
     return k >= 0 && k < KEY_COUNT && (GetAsyncKeyState(key_info(k).vk) & 0x8000) != 0;
 }

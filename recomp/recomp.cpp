@@ -606,6 +606,9 @@ static std::string branch_cond(u32 i) {
 // The addresses in these tables are the USA release's (SLUS-00869); region_apply() moves them for another release.
 static struct { const char* img; u32 entry; const char* hook; } k_return_hooks[] = {
     {"ENG", 0x800AAA14u, "rt_hook_frustum_planes"},
+    // the menus' words and pictures: where each one went on the screen (runtime/menu_mouse.cpp)
+    {"MNU", 0x800CB4B8u, "menu_mouse_text_end"},
+    {"MNU", 0x800CAB78u, "menu_mouse_sprite_end"},
 };
 
 // More than four players (runtime/six.cpp, switch g_six). The game's tables hold four, so its code is patched
@@ -780,8 +783,8 @@ static Hook k_entry_hooks[] = {
     // online TEAM SELECT: no strength stars (full strength for all); with 5 or 6 players the screen's panels and
     // arrows make way for the port's six (online_menu.cpp: flow_draw)
     {"MNU", 0x800C8B14u, "if (online_no_stars()) return;"},
-    {"MNU", 0x800CAB78u, "if (online_ts_hide(c->r[31])) return;"},
-    {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return;"},
+    {"MNU", 0x800CAB78u, "if (online_ts_hide(c->r[31])) return; menu_mouse_sprite(c);"},
+    {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return; menu_mouse_text(c);"},
     // online: a mark on the radar (2 players, 3 or more); the other players' units are left out (online_view.cpp)
     {"ENG", 0x80088A28u, "online_radar_mark(c->r[31], c->r[7]);"},
     {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},

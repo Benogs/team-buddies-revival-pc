@@ -51,6 +51,15 @@ void plat_exit(int code) {
     _Exit(code); // no static destructors: the audio and watchdog threads are still running
 }
 bool plat_focused() { return s_window && s_focus; }
+bool plat_mouse_pos(int& x, int& y) {
+    if (!s_window || SDL_GetMouseFocus() != s_window) return false;
+    float fx, fy;
+    SDL_GetMouseState(&fx, &fy);
+    const float d = SDL_GetWindowPixelDensity(s_window); // window coordinates to pixels
+    x = (int)(fx * (d > 0 ? d : 1));
+    y = (int)(fy * (d > 0 ? d : 1));
+    return true;
+}
 bool plat_key(int k) {
     const bool* st = SDL_GetKeyboardState(nullptr);
     return st && k >= 0 && k < KEY_COUNT && s_scan[k] != SDL_SCANCODE_UNKNOWN && st[s_scan[k]];

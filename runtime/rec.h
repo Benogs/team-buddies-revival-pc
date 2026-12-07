@@ -237,6 +237,12 @@ void bases_online_end(CPU* c);
 // online TEAM SELECT (online_menu.cpp), from the recompiler's entry hooks: the stars, and what makes way for six panels
 bool online_no_stars();
 bool online_ts_hide(u32 ra);
+// the menus' words (FN_TEXT) and pictures (FN_SPRITE) as they are drawn, for the mouse (menu_mouse.cpp), from the
+// recompiler's entry and return hooks
+void menu_mouse_text(CPU* c);
+void menu_mouse_text_end(CPU* c);
+void menu_mouse_sprite(CPU* c);
+void menu_mouse_sprite_end(CPU* c);
 // online, the radar without the other players' units (online_view.cpp), from the recompiler's hooks
 void online_radar_mark(u32 ra, u32 pos);
 void online_radar_mark_end();

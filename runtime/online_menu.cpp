@@ -1380,6 +1380,17 @@ void flow_draw(CPU* c) {
 
 bool online_menu_typing() { return s.screen == ADDRESS; }
 
+// for the mouse (menu_mouse.cpp): HOME's boxes, x and y each (192 x 80), in the order of the selection (0-3 the game's,
+// 4 ONLINE), and the one selected; -1: HOME is not up (or the ONLINE screen covers it)
+int online_home(int xy[10]) {
+    if (s.screen != CLOSED || s.prev_sel < 0) return -1;
+    for (int i = 0; i < 8; i++) xy[i] = LAYOUT[i];
+    xy[8] = ONLINE_X;
+    xy[9] = ONLINE_Y;
+    return s.prev_sel;
+}
+bool online_menu_screen_open() { return s.screen != CLOSED; }
+
 void online_menu_char(u32 ch, bool repeat) {
     if (s.screen != ADDRESS || ch > 127) return;
     if (repeat && ch != 8) return; // a held key (the one that opened the screen) types nothing

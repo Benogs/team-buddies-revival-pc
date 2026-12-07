@@ -17,6 +17,8 @@ void plat_error_box(const char* s);   // a message box (never in hidden test run
 bool plat_focused();                  // the game window has the keyboard
 bool plat_key(int k);                 // key k (key_info(), keys.h) held right now
 void plat_mouse_capture(bool on);     // aim.cpp: hide the cursor and keep it in the window, report relative motion
+bool plat_mouse_pos(int& x, int& y);  // the cursor in the window, in the pixels of platform_get_window_size; false:
+                                      // not over the window
 u16 bind_bit(int a);                  // the pad button of BindAction a (0 for fast-forward)
 bool bind_key_held(int a);            // one of BindAction a's keys is held
 extern bool g_pad_fast;               // a controller holds the fast-forward button (gamepad_poll)
@@ -30,9 +32,13 @@ void aim_mouse_escape();                  // Esc: back in the menus, a pause off
 bool aim_mouse_captured();
 void aim_input();                         // poll_input: the mouse and the right sticks into this machine's pads
 void aim_frame();                         // poll_input, after netplay_sync: every player's camera turns
+// menu_mouse.cpp: pointing and clicking in the menus
+void menu_mouse_input(PadState& p0, int frame); // poll_input, after the test scripts: the presses the mouse makes
 
 // ---------------------------------------------------------------- shared (platform_common.cpp)
 bool hidden_run();                    // TB_HIDDEN: no window, sound or message boxes (test harness)
+bool mouse_on_picture(float& x, float& y); // the cursor over the game's picture, in the game's screen pixels (menus)
+bool window_to_picture(int mx, int my, float& x, float& y); // a point of the window (its pixels) on the picture
 void hotkey(int f, bool shift = false); // F1..F12 pressed (f = 1..12), with Shift held or not
 void poll_input();                    // keyboard, controllers and scripted input -> g_pads, at every pump
 void platform_request_quit();
