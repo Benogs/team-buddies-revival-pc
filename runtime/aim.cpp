@@ -49,6 +49,7 @@ namespace {
 
 const u32 CFG = GA(0x8004B394u);
 const u32 BATTLE_STATE = GA(0x800BDF8Cu);
+const u32 PAUSE_PAGE = GA(0x800BC2A4u); // the pause menu's page: 0 its first (CONTINUE ... EXIT GAME)
 const u32 TURNS = 0x8000D000u;   // per view: the turn its player added to the camera's yaw, 0-4095
 const u32 TILTS = 0x8000D018u;   // per view: the tilt its player added to the camera's angle from above
 inline u32 links() { return g_six ? 0x8000B000u : GA(0x800BB37Cu); }
@@ -222,6 +223,7 @@ void aim_mouse_escape() { s_escape = true; }
 bool aim_menu_mouse() { return s_menu; }
 bool aim_menu_left() { return s_menu && s_menu_held[MI_LEFT]; }
 bool aim_mouse_captured() { return s_captured; }
+bool aim_pause_menu() { return in_battle() && paused(); }
 
 // ---------------------------------------------------------------- this machine's pads (poll_input)
 void aim_input() {
@@ -235,12 +237,12 @@ void aim_input() {
         s_escape = false;
         if (typing || !focus) {
         } else if (paused()) {
-            tap(PAD_START);
+            tap(mem_read32(PAUSE_PAGE) ? PAD_TRIANGLE : PAD_START); // a page behind the first: back to it
         } else if (battle) {
             if (!netplay_active()) tap(PAD_START);
             else if (s_captured) s_released = true;
         } else {
-            tap(PAD_TRIANGLE);
+            tap(movie_showing() ? PAD_START : PAD_TRIANGLE); // a movie (the logos, the intro): skipped, as with Start
         }
     }
     capture(g_settings.mouse && battle && focus && !s_released && !typing && !hidden_run());
@@ -252,8 +254,9 @@ void aim_input() {
         for (int m = MI_LEFT; m <= MI_FORWARD; m++)
             if (s_held[m]) p0.buttons |= bind_bit(g_settings.bind.mouse[m]);
     } else if (s_menu) {
-        // the left click: menu_mouse.cpp (it picks what it is on, elsewhere it is X)
-        if (s_menu_held[MI_RIGHT] || s_menu_held[MI_BACK]) p0.buttons |= PAD_TRIANGLE;
+        // the left click: menu_mouse.cpp (it picks what it is on, elsewhere it is X; in a movie Start). The right
+        // one goes back, in a movie (the logos, the intro) it skips it as Start does on a pad
+        if (s_menu_held[MI_RIGHT] || s_menu_held[MI_BACK]) p0.buttons |= movie_showing() ? PAD_START : PAD_TRIANGLE;
     }
     if (s_tap_frames == 0 && s_tap_count) s_tap_frames = 6;
     if (s_tap_frames > 0) {

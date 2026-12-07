@@ -610,6 +610,7 @@ static struct { const char* img; u32 entry; const char* hook; } k_return_hooks[]
     {"MNU", 0x800CB4B8u, "menu_mouse_text_end"},
     {"MNU", 0x800CAB78u, "menu_mouse_sprite_end"},
     {"LNG", 0x800C4374u, "menu_mouse_lng_end"},
+    {"SYS", 0x80041504u, "menu_mouse_ptext_end"},
 };
 
 // More than four players (runtime/six.cpp, switch g_six). The game's tables hold four, so its code is patched
@@ -788,6 +789,8 @@ static Hook k_entry_hooks[] = {
     {"MNU", 0x800CB4B8u, "if (online_ts_hide(c->r[31])) return; menu_mouse_text(c);"},
     // the European disc's language screen at the start: its pictures (the arrows) for the mouse (menu_mouse.cpp)
     {"LNG", 0x800C4374u, "menu_mouse_lng(c);"},
+    // the pause menu in a battle: its words (SYS 80041504, the battle's text function) for the mouse (menu_mouse.cpp)
+    {"SYS", 0x80041504u, "menu_mouse_ptext(c);"},
     // online: a mark on the radar (2 players, 3 or more); the other players' units are left out (online_view.cpp)
     {"ENG", 0x80088A28u, "online_radar_mark(c->r[31], c->r[7]);"},
     {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},

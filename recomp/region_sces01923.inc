@@ -188,6 +188,7 @@ static const RegionAddr k_region_addrs[] = {
     {"SYS", 0x80039EC4u, 0x8003AAFCu}, // aligned in changed function 80039CE0
     {"SYS", 0x80040A04u, 0x800417A4u},
     {"SYS", 0x80040EACu, 0x80041C4Cu},
+    {"SYS", 0x80041504u, 0x800422A4u},
     {"SYS", 0x8004253Cu, 0x800432DCu},
     {"SYS", 0x800427C8u, 0x80043568u},
     {"SYS", 0x80042968u, 0x80043708u},

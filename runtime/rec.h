@@ -245,6 +245,8 @@ void menu_mouse_sprite(CPU* c);
 void menu_mouse_sprite_end(CPU* c);
 void menu_mouse_lng(CPU* c);     // the European disc's language screen: its pictures (LNG 800C4374)
 void menu_mouse_lng_end(CPU* c);
+void menu_mouse_ptext(CPU* c);   // the pause menu in a battle: its words (SYS 80041504)
+void menu_mouse_ptext_end(CPU* c);
 // online, the radar without the other players' units (online_view.cpp), from the recompiler's hooks
 void online_radar_mark(u32 ra, u32 pos);
 void online_radar_mark_end();

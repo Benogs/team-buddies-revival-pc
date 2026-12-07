@@ -101,10 +101,13 @@ Keyboard and mouse (player 1), by default:
 
 In the menus the mouse works like in a PC game: point at a box, row or word and it is selected, click it to pick
 it. Click the little arrows beside a setting to change it (volume, battle type, map, colour), and click the button
-lines at the bottom left (*SELECT*, *BACK*, *CONTINUE*, *START*) to press them. Where there is nothing to point at
-(the language screen, the pause, the results) a click is ✕. The right or back side button goes back (△), the wheel
-moves up and down; the arrows move as the D-pad. Esc goes back in the menus and pauses a battle offline (Esc again
-carries on); online, where nobody can pause, it lets go of the mouse.
+lines at the bottom left (*SELECT*, *BACK*, *CONTINUE*, *START*) to press them. On the language screen at the
+start the arrows change the language. The pause menu in a battle works the same way, all its pages too (camera,
+map, options, exit); on its sound page click or drag along a volume bar to set that volume. Where there is nothing to
+point at (the results) a click is ✕. The right or back side button goes back (△), the wheel moves up and down; the
+arrows move as the D-pad. Esc goes back in the menus and pauses a battle offline (Esc again carries on, and on a page
+of the pause menu goes back from it); online, where nobody can pause, it lets go of the mouse. The intros (the logos,
+the intro movie) skip with either mouse button or Esc, as with Start.
 
 In a battle the mouse turns the camera freely, not only in the game's 45 degree steps (Select still does those),
 and your buddy faces where the camera looks: W walks ahead, S backs off, A and D step sideways while you keep aiming.

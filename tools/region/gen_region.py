@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from psxdisc import Disc  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+OWN_IMAGES = {"LNG"}  # images only some releases have (recomp.cpp: k_own_images)
 UNITS = {"slus_008_69": "EXE", "sys": "SYS", "eng": "ENG", "game": "GAME", "mnu": "MNU",
          "rot": "ROT", "mplr": "MPLR", "tuto": "TUTO"}
 ASM_LINE = re.compile(r"/\*\s+[0-9A-F]+\s+(8[0-9A-F]{7})\s+([0-9A-F]{8})\s+\*/")
@@ -367,6 +368,8 @@ def main():
     problems = []
 
     def need(img, a, what):
+        if img in OWN_IMAGES:  # recomp.cpp's k_own_images: their entries name their own addresses
+            return a
         if (img, a) in addrs:
             return addrs[(img, a)][0]
         try:

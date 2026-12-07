@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.24 - 2026-12-07
+
+### Added
+- The pause menu in a battle (Esc) works with the mouse like the other menus: point at CONTINUE, CAMERA, MAP,
+  OPTIONS or EXIT GAME and click, and the same on every page behind them (sound, screen position, controller, the
+  camera's choices, YES / NO). On the sound page a click on a volume bar sets that volume there; hold the button and
+  drag to slide it.
+
+### Changed
+- The intros (the logos and the intro movie) skip with a click of either mouse button, or with Esc, as Start does.
+- Esc on a page of the pause menu (OPTIONS, CAMERA, ...) goes back from it, as △ does; on the first page it still
+  carries on with the battle.
+
 ## 0.0.23 - 2026-12-07
 
 ### Added

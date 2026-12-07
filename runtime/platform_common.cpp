@@ -211,6 +211,11 @@ void picture_size(int ww, int wh, int native_h, double& vw, double& vh) {
     if (gpu_frame_flat() && g_settings.aspect != ASPECT_STRETCH) vw *= g_gpu_widescreen_q16 / 65536.0;
 }
 
+bool movie_showing() {
+    const DisplayInfo d = gpu_display();
+    return d.depth24 && d.enabled;
+}
+
 // the cursor over the picture (placed as the presenters place it: picture_size, in the middle of the window), in
 // the pixels of the game's screen
 bool mouse_on_picture(float& x, float& y) {
@@ -737,8 +742,7 @@ void poll_input() {
     int &intro_phase = s_intro_phase, &intro_quiet = s_intro_quiet, &intro_tick = s_intro_tick; // 0 before, 1 in movies, 2 done
     if (intro_phase < 0) intro_phase = g_settings.skip_intro || s_restart_left > 0 ? 0 : 2;
     if (intro_phase < 2) {
-        DisplayInfo d = gpu_display();
-        if (d.depth24 && d.enabled) {
+        if (movie_showing()) {
             intro_phase = 1;
             intro_quiet = 0;
             if (intro_tick++ % 16 < 6) g_pads[0].buttons |= PAD_START;

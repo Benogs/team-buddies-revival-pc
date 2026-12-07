@@ -38,6 +38,7 @@ void menu_mouse_input(PadState& p0, int frame); // poll_input, after the test sc
 // ---------------------------------------------------------------- shared (platform_common.cpp)
 bool hidden_run();                    // TB_HIDDEN: no window, sound or message boxes (test harness)
 bool mouse_on_picture(float& x, float& y); // the cursor over the game's picture, in the game's screen pixels (menus)
+bool movie_showing();                 // a movie is on the screen (the logos, the intro: 24-bit MDEC frames)
 bool window_to_picture(int mx, int my, float& x, float& y); // a point of the window (its pixels) on the picture
 void hotkey(int f, bool shift = false); // F1..F12 pressed (f = 1..12), with Shift held or not
 void poll_input();                    // keyboard, controllers and scripted input -> g_pads, at every pump

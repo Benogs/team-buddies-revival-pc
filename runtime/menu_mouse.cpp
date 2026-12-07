@@ -16,11 +16,15 @@
 //   - the European disc's language screen at the start (its own code, LNG, draws its pictures with a function like
 //     FN_SPRITE, hooked the same way): its two arrows, picture 2 left and 3 right; a click on one presses left or
 //     right, anywhere else X
+//   - the pause menu in a battle (CONTINUE, CAMERA, MAP, OPTIONS, EXIT GAME and the pages behind them): the battle
+//     draws its words with SYS 80041504 (font, x, y, text; 0, 256, selected), hooked the same way while the battle
+//     is paused; they make a list of words as above. On its SOUND SETUP page each row's volume bar is part of the
+//     row: held on a bar, the left button sets that volume where the cursor is (left or right held until it is)
 // Pointing at another row, word or box selects it, as in a PC game: the port presses up or down (on HOME also left
 // or right) until the game has selected it, looking at each new frame what the press did (a list may wrap, or end).
 // A click then picks it (X); on a row that has values a click only selects. Everything goes through player 1's pad,
-// as if pressed, so online every machine sees the same. Where none of this is on the screen (the pause in a battle,
-// the results, TEAM SELECT) a click is X, as before.
+// as if pressed, so online every machine sees the same. Where none of this is on the screen (the results, TEAM
+// SELECT) a click is X, as before; in a movie (the logos, the intro) it is Start, which skips it.
 // TB_MOUSE="frame=x,y;frame=x,y,down" (test harness): the cursor in the game's screen pixels (or "frame=wx,y": the
 // window's) and the left button, on the frames of TB_INPUT; TB_MENU_LOG=1 (or all, every frame) logs the frame's words and pictures.
 #include "rec.h"
@@ -37,6 +41,7 @@
 
 bool aim_menu_mouse();   // aim.cpp: the menus take the mouse (setting mouse, the window has the focus, not typing)
 bool aim_menu_left();    // aim.cpp: the left button is held in the menus
+bool aim_pause_menu();   // aim.cpp: a battle is paused (its pause menu is up)
 
 namespace {
 
@@ -51,6 +56,16 @@ const int WAIT_MAX = 30;         // polls to wait for a press to show in the men
 
 u32 r32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }
 u8 r8(u32 a) { return g_ram[a & 0x1FFFFF]; }
+u16 r16(u32 a) { u16 v; memcpy(&v, g_ram + (a & 0x1FFFFE), 2); return v; }
+
+// the pause menu: its page, and SOUND SETUP's volume bars (the USA code draws them at ENG 800AD600, from x 366 on the rows' lines:
+// 25 pixels for every 410 of 0-2048; holding left or right moves the selected row's volume by 16 a frame)
+const u32 PAUSE_PAGE = GA(0x800BC2A4u);
+const u32 VOLUMES = GA(0x8004A9C4u);  // +0x5E effects, +0x5C music, +0x60 speech
+const u32 PAGE_SOUND = 5;
+const int BAR_X = 366, BAR_W = 125, BAR_H = 7, VOL_MAX = 2048;
+const int BAR_Y[3] = {111, 123, 135};
+const u32 BAR_VOL[3] = {0x5E, 0x5C, 0x60};
 bool ram_ptr(u32 a) { return (a >> 24) == 0x80 && (a & 0x1FFFFF) < 0x200000 - 4; }
 u32 prim_pos() { const u32 rec = r32(DRAW_BUF); return ram_ptr(rec) ? r32(rec) & 0x1FFFFF : 0; }
 
@@ -61,9 +76,9 @@ struct Item {
     int x0, y0, x1, y1;  // the primitives' box (x1, y1 past the end); x0 >= x1: none
 };
 std::vector<Item> s_cur, s_last; // this frame's, the last frame's
-int s_depth[3];          // the words, the pictures, the language screen's pictures
-u32 s_start[3];
-Item s_open[3];
+int s_depth[4];          // the words, the pictures, the language screen's pictures, the pause menu's words
+u32 s_start[4];
+Item s_open[4];
 
 // the box of the primitives the game wrote from `from` to `to` (one packet after the other)
 void prim_box(u32 from, u32 to, Item& it) {
@@ -128,10 +143,12 @@ Rect grow(const Rect& a, int dx, int dy) { return {a.x0 - dx, a.y0 - dy, a.x1 + 
 struct Target { Rect r; bool selected, value; }; // value: a row whose arrows change it (a click only selects it)
 struct Arrow { Rect r; int target; u16 dir; };
 struct Hint { Rect r; u16 button; };
+struct Slider { Rect r; int target; u32 vol; }; // a volume bar (the pause's SOUND SETUP), of that row
 struct Spots {
     std::vector<Target> targets;
     std::vector<Arrow> arrows;
     std::vector<Hint> hints;
+    std::vector<Slider> sliders;
     bool home = false;     // HOME: the boxes are in a grid (left and right too)
     int selected = -1;
     bool any() const { return !targets.empty() || !arrows.empty() || !hints.empty(); }
@@ -270,6 +287,19 @@ void build_spots() {
         }
     }
 
+    // the pause's SOUND SETUP: each row takes its volume bar, right of its words (a click on the words only selects)
+    if (aim_pause_menu() && r32(PAUSE_PAGE) == PAGE_SOUND)
+        for (int b = 0; b < 3; b++) {
+            const Rect bar{BAR_X - 4, BAR_Y[b] - 3, BAR_X + BAR_W + 6, BAR_Y[b] + BAR_H + 3};
+            int best = -1;
+            for (size_t t = 0; t < sp.targets.size(); t++)
+                if (best < 0 || std::abs(sp.targets[t].r.cy() - bar.cy()) < std::abs(sp.targets[best].r.cy() - bar.cy())) best = (int)t;
+            if (best < 0 || std::abs(sp.targets[best].r.cy() - bar.cy()) > 6) continue;
+            sp.targets[best].r = unite(sp.targets[best].r, bar);
+            sp.targets[best].value = true;
+            sp.sliders.push_back({bar, best, BAR_VOL[b]});
+        }
+
     // HOME: its boxes, a grid
     int xy[10];
     const int sel = port_only ? -1 : online_home(xy);
@@ -287,12 +317,16 @@ void build_spots() {
 int s_log = -1; // 0 off, 1 changes, 2 every frame
 std::string s_logged;
 
-void log_frame() {
+bool log_on() {
     if (s_log < 0) {
         const char* e = getenv("TB_MENU_LOG");
         s_log = !e ? 0 : !strcmp(e, "all") ? 2 : 1;
     }
-    if (!s_log) return;
+    return s_log > 0;
+}
+
+void log_frame() {
+    if (!log_on()) return;
     std::string o;
     char b[256];
     for (const Item& it : s_last) {
@@ -316,6 +350,7 @@ void log_frame() {
         o += b;
     }
     for (const Arrow& a : sp.arrows) { snprintf(b, sizeof b, "  = arrow %04X of %d %d,%d-%d,%d\n", a.dir, a.target, a.r.x0, a.r.y0, a.r.x1, a.r.y1); o += b; }
+    for (const Slider& s : sp.sliders) { snprintf(b, sizeof b, "  = slider of %d +%02X %d,%d-%d,%d\n", s.target, s.vol, s.r.x0, s.r.y0, s.r.x1, s.r.y1); o += b; }
     if (o == s_logged && s_log < 2) return;
     s_logged = o;
     const DisplayInfo d = gpu_display();
@@ -326,10 +361,11 @@ void log_frame() {
 void open(CPU* c, int k) {
     if (s_depth[k]++) return; // the selected word draws itself again inside (its shadow)
     Item& it = s_open[k];
-    it.text = k == 0;
+    it.text = k == 0 || k == 3;
     it.lng = k == 2;
     it.ra = c->r[31];
     if (k == 0) { it.what = c->r[7]; it.x = (s16)c->r[5]; it.y = (s16)c->r[6]; it.flags = r32(c->r[29] + 16); }
+    else if (k == 3) { it.what = c->r[7]; it.x = (s16)c->r[5]; it.y = (s16)c->r[6]; it.flags = r32(c->r[29] + 24) ? F_SELECTED : 0; }
     else { it.what = c->r[4]; it.x = (s16)c->r[6]; it.y = (s16)c->r[7]; it.flags = r32(c->r[29] + 28); }
     s_start[k] = prim_pos();
 }
@@ -362,11 +398,14 @@ bool s_left_was;
 bool s_click, s_click_on;  // a click not handled yet (a press was being made), on the picture or not
 float s_cx, s_cy;         // where it was
 int s_hover = -1;         // the target the cursor was over at the last poll
+int s_drag = -1;          // the volume bar being set (Spots::sliders), -1 none
+bool s_drag_held;         // the button is still held on it: the volume follows the cursor
+float s_drag_x;           // where the volume goes, in the screen's x
 
 void press(u16 b) {
     s_button = b;
     s_hold = HOLD;
-    if (s_log > 0) plog("menu mouse: press %04X\n", b);
+    if (log_on()) plog("menu mouse: press %04X (frame %llu%s)\n", b, (unsigned long long)gpu_flips(), movie_showing() ? ", a movie" : "");
 }
 
 int target_at(float x, float y) {
@@ -454,12 +493,14 @@ void menu_mouse_sprite(CPU* c) { open(c, 1); }
 void menu_mouse_sprite_end(CPU*) { close(1); }
 void menu_mouse_lng(CPU* c) { open(c, 2); }
 void menu_mouse_lng_end(CPU*) { close(2); }
+void menu_mouse_ptext(CPU* c) { if (aim_pause_menu()) open(c, 3); } // the battle's other words (not paused): none
+void menu_mouse_ptext_end(CPU*) { close(3); }
 
 // DrawOTag of the flip: the frame's words and pictures are complete
 void menu_mouse_frame() {
     s_last.swap(s_cur);
     s_cur.clear();
-    s_depth[0] = s_depth[1] = s_depth[2] = 0;
+    s_depth[0] = s_depth[1] = s_depth[2] = s_depth[3] = 0;
     build_spots();
     log_frame();
 }
@@ -474,6 +515,7 @@ void menu_mouse_input(PadState& p0, int frame) {
         s_nav.on = false;
         s_hold = s_gap = s_wait = 0;
         s_hover = -1;
+        s_drag = -1;
         s_left_was = s_click = false;
         s_mx = s_my = -1;
         return;
@@ -483,6 +525,11 @@ void menu_mouse_input(PadState& p0, int frame) {
     if (left && !s_left_was) { s_click = true; s_click_on = on; s_cx = mx; s_cy = my; } // kept while a press is made
     s_left_was = left;
     if (p0.buttons && s_nav.on) s_nav.on = false; // a key or button pressed: the player moves the selection
+    if (p0.buttons) s_drag = -1;
+    if (s_drag >= 0) {
+        if (left && on) s_drag_x = mx;
+        if (!left) s_drag_held = false;
+    }
 
     auto hold = [&] { // a press: held, then released, then the menus show what it did
         p0.buttons |= s_button;
@@ -508,6 +555,15 @@ void menu_mouse_input(PadState& p0, int frame) {
         const float x = s_cx, y = s_cy;
         bool done = false;
         const bool here = s_click_on; // off the picture (the black beside it): on nothing
+        if (movie_showing()) { press(PAD_START); done = true; } // skips it, as Start does on a pad
+        for (size_t k = 0; k < sp.sliders.size(); k++)
+            if (here && !done && sp.selected >= 0 && sp.sliders[k].r.in(x, y)) {
+                s_drag = (int)k;
+                s_drag_held = true;
+                s_drag_x = x;
+                if (!sp.targets[sp.sliders[k].target].selected) go(x, y, 0); // its row first
+                done = true;
+            }
         for (const Hint& h : sp.hints)
             if (here && !done && h.r.in(x, y)) { press(h.button); done = true; }
         for (const Arrow& a : sp.arrows)
@@ -524,12 +580,27 @@ void menu_mouse_input(PadState& p0, int frame) {
             done = true;
         }
         // nothing there, or nothing on the frame to move a selection to (the language screen beside its arrows, the
-        // pause, the results, TEAM SELECT): a click is X, as on a pad
+        // results, TEAM SELECT): a click is X, as on a pad
         if (!done && sp.selected < 0) press(PAD_CROSS);
-    } else if (moved && sp.selected >= 0) { // pointing at another row, word or box selects it
+    } else if (moved && sp.selected >= 0 && s_drag < 0) { // pointing at another row, word or box selects it
         const int t = target_at(mx, my);
         if (t >= 0 && t != s_hover && !sp.targets[t].selected) go(mx, my, 0);
         s_hover = t;
+    }
+    // a volume bar: once its row is selected, left or right held until the volume is where the cursor is (a click
+    // sets it there, a drag follows the cursor)
+    if (s_drag >= 0 && !s_nav.on && s_hold == 0) {
+        if (s_drag >= (int)sp.sliders.size()) {
+            s_drag = -1; // the page went
+        } else if (!sp.targets[sp.sliders[s_drag].target].selected) {
+            if (!s_drag_held) s_drag = -1; // the row could not be selected
+        } else {
+            const int want = std::clamp((int)std::lround((s_drag_x - BAR_X) * 410.0f / 25.0f), 0, VOL_MAX);
+            const int now = (s16)r16(VOLUMES + sp.sliders[s_drag].vol);
+            if (now < want - 8) p0.buttons |= PAD_RIGHT;
+            else if (now > want + 8) p0.buttons |= PAD_LEFT;
+            else if (!s_drag_held) s_drag = -1;
+        }
     }
     if (s_nav.on && s_hold == 0) nav_step();
     if (s_hold > 0) hold(); // the press starts now
