@@ -2,6 +2,7 @@
 // own title bar, drawn by ui_d2d.cpp; the launcher itself is app.cpp.
 #include "plat.h"
 #include "keys.h"
+#include "lang.h"
 #include "ui.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -160,10 +161,11 @@ void choose_disc() {
     wchar_t buf[MAX_PATH] = L"";
     OPENFILENAMEW ofn = {sizeof ofn};
     ofn.hwndOwner = s_hwnd;
-    ofn.lpstrFilter = L"PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
+    ofn.lpstrFilter = lang::de() ? L"PlayStation-Disc-Abbild (*.cue)\0*.cue\0Alle Dateien\0*.*\0"
+                                 : L"PlayStation disc image (*.cue)\0*.cue\0All files\0*.*\0";
     ofn.lpstrFile = buf;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = L"Choose your Team Buddies disc image";
+    ofn.lpstrTitle = lang::de() ? L"Wähl dein Team-Buddies-Disc-Abbild" : L"Choose your Team Buddies disc image";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     if (GetOpenFileNameW(&ofn)) app_disc_chosen(buf); // the dialog is modal: the answer is there when it returns
 }
@@ -361,7 +363,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     DwmSetWindowAttribute(s_hwnd, 34 /* DWMWA_BORDER_COLOR */, &border, sizeof border);
     SetWindowPos(s_hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
     if (!ui::init(s_hwnd)) {
-        MessageBoxW(nullptr, L"Direct2D is not available on this PC.", L"Team Buddies", MB_ICONERROR);
+        MessageBoxW(nullptr, lang::de() ? L"Direct2D ist auf diesem PC nicht verfügbar." : L"Direct2D is not available on this PC.", L"Team Buddies", MB_ICONERROR);
         return 1;
     }
     if (shot_dir) {

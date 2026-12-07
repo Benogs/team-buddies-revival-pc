@@ -77,6 +77,7 @@ struct Settings {
     bool discord = true;       // Discord Rich Presence: what you're playing shows on your Discord profile
     int log_level = 1;
     int button_icons = 0;      // 0 = follow the input device, 1 = PlayStation, 2 = Xbox, 3 = keyboard
+    int language = 0;          // the launcher's: 0 = follow the system, 1 = English, 2 = German
     std::string online_address;  // last host joined (F9 dialog)
     int online_port = 7845;
     // matchmaking server for Quick Match and room codes (host[:port], port 7847 by default; empty = none):

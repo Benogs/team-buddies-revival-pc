@@ -3,6 +3,7 @@
 // (rounded shapes, circles); text is Roboto and Material Symbols (built in, launcher/linux/fonts) through
 // stb_truetype, laid out on Segoe UI's line box so every page lines up as it does on Windows.
 #include "../ui_backend.h"
+#include "../lang.h"
 #include "../plat.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -588,7 +589,8 @@ void line(float x0, float y0, float x1, float y1, u32 c, float width) {
         }
 }
 
-void text(const std::wstring& s, Rc r, Font f, u32 c, Align a, bool wrap) {
+void text(const std::wstring& src, Rc r, Font f, u32 c, Align a, bool wrap) {
+    const std::wstring& s = lang::tr(src);
     if (s.empty() || !(c >> 24)) return;
     const float size = kSpec[f].size, lh = size * kLine;
     const IRc clip = intersect(s_clip, snap_rect(r));
@@ -631,9 +633,9 @@ void icon(wchar_t g, Rc r, u32 c, Font f) {
     draw_run(v, 0, 1, r.x + (r.w - em) / 2, r.y + (r.h - em) / 2 + em, c, s_clip);
 }
 
-float text_width(const std::wstring& s, Font f) { return run_width(shape(s, f)); }
+float text_width(const std::wstring& s, Font f) { return run_width(shape(lang::tr(s), f)); }
 
-float text_height(const std::wstring& s, Font f, float width) { return wrap_lines(s, f, width).size() * kSpec[f].size * kLine; }
+float text_height(const std::wstring& s, Font f, float width) { return wrap_lines(lang::tr(s), f, width).size() * kSpec[f].size * kLine; }
 
 void push_clip(Rc r) {
     s_clips.push_back(s_clip);

@@ -4,6 +4,7 @@
 // the game runs and comes back, re-reading the ini, when the game exits.
 #include "plat.h"
 #include "ui.h"
+#include "lang.h"
 #include "settings.h"
 #include "update.h"
 #include "update_impl.h" // release_notes: the snapshots feed it a release as GitHub sends it
@@ -41,13 +42,14 @@ static bool absolute(const std::wstring& p) {
 static std::wstring ago(long long t) {
     long long s = std::max(0LL, plat::now_seconds() - t);
     wchar_t buf[64];
-    if (s < 90) return L"just now";
-    if (s < 120) return L"a minute ago";
-    if (s < 3600) swprintf(buf, 64, L"%lld minutes ago", s / 60);
-    else if (s < 2 * 3600) return L"an hour ago";
-    else if (s < 86400) swprintf(buf, 64, L"%lld hours ago", s / 3600);
-    else if (s < 2 * 86400) return L"yesterday";
-    else if (s < 30 * 86400) swprintf(buf, 64, L"%lld days ago", s / 86400);
+    const bool de = lang::de();
+    if (s < 90) return de ? L"gerade eben" : L"just now";
+    if (s < 120) return de ? L"vor einer Minute" : L"a minute ago";
+    if (s < 3600) swprintf(buf, 64, de ? L"vor %lld Minuten" : L"%lld minutes ago", s / 60);
+    else if (s < 2 * 3600) return de ? L"vor einer Stunde" : L"an hour ago";
+    else if (s < 86400) swprintf(buf, 64, de ? L"vor %lld Stunden" : L"%lld hours ago", s / 3600);
+    else if (s < 2 * 86400) return de ? L"gestern" : L"yesterday";
+    else if (s < 30 * 86400) swprintf(buf, 64, de ? L"vor %lld Tagen" : L"%lld days ago", s / 86400);
     else {
         time_t tt = (time_t)t;
         struct tm lt = {};
@@ -57,7 +59,9 @@ static std::wstring ago(long long t) {
         localtime_r(&tt, &lt);
 #endif
         static const wchar_t* mon[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
-        swprintf(buf, 64, L"on %d %ls %d", lt.tm_mday, mon[lt.tm_mon % 12], lt.tm_year + 1900);
+        static const wchar_t* mon_de[] = {L"Jan.", L"Feb.", L"März", L"Apr.", L"Mai", L"Juni", L"Juli", L"Aug.", L"Sep.", L"Okt.", L"Nov.", L"Dez."};
+        if (de) swprintf(buf, 64, L"am %d. %ls %d", lt.tm_mday, mon_de[lt.tm_mon % 12], lt.tm_year + 1900);
+        else swprintf(buf, 64, L"on %d %ls %d", lt.tm_mday, mon[lt.tm_mon % 12], lt.tm_year + 1900);
     }
     return buf;
 }
@@ -137,7 +141,8 @@ static void check_disc() {
         if (bin.empty() || !exists(bin)) {
             s_disc.state = 3;
             s_disc.title = L"Track file missing";
-            s_disc.detail = bin.empty() ? file_name(path) + L" lists no track file" : file_name(bin) + L" is not next to the .cue";
+            s_disc.detail = lang::de() ? (bin.empty() ? file_name(path) + L" nennt keine Spurdatei" : file_name(bin) + L" liegt nicht neben der .cue")
+                                       : bin.empty() ? file_name(path) + L" lists no track file" : file_name(bin) + L" is not next to the .cue";
             return;
         }
     }
@@ -167,7 +172,8 @@ static void check_disc() {
     }
     s_disc.title = found >= 0 ? releases[found].title : L"Not Team Buddies";
     s_disc.detail = found >= 0 ? file_name(path) + L" · " + releases[found].serial
-                               : file_name(path) + L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)";
+                               : file_name(path) + (lang::de() ? L" · die Portierung braucht SLUS-00869 (USA) oder SCES-01923 (Europa)"
+                                                               : L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)");
 }
 
 // the same search the game does: a .cue next to the launcher or up to two folders above
@@ -275,9 +281,14 @@ static void aicache_clear() {
     std::error_code e;
     std::filesystem::remove(aicache_dir(), e); // empty now, or kept with what is left
     aicache_scan();
-    snack(left ? std::to_wstring(left) + (left == 1 ? L" file" : L" files") +
-                     L" of the cache couldn't be deleted (in use or read-only). " + mb_text(s_aic_bytes) + L" left."
-               : L"Cache cleared.");
+    if (lang::de())
+        snack(left ? std::to_wstring(left) + (left == 1 ? L" Datei" : L" Dateien") +
+                         L" im Cache ließen sich nicht löschen (in Benutzung oder schreibgeschützt). " + mb_text(s_aic_bytes) + L" übrig."
+                   : L"Cache geleert.");
+    else
+        snack(left ? std::to_wstring(left) + (left == 1 ? L" file" : L" files") +
+                         L" of the cache couldn't be deleted (in use or read-only). " + mb_text(s_aic_bytes) + L" left."
+                   : L"Cache cleared.");
 }
 
 static void refresh_all() {
@@ -307,14 +318,14 @@ static void play() {
     if (s_game) return;
     if (s_update == UPD_INSTALLING || s_update == UPD_RESTARTING) return; // the game's files may be mid-swap
     const std::wstring exe = s_dir + plat::kGameExe;
-    if (!exists(exe)) { snack(std::wstring(plat::kGameExe) + L" is missing from this folder."); return; }
+    if (!exists(exe)) { snack(std::wstring(plat::kGameExe) + (lang::de() ? L" fehlt in diesem Ordner." : L" is missing from this folder.")); return; }
     if (s_disc.state == 3 || s_disc.state == 0) { s_play_after_choose = true; choose_disc(); return; }
     save();
     // let the game own the controllers while it runs
     if (SDL_WasInit(SDL_INIT_GAMEPAD)) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     std::wstring err;
     if (!plat::start_game(exe, s_dir, err)) {
-        snack(L"Couldn't start the game (" + err + L").");
+        snack((lang::de() ? L"Das Spiel ließ sich nicht starten (" : L"Couldn't start the game (") + err + L").");
         SDL_InitSubSystem(SDL_INIT_GAMEPAD);
         return;
     }
@@ -330,7 +341,8 @@ static void game_exited(int code) {
     plat::game_ended();
     if (code != 0) {
         wchar_t msg[200];
-        swprintf(msg, 200, L"The game quit with an error (code %u). teambuddies.log has the details.", (unsigned)code);
+        swprintf(msg, 200, lang::de() ? L"Das Spiel wurde mit einem Fehler beendet (Code %u). Details stehen in teambuddies.log."
+                                      : L"The game quit with an error (code %u). teambuddies.log has the details.", (unsigned)code);
         snack(msg);
     }
 }
@@ -502,7 +514,7 @@ enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 
     ID_RENDERER = 40, ID_SCALE, ID_TRUECOLOR, ID_TEXFILTER, ID_VSYNC, ID_FRAMERATE, ID_AA, ID_HDTEXT, ID_RECOMMEND,
     ID_AICLEAR = 49,
     ID_DISPLAY = 50, ID_WINSIZE, ID_ASPECT, ID_SCALING, ID_WIDESCREEN, ID_SHOWFPS, ID_FSRES,
-    ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH,
+    ID_SKIPINTRO = 60, ID_CPU, ID_VOLUME, ID_MULTITAP, ID_DISCORD, ID_SMOOTH, ID_LANGUAGE,
     ID_ICONS = 70, ID_VIBRATION, ID_ANALOG, ID_MOUSE, ID_MOUSE_SENS, ID_CAM_ANGLE, ID_CAM_TILT, ID_CAM_STICK,
     ID_UPDATE = 80, ID_UPDATE_AUTO, ID_UPDATE_PAGE, ID_UPDATE_BAR,
     ID_BIND_DEV = 90, ID_BIND = 100, // ID_BIND + action * 8 + 0/1: key slots, 2/3: their clear buttons, 4: controller
@@ -520,14 +532,22 @@ static void update_panel() {
     const float bottom = H - kFooterH;
     std::wstring date = plat::from_utf8(__DATE__); // "Nov  1 2026": one space, not the padding of a one-digit day
     for (size_t i; (i = date.find(L"  ")) != std::wstring::npos;) date.erase(i, 1);
-    std::wstring ver = (s_version.empty() ? L"" : L"v" + s_version + L" · ") + L"built " + date;
+    if (lang::de() && date.size() >= 8) { // "Dec 7 2026" -> "7. Dez. 2026"
+        static const wchar_t* en[] = {L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun", L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec"};
+        static const wchar_t* dm[] = {L"Jan.", L"Feb.", L"März", L"Apr.", L"Mai", L"Juni", L"Juli", L"Aug.", L"Sep.", L"Okt.", L"Nov.", L"Dez."};
+        const size_t a = date.find(L' '), b = date.rfind(L' ');
+        if (a != std::wstring::npos && b != a)
+            for (int m = 0; m < 12; m++)
+                if (date.compare(0, a, en[m]) == 0) { date = date.substr(a + 1, b - a - 1) + L". " + dm[m] + L" " + date.substr(b + 1); break; }
+    }
+    std::wstring ver = (s_version.empty() ? L"" : L"v" + s_version + L" · ") + (lang::de() ? L"vom " : L"built ") + date;
     text(ver, {28, bottom - 34, kNavW - 40, 20}, F_BODY_SMALL, col::alpha(col::on_surface_variant, 0.7f));
     const u32 ink = col::on_tertiary_container, ink2 = col::alpha(col::on_tertiary_container, 0.8f);
     if (s_update == UPD_AVAILABLE) {
         Rc c = {16, bottom - 164, kNavW - 32, 124};
         fill(c, col::tertiary_container, 16);
-        text(L"Version " + s_update_tag + L" is out", {c.x + 16, c.y + 14, c.w - 32, 24}, F_LABEL, ink);
-        text(s_version.empty() ? L"A newer version" : L"You have " + s_version, {c.x + 16, c.y + 38, c.w - 32, 20}, F_BODY_SMALL, ink2);
+        text(lang::de() ? L"Version " + s_update_tag + L" ist da" : L"Version " + s_update_tag + L" is out", {c.x + 16, c.y + 14, c.w - 32, 24}, F_LABEL, ink);
+        text(s_version.empty() ? L"A newer version" : (lang::de() ? L"Du hast " : L"You have ") + s_version, {c.x + 16, c.y + 38, c.w - 32, 20}, F_BODY_SMALL, ink2);
         if (button_tertiary(ID_UPDATE, {c.x + 16, c.y + 72, c.w - 32, 36}, L"Update now", ic::download)) install_update();
         return;
     }
@@ -537,7 +557,8 @@ static void update_panel() {
         fill(c, col::tertiary_container, 16);
         const int phase = s_progress.phase;
         const long long done = s_progress.done, total = s_progress.total;
-        std::wstring title = s_update == UPD_RESTARTING ? L"Installed " : phase == UPH_DOWNLOAD ? L"Downloading " : L"Installing ";
+        std::wstring title = lang::de() ? (s_update == UPD_RESTARTING ? L"Installiert: " : phase == UPH_DOWNLOAD ? L"Lädt: " : L"Installiert: ")
+                             : s_update == UPD_RESTARTING ? L"Installed " : phase == UPH_DOWNLOAD ? L"Downloading " : L"Installing ";
         text(title + s_update_tag, {c.x + 16, c.y + 14, c.w - 32, 24}, F_LABEL, ink);
         Rc bar = {c.x + 16, c.y + 46, c.w - 32, 4};
         float share = s_update == UPD_RESTARTING || phase != UPH_DOWNLOAD ? 1.0f : total > 0 ? (float)std::min(1.0, (double)done / total) : 0.0f;
@@ -547,7 +568,7 @@ static void update_panel() {
         if (s_update == UPD_RESTARTING) {}
         else if (phase == UPH_CHECK) swprintf(detail, 64, L"Checking the files");
         else if (phase == UPH_REPLACE) swprintf(detail, 64, L"Replacing the files");
-        else if (total > 0) swprintf(detail, 64, L"%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
+        else if (total > 0) swprintf(detail, 64, lang::de() ? L"%.1f von %.1f MB" : L"%.1f of %.1f MB", done / 1048576.0, total / 1048576.0);
         else swprintf(detail, 64, L"%.1f MB", done / 1048576.0);
         text(detail, {c.x + 16, c.y + 58, c.w - 32, 20}, F_BODY_SMALL, ink2);
         return;
@@ -557,7 +578,8 @@ static void update_panel() {
         Rc c = {16, bottom - 222, kNavW - 32, 182};
         fill(c, col::surface_high, 16);
         text(L"Update failed", {c.x + 16, c.y + 14, c.w - 32, 24}, F_LABEL, col::error);
-        text(s_update_error + L". Your files are unchanged.", {c.x + 16, c.y + 38, c.w - 32, 52}, F_BODY_SMALL, col::on_surface_variant, A_LEFT, true);
+        text(lang::tr(s_update_error) + (lang::de() ? L". Deine Dateien sind unverändert." : L". Your files are unchanged."),
+             {c.x + 16, c.y + 38, c.w - 32, 52}, F_BODY_SMALL, col::on_surface_variant, A_LEFT, true);
         if (button_tonal(ID_UPDATE, {c.x + 16, c.y + 94, c.w - 32, 36}, L"Try again", ic::sync)) install_update();
         if (button_text(ID_UPDATE_PAGE, {c.x + 16, c.y + 134, c.w - 32, 36}, L"Get it from GitHub", ic::download)) open_release();
         return;
@@ -639,11 +661,13 @@ static void page_header(const wchar_t* title, const wchar_t* sub) {
 static int monitor_hz() { return plat::monitor_hz(); }
 
 static int s_rows = 6; // rows on the settings tab being drawn
+static const float kRowTop = 172; // the first row, under the tabs
 static Rc row(int i, const std::wstring& title, const std::wstring& sub, float control_w, bool enabled = true) {
     using namespace ui;
-    // 66 DIPs per row; a tab with more rows than fit above the footer packs them closer
-    const float pitch = std::min(66.0f, std::floor((H - kFooterH - 196 - 4) / s_rows)), off = std::floor((pitch - 66) / 2);
-    float y = 196 + i * pitch;
+    // 66 DIPs per row; a tab with more rows than fit above the footer packs them a little closer (no tab has more
+    // than 7, so a row never gets under 60)
+    const float pitch = std::min(66.0f, std::floor((H - kFooterH - kRowTop - 4) / s_rows)), off = std::floor((pitch - 66) / 2);
+    float y = kRowTop + i * pitch;
     float cx = content_x(), cw = content_w();
     u32 a = enabled ? 0 : 1;
     text(title, {cx, y + 12 + off, cw - control_w - 24, 24}, F_TITLE, a ? col::alpha(col::on_surface, 0.38f) : col::on_surface);
@@ -765,11 +789,13 @@ static void page_play() {
         hint = ready == 4 ? L"Four controllers, four players. Go easy on each other."
                           : L"Multitap is on, so up to four can play. Plug in controllers to fill the seats.";
     else if (pads == 0) hint = L"The keyboard's ready. Plug a controller in whenever you like.";
-    else if (pads == 1) hint = s_pads[0] + L" shares player 1 with the keyboard. One more brings in player 2.";
+    else if (pads == 1) hint = lang::de() ? s_pads[0] + L" teilt sich Spieler 1 mit der Tastatur. Ein weiterer holt Spieler 2 dazu."
+                                          : s_pads[0] + L" shares player 1 with the keyboard. One more brings in player 2.";
     else if (pads == 2) hint = L"Two controllers, two players. For three or four, turn on Multitap in Settings.";
     else
         hint = std::to_wstring(pads) +
-               L" controllers, but only two can play. Turn on Multitap in Settings to seat everyone.";
+               (lang::de() ? L" Controller, aber nur zwei können spielen. Schalte Multitap in den Einstellungen ein, damit alle mitspielen."
+                           : L" controllers, but only two can play. Turn on Multitap in Settings to seat everyone.");
     text_fit(hint, {pc.x + 20, pc.y + 68, 184, 72}, F_BODY_SMALL, col::on_surface_variant);
     static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A}; // the game's teams: yellow, blue, red, green
     const float bw = 42, pitch = 58, x0 = pc.r() - 28 - (3 * pitch + bw);
@@ -798,7 +824,7 @@ static void page_play() {
         if (n.kind == 2) { news = n.text; break; }
     }
     const bool numbered = !ver.empty() && ver[0] >= L'0' && ver[0] <= L'9';
-    const std::wstring over = numbered ? L"NEW IN " + ver : L"LATEST CHANGES";
+    const std::wstring over = numbered ? (lang::de() ? L"NEU IN " : L"NEW IN ") + ver : L"LATEST CHANGES";
     text(over, {nc.x + 20, nc.y + 18, nc.w - 40, 18}, F_LABEL_SMALL, col::tertiary);
     text_fit(news.empty() ? L"Nothing to report yet." : news, {nc.x + 20, nc.y + 40, nc.w - 40, 72}, F_BODY_SMALL,
              col::on_surface);
@@ -811,15 +837,18 @@ static void page_play() {
     state_layer(sc, ID_SAVES, col::on_surface, 16);
     circle(sc.x + 30, sc.y + 26, 16, col::secondary_container);
     icon(ic::save, {sc.x + 14, sc.y + 10, 32, 32}, col::on_secondary_container);
+    const bool de = lang::de();
     const std::wstring mv = s_save.count == 0 ? L"No saves yet"
-                          : std::to_wstring(s_save.count) + (s_save.count == 1 ? L" save" : L" saves");
-    const std::wstring md = s_save.count == 0 ? std::wstring(L"They'll land in savedata") + plat::kSep + s_serial
-                                              : L"Last saved " + ago(s_save.newest);
+                          : std::to_wstring(s_save.count) + (de ? (s_save.count == 1 ? L" Spielstand" : L" Spielstände")
+                                                                : (s_save.count == 1 ? L" save" : L" saves"));
+    const std::wstring md = s_save.count == 0 ? std::wstring(de ? L"Sie landen in savedata" : L"They'll land in savedata") + plat::kSep + s_serial
+                                              : (de ? L"Zuletzt gespeichert " : L"Last saved ") + ago(s_save.newest);
     const float mw = text_width(mv, F_TITLE);
     text(mv, {sc.x + 60, sc.y, mw + 4, sc.h}, F_TITLE, col::on_surface);
-    text(md, {sc.x + 74 + mw, sc.y + 1, sc.w - 74 - mw - 150, sc.h}, F_BODY_SMALL, col::on_surface_variant);
-    icon(ic::folder, {sc.r() - 138, sc.y, 18, sc.h}, col::primary);
-    text(L"Open folder", {sc.r() - 112, sc.y, 100, sc.h}, F_LABEL, col::primary);
+    text(md, {sc.x + 74 + mw, sc.y + 1, sc.w - 74 - mw - 60 - text_width(L"Open folder", F_LABEL), sc.h}, F_BODY_SMALL, col::on_surface_variant);
+    const float ow = text_width(L"Open folder", F_LABEL);
+    icon(ic::folder, {sc.r() - 38 - ow, sc.y, 18, sc.h}, col::primary);
+    text(L"Open folder", {sc.r() - 12 - ow, sc.y, ow + 2, sc.h}, F_LABEL, col::primary);
     if (clicked(ID_SAVES, sc)) open_saves();
 
     text(L"On the keyboard", {cx, 364, cw, 22}, F_LABEL, col::tertiary);
@@ -872,16 +901,17 @@ static void reset_tab() {
     case 1: s.display = d.display; s.window_w = d.window_w; s.window_h = d.window_h; s.fullscreen_w = d.fullscreen_w; s.fullscreen_h = d.fullscreen_h; s.aspect = d.aspect; s.bilinear = d.bilinear; s.widescreen = d.widescreen; s.vsync = d.vsync; s.show_fps = d.show_fps; break;
     case 2: // CPU speed and smooth sound are set in the ini only, so Reset leaves them
         s.skip_intro = d.skip_intro; s.volume = d.volume;
-        s.check_updates = d.check_updates; s.discord = d.discord; break;
-    case 3:
-        s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick;
+        s.check_updates = d.check_updates; s.discord = d.discord; s.language = d.language; lang::mode() = s.language; break;
+    case 3: s.button_icons = d.button_icons; s.vibration = d.vibration; s.multitap = d.multitap; s.analog_stick = d.analog_stick; break;
+    case 4:
         s.mouse = d.mouse; s.mouse_sensitivity = d.mouse_sensitivity; s.camera_angle = d.camera_angle;
         s.camera_tilt_free = d.camera_tilt_free; s.camera_stick = d.camera_stick; break;
-    case 4: s.bind = d.bind; break;
+    case 5: s.bind = d.bind; break;
     }
     save();
-    static const wchar_t* names[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Buttons"};
-    snack(std::wstring(names[s_tab]) + L" settings are back to their defaults.");
+    static const wchar_t* names[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Mouse & camera", L"Buttons"};
+    if (lang::de()) snack(L"Die Einstellungen unter „" + lang::tr(names[s_tab]) + L"“ sind wieder auf Standard.");
+    else snack(std::wstring(names[s_tab]) + L" settings are back to their defaults.");
 }
 
 // what the picture is shown on: the window, or the screen at the Display tab's resolution (the game works the
@@ -911,8 +941,12 @@ static void recommend() {
     s.hd_text = true;
     s.true_color = true;
     save();
-    snack(L"Recommended: " + std::to_wstring(fill) + L"x, MSAA 4x, " + (xbr ? L"xBR" : L"Smooth") + L" textures, " +
-          std::to_wstring(monitor_hz()) + L" fps with V-Sync.");
+    if (lang::de())
+        snack(L"Empfohlen: " + std::to_wstring(fill) + L"x, MSAA 4x, Texturen " + (xbr ? L"xBR" : L"weich") + L", " +
+              std::to_wstring(monitor_hz()) + L" fps mit V-Sync.");
+    else
+        snack(L"Recommended: " + std::to_wstring(fill) + L"x, MSAA 4x, " + (xbr ? L"xBR" : L"Smooth") + L" textures, " +
+              std::to_wstring(monitor_hz()) + L" fps with V-Sync.");
 }
 
 // ---------------------------------------------------------------- settings: the Buttons tab
@@ -921,8 +955,8 @@ static int s_bind_dev;            // what the Buttons tab shows: 0 = the keyboar
 static int s_cap_action = -1;     // the key slot waiting for its key (action, slot); -1 = none
 static int s_cap_slot;
 
-static std::wstring key_wname(int k) { return k >= 0 && k < KEY_COUNT ? plat::from_utf8(key_info(k).name) : L""; }
-static std::wstring act_name(int a) { return bind_action(a).name; }
+static std::wstring key_wname(int k) { return k >= 0 && k < KEY_COUNT ? lang::tr(plat::from_utf8(key_info(k).name)) : L""; }
+static std::wstring act_name(int a) { return lang::tr(bind_action(a).name); }
 
 static void compact_keys(int a) { // an emptied first slot takes the second's key
     int* k = g_settings.bind.key[a];
@@ -934,14 +968,16 @@ static void compact_keys(int a) { // an emptied first slot takes the second's ke
 static void bind_key(int a, int i, int k) {
     Bindings& b = g_settings.bind;
     const int old = b.key[a][i];
-    std::wstring msg = key_wname(k) + L" is " + act_name(a) + L" now";
+    const bool de = lang::de();
+    std::wstring msg = de ? key_wname(k) + L" ist jetzt " + act_name(a) : key_wname(k) + L" is " + act_name(a) + L" now";
     for (int o = 0; o < BA_COUNT; o++)
         for (int j = 0; j < BIND_KEYS; j++)
             if (o != a && b.key[o][j] == k) {
                 b.key[o][j] = o == BA_FAST ? -1 : old;
                 compact_keys(o);
-                if (o == BA_FAST) msg += L"; " + key_wname(k) + L" no longer fast-forwards";
-                else msg += old >= 0 ? L"; " + key_wname(old) + L" is " + act_name(o) : b.key[o][0] < 0 ? L"; " + act_name(o) + L" has no key" : L"";
+                if (o == BA_FAST) msg += L"; " + key_wname(k) + (de ? L" spult nicht mehr vor" : L" no longer fast-forwards");
+                else msg += old >= 0 ? L"; " + key_wname(old) + (de ? L" ist " : L" is ") + act_name(o)
+                          : b.key[o][0] < 0 ? L"; " + act_name(o) + (de ? L" hat keine Taste" : L" has no key") : L"";
             }
     b.key[a][i] = k;
     compact_keys(a);
@@ -952,11 +988,15 @@ static void bind_key(int a, int i, int k) {
 static void bind_pad(int a, int p) {
     Bindings& b = g_settings.bind;
     const int old = b.pad[a];
-    std::wstring msg = p < 0 ? act_name(a) + L" has no controller button now" : pad_info(p).name + std::wstring(L" is ") + act_name(a) + L" now";
+    const bool de = lang::de();
+    std::wstring msg = p < 0 ? act_name(a) + (de ? L" hat jetzt keine Controller-Taste" : L" has no controller button now")
+                     : de ? lang::tr(pad_info(p).name) + std::wstring(L" ist jetzt ") + act_name(a)
+                          : pad_info(p).name + std::wstring(L" is ") + act_name(a) + L" now";
     for (int o = 0; o < BA_COUNT && p >= 0; o++)
         if (o != a && b.pad[o] == p) {
             b.pad[o] = o == BA_FAST ? -1 : old;
-            if (o != BA_FAST) msg += old >= 0 ? L"; " + std::wstring(pad_info(old).name) + L" is " + act_name(o) : L"; " + act_name(o) + L" has none";
+            if (o != BA_FAST) msg += old >= 0 ? L"; " + lang::tr(pad_info(old).name) + (de ? L" ist " : L" is ") + act_name(o)
+                                              : L"; " + act_name(o) + (de ? L" hat keine" : L" has none");
         }
     b.pad[a] = p;
     save();
@@ -1052,7 +1092,7 @@ static bool key_chip(int a, int i, Rc r) {
             g_settings.bind.key[a][i] = -1;
             compact_keys(a);
             save();
-            snack(key_wname(k) + L" is off " + act_name(a) + L".");
+            snack(lang::de() ? key_wname(k) + L" ist nicht mehr " + act_name(a) + L"." : key_wname(k) + L" is off " + act_name(a) + L".");
             hit = true;
         }
     }
@@ -1063,12 +1103,12 @@ static void tab_buttons() {
     using namespace ui;
     const float cx = content_x(), cw = content_w();
     std::vector<std::wstring> dev = {L"Keyboard", L"Controller", L"Mouse"};
-    if (segmented(ID_BIND_DEV, {cx, 198, segmented_width(dev), 40}, dev, s_bind_dev)) s_cap_action = -1;
+    if (segmented(ID_BIND_DEV, {cx, kRowTop + 2, segmented_width(dev), 40}, dev, s_bind_dev)) s_cap_action = -1;
     text(s_bind_dev == 0 ? L"Click a key, then press the new one. Esc keeps the old one."
          : s_bind_dev == 1 ? L"Every controller plays with these; the left stick always walks."
                            : L"For battles. In the menus a click picks, a right-click goes back.",
-         {cx + segmented_width(dev) + 20, 198, cw - segmented_width(dev) - 20, 40}, F_BODY_SMALL, col::on_surface_variant);
-    const float y0 = 256;
+         {cx + segmented_width(dev) + 20, kRowTop + 2, cw - segmented_width(dev) - 20, 40}, F_BODY_SMALL, col::on_surface_variant);
+    const float y0 = kRowTop + 60;
     bool hit = false;
     if (s_bind_dev == 2) { // the mouse: what each button presses
         static const wchar_t* names[MI_COUNT] = {L"Left button", L"Right button", L"Middle button", L"Back side button",
@@ -1084,7 +1124,8 @@ static void tab_buttons() {
             if (dropdown(ID_BIND_MOUSE + m, {cx + colw - 176, y + (pitch - 32) / 2, 176, 32}, items, v)) {
                 g_settings.bind.mouse[m] = v - 1;
                 save();
-                snack(std::wstring(names[m]) + L" is " + items[v] + L" now.");
+                snack(lang::de() ? lang::tr(names[m]) + L" ist jetzt " + lang::tr(items[v]) + L"."
+                                 : std::wstring(names[m]) + L" is " + items[v] + L" now.");
             }
         }
         return;
@@ -1095,7 +1136,10 @@ static void tab_buttons() {
     static const int order[2][10] = {
         {BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_START, BA_SELECT},
         {BA_L1, BA_R1, BA_L2, BA_R2, BA_L3, BA_R3, BA_CAM_UP, BA_CAM_DOWN, BA_CAM_LEFT, BA_CAM_RIGHT}};
-    for (int c = 0; c < 2; c++)
+    for (int c = 0; c < 2; c++) {
+    float namew = 0;
+    for (int n = 0; n < 10; n++) namew = std::max(namew, text_width(act_name(order[c][n]), F_BODY));
+    const float chipw = std::min(104.0f, std::floor((colw - 36 - namew - 12 + 8) / BIND_KEYS) - 8);
     for (int n = 0; n < 10 && order[c][n] >= 0; n++) {
         const int a = order[c][n];
         const float x = cx + c * (colw + 32), y = y0 + n * pitch;
@@ -1107,7 +1151,7 @@ static void tab_buttons() {
             text(a <= BA_CAM_DOWN ? L"Right stick (free tilt)" : L"Right stick", {x + colw - 176, cy, 176, ch},
                  F_BODY_SMALL, col::on_surface_variant, A_RIGHT);
         } else if (s_bind_dev == 0) {
-            const float w = 104;
+            const float w = chipw;
             for (int i = 0; i < BIND_KEYS; i++) hit |= key_chip(a, i, {x + colw - (BIND_KEYS - i) * (w + 8) + 8, cy, w, ch});
         } else {
             // the menu in the pad's own order: face buttons, shoulders, triggers, sticks, Start, Select, d-pad, guide
@@ -1123,6 +1167,7 @@ static void tab_buttons() {
             if (dropdown(ID_BIND + a * 8 + 4, {x + colw - 176, cy - 1, 176, ch + 2}, items, v)) bind_pad(a, menu[v]);
         }
     }
+    }
     if (in.released && !hit && s_cap_action >= 0) s_cap_action = -1; // a click anywhere else: never mind
 }
 
@@ -1130,16 +1175,17 @@ static void page_settings() {
     using namespace ui;
     Settings& s = g_settings;
     page_header(L"Settings", L"Changes save on their own. The game picks them up the next time it starts.");
-    if (button_text(ID_RESET, {content_x() + content_w() - 120, 40, 120, 40}, L"Reset tab", ic::reset)) reset_tab();
+    const float rw = text_width(L"Reset tab", F_LABEL) + 26 + 24;
+    if (button_text(ID_RESET, {content_x() + content_w() - rw, 40, rw, 40}, L"Reset tab", ic::reset)) reset_tab();
     if (s_tab == 0) { // one click to a good picture for this machine
         const float w = text_width(L"Recommended", F_LABEL) + 26 + 48;
-        if (button_tonal(ID_RECOMMEND, {content_x() + content_w() - 128 - w, 40, w, 40}, L"Recommended", ic::check)) recommend();
+        if (button_tonal(ID_RECOMMEND, {content_x() + content_w() - rw - 8 - w, 40, w, 40}, L"Recommended", ic::check)) recommend();
     }
     // M3 primary tabs
-    const wchar_t* tabs[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Buttons"};
-    float tx = content_x(), ty = 130;
-    float xs[6];
-    for (int i = 0; i < 5; i++) {
+    const wchar_t* tabs[] = {L"Graphics", L"Display", L"Game", L"Controls", L"Mouse & camera", L"Buttons"};
+    float tx = content_x(), ty = kRowTop - 66;
+    float xs[7];
+    for (int i = 0; i < 6; i++) {
         float w = text_width(tabs[i], F_LABEL) + 32;
         xs[i] = tx;
         Rc r = {tx, ty, w, 48};
@@ -1148,13 +1194,13 @@ static void page_settings() {
         if (clicked(ID_TABS + i, r) && s_tab != i) { s_tab = i; close_popup(); request_frame(); }
         tx += w;
     }
-    xs[5] = tx;
+    xs[6] = tx;
     line(content_x(), ty + 48.5f, content_x() + content_w(), ty + 48.5f, col::outline_variant);
     float ix = anim(ID_TABS + 8, xs[s_tab], 18), iw = anim(ID_TABS + 9, xs[s_tab + 1] - xs[s_tab], 18);
     fill({ix + 8, ty + 45, iw - 16, 3}, col::primary, 1.5f);
 
     bool hw = s.renderer == 1;
-    s_rows = s_tab == 0 ? 8 : s_tab == 1 ? 7 : s_tab == 3 ? 9 : 6; // Graphics has 8 rows, Display 7, Controls 9
+    s_rows = s_tab == 0 || s_tab == 1 || s_tab == 2 ? 7 : 6; // Graphics, Display and Game have 7 rows
     switch (s_tab) {
     case 0: {
         std::vector<std::wstring> ren = {L"Hardware", L"Software"};
@@ -1171,10 +1217,14 @@ static void page_settings() {
         int ow, oh;
         picture_size(s, ow, oh);
         const int fill = screen_scale(s, ow, oh, false);
-        std::vector<std::wstring> sc = {(win ? L"Window · " : L"Screen · ") + std::to_wstring(ow) + L" × " + std::to_wstring(oh)};
-        for (int k = 1; k <= 8; k++) sc.push_back(std::to_wstring(k) + L"x · " + std::to_wstring(320 * k) + L" × " + std::to_wstring(240 * k) + (k == 1 ? L" (original)" : L""));
+        const bool de = lang::de();
+        std::vector<std::wstring> sc = {(win ? (de ? L"Fenster · " : L"Window · ") : (de ? L"Bildschirm · " : L"Screen · ")) +
+                                        std::to_wstring(ow) + L" × " + std::to_wstring(oh)};
+        for (int k = 1; k <= 8; k++) sc.push_back(std::to_wstring(k) + L"x · " + std::to_wstring(320 * k) + L" × " + std::to_wstring(240 * k) + (k == 1 ? L" (Original)" : L""));
         int sv = s.scale == SCALE_SCREEN ? 0 : s.scale;
         std::wstring scsub = s.scale != SCALE_SCREEN ? L"Higher is sharper, and heavier to run (F2/F3 in game)"
+                           : de ? (win ? L"Gerade genug, um das Fenster zu füllen: " : L"Gerade genug, um den Bildschirm zu füllen: ") +
+                                      std::to_wstring(fill) + L"x (F2/F3 im Spiel)"
                            : (win ? L"Just enough to fill the window: " : L"Just enough to fill your screen: ") +
                                  std::to_wstring(fill) + L"x (F2/F3 in game)";
         if (dropdown(ID_SCALE, row(1, L"Resolution", scsub, 240, hw), sc, sv, hw)) { s.scale = sv == 0 ? SCALE_SCREEN : sv; save(); }
@@ -1184,7 +1234,7 @@ static void page_settings() {
         int cap = 8;
         const int eff = s.scale == SCALE_SCREEN ? fill : s.scale;
         while (cap > 1 && cap * eff * eff > 256) cap /= 2;
-        std::wstring capped = aa_samples(aav) > cap ? L" (" + std::to_wstring(cap) + L" samples at this resolution)" : L"";
+        std::wstring capped = aa_samples(aav) > cap ? L" (" + std::to_wstring(cap) + (de ? L" Samples bei dieser Auflösung)" : L" samples at this resolution)") : L"";
         std::wstring aasub = !hw ? L"Needs the hardware renderer"
                            : aav == AA_OFF ? L"Takes the jaggies off edges (F1 in game)"
                            : aav == AA_FXAA ? L"A light blur over the whole picture. Text goes a bit soft."
@@ -1202,7 +1252,8 @@ static void page_settings() {
         std::wstring fsub = !hw ? L"Above Original needs the hardware renderer"
                           : s.frame_rate == 0 ? L"Just as the game shipped: 30 fps in battle"
                           : settings_vsync(s) && s.frame_rate > mhz
-                                ? L"V-Sync caps it at your monitor's " + std::to_wstring(mhz) + L" Hz"
+                                ? (lang::de() ? L"V-Sync begrenzt sie auf die " + std::to_wstring(mhz) + L" Hz deines Monitors"
+                                              : L"V-Sync caps it at your monitor's " + std::to_wstring(mhz) + L" Hz")
                           : L"Adds in-between frames, the game itself runs no faster (F10)";
         if (dropdown(ID_FRAMERATE, row(3, L"Frame rate", fsub, 240, hw), fr, fv, hw)) { s.frame_rate = rv[fv]; save(); }
         std::vector<std::wstring> tf = {L"Off", L"Smooth", L"xBR", L"AI"};
@@ -1225,13 +1276,6 @@ static void page_settings() {
                    row(6, L"True color", L"Smoother shading, without the PlayStation's dotted pattern", 52, hw),
                    s.true_color, hw))
             save();
-        // the cache: pictures the AI texture filter drew, kept on disk (aicache/)
-        const bool aic = s_aic_bytes > 0 && !s_game;
-        const std::wstring aisub = s_aic_bytes > 0
-                                       ? L"Pictures saved so they show up right away: " + mb_text(s_aic_bytes)
-                                       : L"Empty for now. Pictures land here once they're drawn.";
-        const float aiw = std::ceil(text_width(L"Clear cache", F_LABEL)) + 48;
-        if (button_outlined(ID_AICLEAR, row(7, L"Cache", aisub, aiw), L"Clear cache", 0, aic)) aicache_clear();
         break;
     }
     case 1: {
@@ -1249,7 +1293,7 @@ static void page_settings() {
                 ws.push_back(size_label(kSizes[k].w, kSizes[k].h));
                 if (kSizes[k].w == s.window_w && kSizes[k].h == s.window_h) wv = k;
             }
-            if (wv < 0) { ws.push_back(std::to_wstring(s.window_w) + L" × " + std::to_wstring(s.window_h) + L"  (your size)"); wv = (int)ws.size() - 1; }
+            if (wv < 0) { ws.push_back(std::to_wstring(s.window_w) + L" × " + std::to_wstring(s.window_h) + (lang::de() ? L"  (deine Größe)" : L"  (your size)")); wv = (int)ws.size() - 1; }
             if (dropdown(ID_WINSIZE, row(1, L"Window size", L"How big the game window opens", 240), ws, wv) &&
                 wv < (int)(sizeof kSizes / sizeof kSizes[0])) {
                 s.window_w = kSizes[wv].w;
@@ -1268,7 +1312,7 @@ static void page_settings() {
                 auto it = std::find(rv.begin(), rv.end(), std::make_pair(s.fullscreen_w, s.fullscreen_h));
                 if (it != rv.end()) v = (int)(it - rv.begin());
                 else {
-                    rs.push_back(std::to_wstring(s.fullscreen_w) + L" × " + std::to_wstring(s.fullscreen_h) + L"  (not on this screen)");
+                    rs.push_back(std::to_wstring(s.fullscreen_w) + L" × " + std::to_wstring(s.fullscreen_h) + (lang::de() ? L"  (nicht auf diesem Bildschirm)" : L"  (not on this screen)"));
                     rv.push_back({s.fullscreen_w, s.fullscreen_h});
                     v = (int)rv.size() - 1;
                 }
@@ -1346,6 +1390,25 @@ static void page_settings() {
                        L"Shows your Discord friends you're playing, and whether it's menus or a battle", 52),
                    s.discord))
             save();
+        std::vector<std::wstring> langs = {L"Auto", L"Deutsch", L"English"};
+        int lv = s.language == 2 ? 1 : s.language == 1 ? 2 : 0;
+        if (segmented(ID_LANGUAGE,
+                      row(5, L"Language", plat::kSystem == std::wstring(L"Windows") ? L"The launcher's language. Auto follows Windows"
+                                                                                  : L"The launcher's language. Auto follows the system",
+                          segmented_width(langs)),
+                      langs, lv)) {
+            s.language = lv == 1 ? 2 : lv == 2 ? 1 : 0;
+            lang::mode() = s.language;
+            save();
+        }
+        // the cache: pictures the AI texture filter drew, kept on disk (aicache/)
+        const bool aic = s_aic_bytes > 0 && !s_game;
+        const std::wstring aisub = s_aic_bytes > 0
+                                       ? (lang::de() ? L"Gespeicherte Bilder der KI-Texturen, damit sie sofort da sind: "
+                                                     : L"Pictures saved so they show up right away: ") + mb_text(s_aic_bytes)
+                                       : L"Empty for now. Pictures land here once they're drawn.";
+        const float aiw = std::ceil(text_width(L"Clear cache", F_LABEL)) + 48;
+        if (button_outlined(ID_AICLEAR, row(6, L"Cache", aisub, aiw), L"Clear cache", 0, aic)) aicache_clear();
         break;
     }
     case 3: {
@@ -1363,8 +1426,11 @@ static void page_settings() {
                    row(3, L"Analog stick", L"Walk any way you like with the left stick (off: 8 directions)", 52),
                    s.analog_stick))
             save();
+        break;
+    }
+    case 4: {
         if (toggle(ID_MOUSE,
-                   row(4, L"Mouse",
+                   row(0, L"Mouse",
                        L"Turns the camera and aims in a battle, Esc pauses. In the menus: click, right-click, wheel", 52),
                    s.mouse))
             save();
@@ -1381,23 +1447,23 @@ static void page_settings() {
             text(std::to_wstring(v) + unit, {vr.r() - 48, vr.y, 48, vr.h}, F_LABEL,
                  on ? col::on_surface : col::alpha(col::on_surface, 0.38f), A_RIGHT);
         };
-        percent_row(ID_MOUSE_SENS, 5, L"Mouse speed", L"How fast the camera turns as you move the mouse",
+        percent_row(ID_MOUSE_SENS, 1, L"Mouse speed", L"How fast the camera turns as you move the mouse",
                     s.mouse_sensitivity, 10, 400, L"%", s.mouse);
-        percent_row(ID_CAM_ANGLE, 6, L"Camera height",
+        percent_row(ID_CAM_ANGLE, 2, L"Camera height",
                     L"The arrow keys up and down change it in a battle. 45\u00B0 is the original",
                     s.camera_angle, 15, 85, L"\u00B0", true);
         if (toggle(ID_CAM_TILT,
-                   row(7, L"Free camera tilt",
+                   row(3, L"Free camera tilt",
                        L"Moving the mouse or the right stick up and down tilts the camera too (off: it stays where you set it)", 52),
                    s.camera_tilt_free))
             save();
         if (toggle(ID_CAM_STICK,
-                   row(8, L"Right stick camera", L"A controller's right stick turns the camera; pushed, your buddy aims that way", 52),
+                   row(4, L"Right stick camera", L"A controller's right stick turns the camera; pushed, your buddy aims that way", 52),
                    s.camera_stick))
             save();
         break;
     }
-    case 4: tab_buttons(); break;
+    case 5: tab_buttons(); break;
     }
 }
 
@@ -1507,7 +1573,8 @@ static void dlg_choose(int which) {
     else if (which == DLG_SKIP) {
         g_settings.update_skip = plat::to_utf8(s_update_raw_tag); // valid_tag: plain ASCII, no line break
         save();
-        snack(L"Skipped version " + s_update_tag + L". The side bar still has it if you change your mind.");
+        snack(lang::de() ? L"Version " + s_update_tag + L" übersprungen. Die Seitenleiste bietet sie weiter an, falls du es dir anders überlegst."
+                         : L"Skipped version " + s_update_tag + L". The side bar still has it if you change your mind.");
     }
 }
 
@@ -1584,7 +1651,7 @@ static void update_dialog() {
     y += 24 + 16;
     text(L"Update available", {d.x + pad, y, nw, 30}, F_TITLE_LARGE, col::on_surface, A_CENTER);
     y += 30 + 8;
-    text(L"v" + s_update_tag + (s_version.empty() ? L"" : L" (you have v" + s_version + L")"), {d.x + pad, y, nw, 20}, F_BODY,
+    text(L"v" + s_update_tag + (s_version.empty() ? L"" : (lang::de() ? L" (du hast v" : L" (you have v") + s_version + L")"), {d.x + pad, y, nw, 20}, F_BODY,
          col::on_surface_variant, A_CENTER);
     y += 20;
     if (nh > 0) {
@@ -1616,7 +1683,8 @@ static void update_dialog() {
 static void draw() {
     if (!ui::begin_frame()) return;
     ui::set_modal(s_dlg);
-    if (s_page != 1 || s_tab != 4) s_cap_action = -1; // the Buttons tab was left while a key slot waited
+    lang::mode() = g_settings.language;
+    if (s_page != 1 || s_tab != 5) s_cap_action = -1; // the Buttons tab was left while a key slot waited
     nav();
     if (s_page == 0) page_play();
     else if (s_page == 1) page_settings();
@@ -1637,7 +1705,8 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     ui::W = kWinW;
     ui::H = kWinH;
     struct S { int page, tab; const wchar_t* name; } list[] = {
-        {0, 0, L"play"}, {1, 0, L"settings_graphics"}, {1, 1, L"settings_display"}, {1, 2, L"settings_game"}, {1, 3, L"settings_controls"}, {1, 4, L"settings_buttons"},
+        {0, 0, L"play"}, {1, 0, L"settings_graphics"}, {1, 1, L"settings_display"}, {1, 2, L"settings_game"}, {1, 3, L"settings_controls"},
+        {1, 4, L"settings_mouse"}, {1, 5, L"settings_buttons"},
         {2, 0, L"patch_notes"}};
     for (auto& s : list) {
         s_page = s.page;
@@ -1761,7 +1830,7 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     // the Buttons tab: a key slot waiting for its key, then the controller's side with a menu open
     ui::close_popup();
     s_page = 1;
-    s_tab = 4;
+    s_tab = 5;
     s_bind_dev = 0;
     s_cap_action = BA_CIRCLE;
     s_cap_slot = 1;
@@ -1825,7 +1894,7 @@ void app_start() {
     plat::set_timer(TIMER_POLL, 1500); // controllers and memory cards (and the files an update left)
     if (s_cleanup_tries) { // started by the launcher that installed this one
         update_log(L"started after the update: %ls", s_version.c_str());
-        snack(L"Updated to version " + s_version + L".");
+        snack((lang::de() ? L"Auf Version " + s_version + L" aktualisiert." : L"Updated to version " + s_version + L"."));
         cleanup_tick();
     } else {
         update_cleanup(s_dir); // what an interrupted install left

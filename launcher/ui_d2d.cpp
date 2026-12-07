@@ -1,5 +1,6 @@
 // ui_d2d.cpp - the launcher's drawing on Direct2D/DirectWrite (Windows); the widgets are in ui.cpp.
 #include "ui_backend.h"
+#include "lang.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -218,7 +219,8 @@ void line(float x0, float y0, float x1, float y1, u32 c, float width) {
     s_rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), s_brush, width);
 }
 
-void text(const std::wstring& s, Rc r, Font f, u32 c, Align a, bool wrap) {
+void text(const std::wstring& src, Rc r, Font f, u32 c, Align a, bool wrap) {
+    const std::wstring& s = lang::tr(src);
     IDWriteTextFormat* fmt = s_fmt[f];
     fmt->SetTextAlignment(a == A_CENTER ? DWRITE_TEXT_ALIGNMENT_CENTER : a == A_RIGHT ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
     fmt->SetParagraphAlignment(wrap ? DWRITE_PARAGRAPH_ALIGNMENT_NEAR : DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -246,7 +248,7 @@ static IDWriteTextLayout* layout(const std::wstring& s, Font f, float width, boo
 }
 
 float text_width(const std::wstring& s, Font f) {
-    IDWriteTextLayout* l = layout(s, f, 10000, false);
+    IDWriteTextLayout* l = layout(lang::tr(s), f, 10000, false);
     if (!l) return 0;
     DWRITE_TEXT_METRICS m;
     l->GetMetrics(&m);
@@ -255,7 +257,7 @@ float text_width(const std::wstring& s, Font f) {
 }
 
 float text_height(const std::wstring& s, Font f, float width) {
-    IDWriteTextLayout* l = layout(s, f, width, true);
+    IDWriteTextLayout* l = layout(lang::tr(s), f, width, true);
     if (!l) return 0;
     DWRITE_TEXT_METRICS m;
     l->GetMetrics(&m);

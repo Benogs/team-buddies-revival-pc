@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1-eu - 2026-12-07
+## 0.0.21 - 2026-12-07
 
 Benogs Edition: built for the European disc (SCES-01923), based on Team Buddies Revival PC 0.9.0.
 
@@ -16,6 +16,8 @@ Benogs Edition: built for the European disc (SCES-01923), based on Team Buddies 
 - Four Fords and The Great Flood on the European disc too, with their names and loading pictures.
 - Online on the European disc every battle, toy and option is open, as on the USA one.
 - The launcher in the colours of Ben-Cards; updates come from the Benogs Edition's own releases.
+- The launcher in German: it follows the system's language, or pick it under Settings, Game, Language.
+- Settings with more room: Mouse & camera has its own tab, the cache moved to Game.
 
 ### Changed
 - New default keys: WASD walk, Space jumps, E acts, Q switches buddy. Old inis with untouched keys get them too.

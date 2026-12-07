@@ -137,6 +137,7 @@ void settings_load(const std::string& path) {
         const std::string& v = kv["button_icons"];
         s.button_icons = v == "playstation" ? 1 : v == "xbox" ? 2 : v == "keyboard" ? 3 : 0;
     }
+    if (kv.count("language")) s.language = kv["language"] == "de" ? 2 : kv["language"] == "en" ? 1 : 0;
     if (kv.count("online_address")) s.online_address = kv["online_address"];
     I("online_port", s.online_port);
     if (kv.count("match_server")) s.match_server = kv["match_server"];
@@ -304,6 +305,8 @@ bool settings_save(const std::string& path) {
         f << "discord_presence = " << b(s.discord) << "\n";
         f << "; button prompts: auto (follow the device in use), playstation, xbox or keyboard\n";
         f << "button_icons = " << (s.button_icons == 1 ? "playstation" : s.button_icons == 2 ? "xbox" : s.button_icons == 3 ? "keyboard" : "auto") << "\n";
+        f << "; the launcher's language: auto (the system's), en or de\n";
+        f << "language = " << (s.language == 2 ? "de" : s.language == 1 ? "en" : "auto") << "\n";
         f << "; online play (F9): last address joined and the UDP port\n";
         f << "online_address = " << s.online_address << "\n";
         f << "online_port = " << s.online_port << "\n";
