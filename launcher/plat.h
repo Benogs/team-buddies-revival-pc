@@ -60,6 +60,7 @@ struct AppStart {
     std::string ini;    // teambuddies.ini
     std::wstring card_dir; // TB_CARD_DIR, or empty
     bool updated = false;  // started by the launcher that installed this one
+    std::wstring bundle;   // a private one-file build (runtime/bundle.h): that file, with the disc inside; else empty
 };
 void app_init(const AppStart& s);
 void app_start();          // the window is up: first update check, cleanup after an update

@@ -4,6 +4,7 @@
 #include "region.h"
 #include "psx.h"
 #include "level_gen.h"
+#include "bundle.h"
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -17,7 +18,7 @@
 #endif
 
 // ---------------------------------------------------------------- disc image
-struct TrackFile { FILE* f; u32 start_lba; u32 sectors; };
+struct TrackFile { FILE* f; u32 start_lba; u32 sectors; u64 base = 0; }; // base: where the image starts in the file
 struct Track { int num; bool audio; u32 start; u32 length; }; // start = LBA of INDEX 01
 static std::vector<TrackFile> s_files;
 static std::vector<Track> s_tracks;
@@ -27,7 +28,8 @@ static u32 msf_to_lba(int m, int s, int f) { return (u32)((m * 60 + s) * 75 + f)
 
 static void cd_extra_level();
 
-// a .cue, or a lone image (.bin, .img): one data track of 2352-byte sectors, as a PlayStation disc has it
+// a .cue, or a lone image (.bin, .img): one data track of 2352-byte sectors, as a PlayStation disc has it; or a
+// private one-file build (bundle.h) with the image inside
 bool cd_open(const std::string& cue_path) {
     std::string path = cue_path;
     std::string dir;
@@ -38,13 +40,15 @@ bool cd_open(const std::string& cue_path) {
     if (ext != ".cue") {
         FILE* f = fopen(path.c_str(), "rb");
         if (!f) return false;
+        BundleEntry in;
+        const bool bundled = bundle_find(f, "disc", in);
         _fseeki64(f, 0, SEEK_END);
-        const u32 n = (u32)(_ftelli64(f) / 2352);
+        const u32 n = (u32)((bundled ? in.size : (u64)_ftelli64(f)) / 2352);
         if (!n) { fclose(f); return false; }
-        s_files.push_back({f, 0, n});
+        s_files.push_back({f, 0, n, bundled ? in.offset : 0});
         s_tracks.push_back({1, false, 0, n});
         s_disc_sectors = n;
-        plog("cd: one track, %u sectors (no .cue)\n", n);
+        plog(bundled ? "cd: one track, %u sectors (inside this build's file)\n" : "cd: one track, %u sectors (no .cue)\n", n);
         cd_extra_level();
         return true;
     }
@@ -179,7 +183,7 @@ void extra_label(CPU* c) {
 static bool read_disc_sector(u32 lba, u8* out) {
     for (auto& tf : s_files) {
         if (lba >= tf.start_lba && lba < tf.start_lba + tf.sectors) {
-            _fseeki64(tf.f, (long long)(lba - tf.start_lba) * 2352, SEEK_SET);
+            _fseeki64(tf.f, (long long)(tf.base + (u64)(lba - tf.start_lba) * 2352), SEEK_SET);
             return fread(out, 1, 2352, tf.f) == 2352;
         }
     }

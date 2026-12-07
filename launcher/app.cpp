@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "update.h"
 #include "update_impl.h" // release_notes: the snapshots feed it a release as GitHub sends it
+#include "bundle.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -82,6 +83,7 @@ static std::wstring ago(long long t) {
 
 // ---------------------------------------------------------------- app state
 static std::wstring s_dir;         // folder of the launcher (and the game)
+static std::wstring s_bundle;      // a private one-file build (runtime/bundle.h): that file, the disc inside; else empty
 static std::string s_ini;          // teambuddies.ini (TB_INI overrides, like the game)
 static std::wstring s_save_root;   // savedata/ (TB_CARD_DIR overrides it, like the game)
 static std::wstring s_serial = L"SLUS-00869"; // the release of the disc picked: its saves' folder
@@ -180,6 +182,9 @@ static void check_disc() {
     };
     int found = -1;
     if (FILE* f = plat::open_file(bin, "rb")) {
+        BundleEntry in; // a one-file build: its disc's sectors
+        const uint64_t start = !s_bundle.empty() && bin == s_bundle && bundle_find(f, "disc", in) ? in.offset : 0;
+        bundle_seek(f, start);
         static char buf[1 << 16];
         size_t total = 0, n;
         std::string tail;
@@ -198,8 +203,9 @@ static void check_disc() {
         if (!s_save_root.empty()) s_saves = s_save_root + s_serial + plat::kSep;
     }
     s_disc.title = found >= 0 ? releases[found].title : L"Not Team Buddies";
-    const std::wstring where = disc_installed() ? (lang::de() ? L"Im Spielordner installiert" : L"Installed in the game folder")
-                                                : file_name(path);
+    const std::wstring where = !s_bundle.empty() && path == s_bundle ? (lang::de() ? L"In dieser exe enthalten" : L"Inside this exe")
+                               : disc_installed() ? (lang::de() ? L"Im Spielordner installiert" : L"Installed in the game folder")
+                                                  : file_name(path);
     s_disc.detail = found >= 0 ? where + L" · " + releases[found].serial
                                : where + (lang::de() ? L" · die Portierung braucht SLUS-00869 (USA) oder SCES-01923 (Europa)"
                                                      : L" · the port needs SLUS-00869 (USA) or SCES-01923 (Europe)");
@@ -369,7 +375,7 @@ static void disc_worker() {
 }
 
 // the Install button: only for a disc that is Team Buddies and not installed yet
-static bool install_offered() { return s_disc.state == 1 && !disc_installed() && !s_game; }
+static bool install_offered() { return s_disc.state == 1 && !disc_installed() && !s_game && s_bundle.empty(); }
 
 static void install_start() {
     if (s_installing || !install_offered()) return;
@@ -647,6 +653,7 @@ static void install_worker() {
 }
 
 static void check_updates(bool quiet = false) {
+    if (!s_bundle.empty()) return; // a one-file build is made anew for a new version (its files are not the release's)
     if (s_update == UPD_CHECKING || s_update == UPD_INSTALLING || s_update == UPD_RESTARTING) return;
     s_update = UPD_CHECKING;
     s_update_quiet = quiet;
@@ -756,6 +763,11 @@ static void update_panel() {
     }
     std::wstring ver = (s_version.empty() ? L"" : L"v" + s_version + L" · ") + (lang::de() ? L"vom " : L"built ") + date;
     text(ver, {28, bottom - 34, kNavW - 40, 20}, F_BODY_SMALL, col::alpha(col::on_surface_variant, 0.7f));
+    if (!s_bundle.empty()) {
+        text(lang::de() ? L"Private Version mit deiner Disc" : L"Private build with your disc", {28, bottom - 58, kNavW - 40, 20},
+             F_BODY_SMALL, col::on_surface_variant);
+        return;
+    }
     const u32 ink = col::on_tertiary_container, ink2 = col::alpha(col::on_tertiary_container, 0.8f);
     if (s_update == UPD_AVAILABLE) {
         Rc c = {16, bottom - 164, kNavW - 32, 124};
@@ -2111,12 +2123,17 @@ static std::wstring folder(std::wstring d) {
 
 void app_init(const AppStart& st) {
     s_dir = st.dir;
+    s_bundle = st.bundle;
     s_ini = st.ini;
     s_save_root = st.card_dir.empty() ? s_dir + L"savedata" + plat::kSep : folder(st.card_dir);
     s_saves = s_save_root + s_serial + plat::kSep;
     s_legacy = st.card_dir.empty() ? s_dir + L"memcards" + plat::kSep : folder(st.card_dir);
     s_cleanup_tries = st.updated ? 8 : 0;
     settings_load(s_ini);
+    if (!s_bundle.empty()) { // a one-file build: its own disc, wherever the file is now
+        std::string a;
+        if (plat::to_ini_path(s_bundle, a) && g_settings.disc != a) { g_settings.disc = a; save(); }
+    }
     load_notes();
     // test harness: pretend to be another version; install what the check finds, then close
     if (const char* v = getenv("TB_UPDATE_VERSION")) s_version = plat::from_utf8(v);

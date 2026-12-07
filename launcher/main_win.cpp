@@ -11,6 +11,7 @@
 #include <objbase.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include "bundle.h"
 #include <algorithm>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -312,6 +313,68 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// A private one-file build (runtime/bundle.h): the game and SDL3.dll go into a data folder (%LOCALAPPDATA%\Team Buddies
+// Benogs Edition, TB_BUNDLE_DATA for tests), written only when they differ from what is there; that folder is then the
+// launcher's (and the game's) folder, and SDL3.dll is loaded from it before the launcher's first SDL call (delay-loaded,
+// build.bat). false: no bundle.
+static bool bundle_file_same(FILE* f, const BundleEntry& e, const std::wstring& path) {
+    FILE* g = _wfopen(path.c_str(), L"rb");
+    if (!g) return false;
+    bool same = bundle_seek(g, 0, SEEK_END) && bundle_tell(g) == e.size && bundle_seek(g, 0) && bundle_seek(f, e.offset);
+    static char a[1 << 16], b[1 << 16];
+    for (uint64_t left = e.size; same && left;) {
+        const size_t n = (size_t)std::min<uint64_t>(left, sizeof a);
+        same = fread(a, 1, n, f) == n && fread(b, 1, n, g) == n && memcmp(a, b, n) == 0;
+        left -= n;
+    }
+    fclose(g);
+    return same;
+}
+static bool bundle_unpack(FILE* f, const BundleEntry& e, const std::wstring& path) {
+    if (bundle_file_same(f, e, path)) return true;
+    const std::wstring part = path + L".part";
+    FILE* g = _wfopen(part.c_str(), L"wb");
+    if (!g) return false;
+    bool ok = bundle_seek(f, e.offset);
+    static char buf[1 << 16];
+    for (uint64_t left = e.size; ok && left;) {
+        const size_t n = (size_t)std::min<uint64_t>(left, sizeof buf);
+        ok = fread(buf, 1, n, f) == n && fwrite(buf, 1, n, g) == n;
+        left -= n;
+    }
+    ok = fclose(g) == 0 && ok;
+    if (ok) ok = MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    if (!ok) DeleteFileW(part.c_str());
+    return ok;
+}
+static bool bundle_setup(const std::wstring& exe, AppStart& st) {
+    FILE* f = _wfopen(exe.c_str(), L"rb");
+    if (!f) return false;
+    std::vector<BundleEntry> all;
+    if (!bundle_entries(f, all)) { fclose(f); return false; }
+    std::wstring dir;
+    if (const wchar_t* t = _wgetenv(L"TB_BUNDLE_DATA")) dir = t;
+    else if (const wchar_t* l = _wgetenv(L"LOCALAPPDATA")) dir = std::wstring(l) + L"\\Team Buddies Benogs Edition";
+    if (dir.empty()) { fclose(f); return false; }
+    if (dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+    CreateDirectoryW(dir.c_str(), nullptr);
+    for (const BundleEntry& e : all) {
+        if (e.name != "TeamBuddies.exe" && e.name != "SDL3.dll") continue;
+        const std::wstring to = dir + std::wstring(e.name.begin(), e.name.end());
+        if (!bundle_unpack(f, e, to) && GetFileAttributesW(to.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            MessageBoxW(nullptr, (L"Could not unpack " + to).c_str(), L"Team Buddies", MB_ICONERROR);
+            fclose(f);
+            ExitProcess(1);
+        }
+    }
+    fclose(f);
+    SetDllDirectoryW(dir.c_str());
+    LoadLibraryW((dir + L"SDL3.dll").c_str());
+    st.dir = dir;
+    st.bundle = exe;
+    return true;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -328,6 +391,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     AppStart st;
     st.dir = exe;
     st.dir.erase(st.dir.find_last_of(L"\\/") + 1);
+    bundle_setup(exe, st);
     std::string dir_a;
     plat::to_ini_path(st.dir, dir_a);
     st.ini = getenv("TB_INI") ? getenv("TB_INI") : dir_a + "teambuddies.ini";
