@@ -24,6 +24,12 @@ Battle Select's Death Match list ends with Four Fords and The Great Flood, two m
 from the disc's own art (2-4 players offline, up to 6 online). If they can't be built, the list has the game's own
 maps only. The European disc gets them too, with their names and loading pictures.
 
+Battle Select's BATTLE LIMIT is a time of your choosing, 1 to 99 minutes: left or right changes it by a minute, held
+it runs on (and stops at 1 and at 99). The row shows the time, 12:00 say, where the game had SHORT, MEDIUM and LONG
+(5, 10 and 15 minutes), and the battle's clock starts there, offline and online alike. The battle types with score
+limits still have them, after the times: left from 1:00, or right from 99:00. The game itself keeps only its own three
+times, so after a restart the row starts at 5, 10 or 15 minutes again.
+
 ## Saves
 
 One file per save in `savedata\SLUS-00869\` (card 2: `savedata\SLUS-00869\card2\`; the European disc:
@@ -178,8 +184,8 @@ seconds.
 
 ### Picking the battle
 
-- *Battle Select* opens by itself. Player 1 picks the battle type, map, limit and toys while the others watch,
-  then presses *NEXT*. Every map, battle type, toy and option is open online, whatever your story progress (your
+- *Battle Select* opens by itself. Player 1 picks the battle type, map, limit (any time from 1 to 99 minutes) and
+  toys while the others watch, then presses *NEXT*. Every map, battle type, toy and option is open online, whatever your story progress (your
   save is not changed).
 - *Team Select*: everyone picks a colour (left/right) and presses *READY*. There are no strength stars: every team
   plays at full strength. When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select.

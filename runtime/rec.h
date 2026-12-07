@@ -247,6 +247,14 @@ void menu_mouse_lng(CPU* c);     // the European disc's language screen: its pic
 void menu_mouse_lng_end(CPU* c);
 void menu_mouse_ptext(CPU* c);   // the pause menu in a battle: its words (SYS 80041504)
 void menu_mouse_ptext_end(CPU* c);
+// BATTLE SELECT's BATTLE LIMIT in minutes, and the battle's clock (battle_time.cpp), from the recompiler's patches
+bool battle_time_step(int dir);  // left (-1) or right (1) on the row: true = done here
+int battle_time_hold(u32 pad);   // the row's frame (pad: the game's word of player 1): 1 / -1 = a step right / left now
+u32 battle_time_label(u32 text); // the row's words
+void battle_time_start();        // START: the battle's ticks
+void battle_time_begin();        // a battle begins
+bool battle_time_tick(CPU* c);   // the clock ticks: true = done here (v0 set)
+u32 battle_time_shown(u32 ticks); // the ticks the clock shows
 // online, the radar without the other players' units (online_view.cpp), from the recompiler's hooks
 void online_radar_mark(u32 ra, u32 pos);
 void online_radar_mark_end();

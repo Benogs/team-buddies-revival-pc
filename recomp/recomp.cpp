@@ -770,6 +770,17 @@ static Patch k_patches[] = {
     // online: the radar's mark functions (entry hooks below) before they return
     {"ENG", 0x80088F6Cu, nullptr, "online_radar_mark_end();"},
     {"ENG", 0x80089234u, nullptr, "online_radar_mark_end();"},
+    // BATTLE SELECT's BATTLE LIMIT in minutes (runtime/battle_time.cpp): right and left on the row step a minute
+    // (on to the row's way out, s3 as there), the row shows the minutes, START gives the battle that many ticks
+    {"MNU", 0x800C9A84u, nullptr, "if (battle_time_step(1)) { c->r[19] = c->r[29] + 48u; goto L_800C9D78; }"},
+    // (held, the row steps on by itself: the way of a press, with its sound)
+    {"MNU", 0x800C9A6Cu, nullptr, "{ const int r = battle_time_hold(c->r[17]); if (r > 0) goto L_800C9A7C; if (r < 0) goto L_800C9AD4; }"},
+    {"MNU", 0x800C9AE4u, nullptr, "if (battle_time_step(-1)) { c->r[19] = c->r[29] + 48u; goto L_800C9D78; }"},
+    {"MNU", 0x800C9EB4u, nullptr, "c->r[7] = battle_time_label(c->r[7]);"},
+    {"MNU", 0x800C9634u, nullptr, "battle_time_start();"},
+    // ... a battle begins with them (its count set from the battle's ticks), and its clock shows the ticks left
+    {"ENG", 0x800A25ACu, nullptr, "battle_time_begin();"},
+    {"ENG", 0x800A0CF8u, nullptr, "c->r[3] = battle_time_shown(c->r[3]);"},
 };
 // code run at a function's entry, and after the call (jal) at an address
 struct Hook { const char* img; u32 addr; const char* code; int used; };
@@ -791,6 +802,9 @@ static Hook k_entry_hooks[] = {
     {"LNG", 0x800C4374u, "menu_mouse_lng(c);"},
     // the pause menu in a battle: its words (SYS 80041504, the battle's text function) for the mouse (menu_mouse.cpp)
     {"SYS", 0x80041504u, "menu_mouse_ptext(c);"},
+    // a battle's clock ticks (SYS 80042868: 1 when the time is up): a time longer than the game's count first uses
+    // up the port's own (battle_time.cpp)
+    {"SYS", 0x80042868u, "if (battle_time_tick(c)) return;"},
     // online: a mark on the radar (2 players, 3 or more); the other players' units are left out (online_view.cpp)
     {"ENG", 0x80088A28u, "online_radar_mark(c->r[31], c->r[7]);"},
     {"ENG", 0x80088F78u, "online_radar_mark(c->r[31], c->r[5]);"},

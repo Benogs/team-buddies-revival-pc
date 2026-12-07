@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.25 - 2026-12-07
+
+### Added
+- The battle's time is yours to choose: Battle Select's BATTLE LIMIT goes from 1 to 99 minutes, a minute at a time
+  (hold left or right and it runs on), in place of SHORT, MEDIUM and LONG. The row shows the time (12:00) and the
+  battle's clock starts there, in local and online battles; online player 1 picks it as the rest. Battle types with
+  score limits keep them after the times. Online every player needs this version (the recompiled code changed).
+
 ## 0.0.24 - 2026-12-07
 
 ### Added
