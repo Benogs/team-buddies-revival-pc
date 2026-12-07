@@ -623,6 +623,7 @@ bool g_ref_free = false; // test only: tick as soon as every player has an input
 struct RefPlayer {
     int member = -1;      // room slot that plays it (set by its first REF_IN)
     bool gone = false, loading = false, pkt_init = false;
+    uint8_t why = REF_WHY_UNKNOWN; // with gone
     int qn = 0, rep = REF_REPEAT;
     uint8_t q[REF_QUEUE][REF_INPUT] = {};
     uint8_t last[REF_INPUT] = {};
@@ -674,6 +675,7 @@ void ref_frames(const RoomS& r, Ref& f, int k, uint64_t now) { // the decided fr
     h.flags = (uint8_t)((f.running ? REF_RUNNING : 0) | (f.hold ? REF_HELD : 0) | (p.gone ? REF_OUT : 0) |
                         (g_ref_free ? REF_FREE : 0));
     h.queue = (uint8_t)p.qn;
+    h.why = p.gone ? p.why : (uint8_t)REF_WHY_UNKNOWN;
     const uint64_t held = (now - p.echo_at) / 100;
     h.hold = held < 0xFFFF ? (uint16_t)held : 0xFFFF;
     h.next = f.frame;
@@ -696,11 +698,18 @@ void ref_frames(const RoomS& r, Ref& f, int k, uint64_t now) { // the decided fr
     g_st.ref_pkts++;
 }
 
-void ref_out(const RoomS& r, Ref& f, int k, const char* why) {
+void ref_out(const RoomS& r, Ref& f, int k, RefOutWhy why) {
+    static const char* const text[] = {"?", "left", "never came", "silent", "too far behind", "behind",
+                                       "loading too long"};
     if (f.p[k].gone) return;
     f.p[k].gone = true;
+    f.p[k].why = why;
     f.p[k].loading = false;
-    log_line("referee room %08x: player %d out at frame %u (%s)", r.id, k + 1, f.frame, why);
+    log_line("referee room %08x: player %d out at frame %u (%s)", r.id, k + 1, f.frame,
+             (size_t)why < sizeof text / sizeof *text ? text[why] : "?");
+    // tell it now too: a game that stood still finds it waiting when it goes on, even if the room has closed
+    // by then (the last other player left); after this, once a second while it is heard
+    if (why != REF_WHY_LEFT) ref_frames(r, f, k, now_us());
 }
 
 void ref_tick(Ref& f) { // decide one frame
@@ -757,7 +766,7 @@ void on_ref(RoomS& r, int slot, uint32_t pkt, const uint8_t* b, size_t n) {
     RefIn in;
     if (b[0] == REF_BYE) {
         if (n != 2 || b[1] >= f.players || f.p[b[1]].member != slot) return void(g_st.malformed++);
-        return ref_out(r, f, b[1], "left");
+        return ref_out(r, f, b[1], REF_WHY_LEFT);
     }
     if (b[0] != REF_IN || n < sizeof in) return void(g_st.malformed++);
     memcpy(&in, b, sizeof in);
@@ -830,7 +839,7 @@ uint64_t ref_service() {
                 continue;
             }
             for (int k = 0; k < f.players; k++)
-                if (f.p[k].member < 0) ref_out(r, f, k, "never came");
+                if (f.p[k].member < 0) ref_out(r, f, k, REF_WHY_NEVER_CAME);
             f.running = true;
             f.next = now;
             log_line("referee room %08x: clock started, %d of %d players", r.id, shown, f.players);
@@ -839,11 +848,11 @@ uint64_t ref_service() {
         for (int k = 0; k < f.players; k++) {
             RefPlayer& p = f.p[k];
             if (p.gone) continue;
-            if (now - p.heard > REF_SILENT_US) ref_out(r, f, k, "silent");
-            else if (f.frame - p.need >= REF_RING - REF_FRAMES_MAX) ref_out(r, f, k, "too far behind");
+            if (now - p.heard > REF_SILENT_US) ref_out(r, f, k, REF_WHY_SILENT);
+            else if (f.frame - p.need >= REF_RING - REF_FRAMES_MAX) ref_out(r, f, k, REF_WHY_TOO_FAR);
             else if (f.frame - p.need > REF_BEHIND && !f.hold) {
                 if (!p.behind) p.behind = now;
-                else if (now - p.behind > REF_BEHIND_US) ref_out(r, f, k, "behind");
+                else if (now - p.behind > REF_BEHIND_US) ref_out(r, f, k, REF_WHY_BEHIND);
             } else p.behind = 0;
             if (p.gone) continue;
             loading |= p.loading;
@@ -853,7 +862,7 @@ uint64_t ref_service() {
             if (!f.hold) f.hold = now;
             if (now - f.hold > REF_LOAD_US) {
                 for (int k = 0; k < f.players; k++)
-                    if (!f.p[k].gone && f.p[k].loading) ref_out(r, f, k, "loading too long");
+                    if (!f.p[k].gone && f.p[k].loading) ref_out(r, f, k, REF_WHY_LOADING);
             }
             ++it;
             continue;
@@ -998,6 +1007,8 @@ void housekeeping(uint64_t t) {
             continue;
         }
         if (t - r.created > LOBBY_MAX_MS) {
+            for (const Member& m : r.m) // why first; older games skip this code and act on ROOM_CLOSED
+                if (m.used) send_error(m.ticket, ERR_LOBBY_EXPIRED, m.pub);
             close_room(id, ERR_ROOM_CLOSED);
             continue;
         }

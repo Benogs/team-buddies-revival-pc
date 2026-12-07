@@ -103,6 +103,13 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CLOSE: platform_request_quit(); return 0;
     case WM_SIZE: resize_swapchain(); return 0;
+    case WM_DPICHANGED: // moved to a screen with other scaling (game.manifest: per monitor): the size Windows gives
+        if (!s_fullscreen) {
+            const RECT* r = (const RECT*)l;
+            SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        return 0;
     case WM_ACTIVATE:
         s_focus = LOWORD(w) != WA_INACTIVE;
         if (s_focus && s_exclusive) s_reenter_exclusive = true; // handled on the next present, outside the message
@@ -285,18 +292,40 @@ static const DxbcSet* const k_present_dxbc = &k_dxbc_present;
 static const DxbcSet* const k_present_dxbc = nullptr;
 #endif
 
-static void create_rtv() {
+// the driver was reset or updated, or the GPU went away: the player is told instead of a freeze or a crash
+[[noreturn]] static void device_lost() {
+    fatal("The graphics device was lost (driver reset or GPU removed, reason %08lX).\nPlease restart the game.",
+          (unsigned long)s_dev->GetDeviceRemovedReason());
+}
+// a swap chain call that failed: a lost device ends the game, anything else is logged (once per call)
+static void d3d_failed(HRESULT hr, const char* what) {
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || FAILED(s_dev->GetDeviceRemovedReason()))
+        device_lost();
+    log_once(what, "display: %s failed (%08lX)\n", what, (unsigned long)hr);
+}
+
+// false: no back buffer to draw into (d3d_show tries again each frame)
+static bool create_rtv() {
     ID3D11Texture2D* bb = nullptr;
-    s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
-    s_dev->CreateRenderTargetView(bb, nullptr, &s_rtv);
-    bb->Release();
+    HRESULT hr = s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
+    if (SUCCEEDED(hr)) {
+        hr = s_dev->CreateRenderTargetView(bb, nullptr, &s_rtv);
+        bb->Release();
+    }
+    if (FAILED(hr)) {
+        s_rtv = nullptr;
+        d3d_failed(hr, "the back buffer");
+        return false;
+    }
+    return true;
 }
 
 static void resize_swapchain() {
     if (!s_swap) return;
     if (s_rtv) { s_rtv->Release(); s_rtv = nullptr; }
     s_ctx->OMSetRenderTargets(0, nullptr, nullptr);
-    s_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, s_swap_flags);
+    const HRESULT hr = s_swap->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, s_swap_flags);
+    if (FAILED(hr)) d3d_failed(hr, "resizing the swap chain"); // the buffers keep their size
     create_rtv();
 }
 
@@ -410,7 +439,7 @@ static bool d3d_init() {
     if (s_frame_wait) WaitForSingleObjectEx(s_frame_wait, 100, TRUE); // its first signal: the first frame may start
     plog("display: tearing with vsync off %s, frame latency %s\n", s_tearing ? "allowed" : "not available",
          s_frame_wait ? "waitable" : "device");
-    create_rtv();
+    if (!create_rtv()) return false;
     const DxbcSet* pre = d3d_dxbc(k_present_dxbc, k_present_hlsl, "present");
     ID3DBlob* vs = d3d_shader(pre, k_present_hlsl, "vs_main", "vs_5_0");
     ID3DBlob* ps = d3d_shader(pre, k_present_hlsl, "ps_main", "ps_5_0");
@@ -452,7 +481,8 @@ static bool d3d_init() {
 
 static void capture_backbuffer() {
     ID3D11Texture2D* bb = nullptr;
-    s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
+    const HRESULT hr = s_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
+    if (FAILED(hr)) { d3d_failed(hr, "the screenshot's back buffer"); return; }
     D3D11_TEXTURE2D_DESC td;
     bb->GetDesc(&td);
     td.Usage = D3D11_USAGE_STAGING;
@@ -541,6 +571,7 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     int ww, wh;
     platform_get_window_size(ww, wh);
     if (ww <= 0 || wh <= 0) return false; // minimized: nothing to draw
+    if (!s_rtv && !create_rtv()) return false;
     update_widescreen_factor(ww, wh);
     update_screen_scale(ww, wh);
     float black[4] = {0, 0, 0, 1};
@@ -585,9 +616,7 @@ bool d3d_show(ID3D11ShaderResourceView* srv, float u0, float v0, float u1, float
     QueryPerformanceCounter(&p1);
     g_present_wait = p1.QuadPart - p0.QuadPart;
     g_present_waited += g_present_wait;
-    if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) // driver crash/update: tell the user instead of freezing
-        fatal("The graphics device was lost (driver reset or GPU removed, reason %08lX).\nPlease restart the game.",
-              (unsigned long)s_dev->GetDeviceRemovedReason());
+    if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) device_lost(); // driver crash or update
     gpu_timer_begin();
     if (!s_reshow) fps_frame_presented();
     return true;
@@ -732,7 +761,31 @@ void platform_hold_frame() {
     platform_pump();
 }
 
+// the exact refresh rate of the screen GDI calls `device` (\\.\DISPLAY1): its display path's rational rate
+// (59.94 Hz is 60000/1001, which the mode's whole number calls 59); 0 when Windows does not say
+static double exact_rate(const wchar_t* device) {
+    UINT32 np = 0, nm = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS || !np) return 0;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(np);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(nm);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths.data(), &nm, modes.data(), nullptr) != ERROR_SUCCESS)
+        return 0; // a screen came or went meanwhile: the next check
+    for (UINT32 i = 0; i < np; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+        name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        name.header.size = sizeof name;
+        name.header.adapterId = paths[i].sourceInfo.adapterId;
+        name.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS) continue;
+        if (std::wstring(name.viewGdiDeviceName) != device) continue;
+        const DISPLAYCONFIG_RATIONAL r = paths[i].targetInfo.refreshRate;
+        if (r.Numerator && r.Denominator) return (double)r.Numerator / r.Denominator;
+    }
+    return 0;
+}
+
 // refresh rate of the monitor the window is on (checked at most once a second)
+static std::atomic<double> s_hz_exact{0}; // the same, not rounded (exact_rate)
 int platform_refresh_hz() {
     static int hz = 60;
     static ULONGLONG last = 0;
@@ -743,15 +796,42 @@ int platform_refresh_hz() {
     mi.cbSize = sizeof mi;
     DEVMODEW dm = {};
     dm.dmSize = sizeof dm;
+    static std::wstring asked; // the screen and mode exact_rate was last asked for (slow on some drivers)
     if (GetMonitorInfoW(MonitorFromWindow(s_hwnd, MONITOR_DEFAULTTONEAREST), &mi) &&
-        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1)
+        EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) {
         hz = (int)dm.dmDisplayFrequency;
+        const std::wstring now_on = std::wstring(mi.szDevice) + L" " + std::to_wstring(dm.dmPelsWidth) + L"x" +
+                                    std::to_wstring(dm.dmPelsHeight) + L"@" + std::to_wstring(dm.dmDisplayFrequency);
+        if (now_on != asked) {
+            asked = now_on;
+            s_hz_exact = exact_rate(mi.szDevice);
+            plog("display: %d Hz (exactly %.4f)\n", hz, s_hz_exact.load());
+        }
+    }
     return hz;
 }
 
-// the exact rate, for the game to follow the screen (platform_common.cpp pace_hz): 0 = not here, the game keeps its
-// own rate (DXGI's pacing is already even)
-double platform_refresh_exact() { return 0; }
+// the exact rate, for the game to follow the screen (platform_common.cpp pace_hz); 0 = not known or a hidden test
+// run: the game keeps its own rate (a rounded rate is never used: 60 for a 59.94 Hz screen drifts a frame a minute)
+double platform_refresh_exact() {
+    if (!s_hwnd || hidden_run()) return 0;
+    platform_refresh_hz();
+    return s_hz_exact;
+}
+
+// the clipboard's text, for pasting a room code or an address (online_menu.cpp, WM_CHAR 22); "" when there is none
+std::string platform_clipboard_text() {
+    std::string out;
+    if (!OpenClipboard(nullptr)) return out;
+    if (HANDLE h = GetClipboardData(CF_TEXT)) {
+        if (const char* p = (const char*)GlobalLock(h)) {
+            for (; *p && out.size() < 256; p++) out += *p;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
 
 bool platform_pump_messages() {
     MSG msg;
@@ -1010,6 +1090,24 @@ void platform_start_watchdog() {
 }
 
 // ---------------------------------------------------------------- init
+// the window as large as Windows showed it before the game was DPI aware (window_width x window_height at 100 %,
+// 1.5x at 150 %), but sharp: sized in the pixels of its screen
+static void size_for_dpi() {
+    using DpiFn = UINT(WINAPI*)(HWND);
+    using AdjustFn = BOOL(WINAPI*)(RECT*, DWORD, BOOL, DWORD, UINT);
+    const HMODULE u = GetModuleHandleA("user32.dll");
+    const auto dpi_of = reinterpret_cast<DpiFn>(reinterpret_cast<void*>(GetProcAddress(u, "GetDpiForWindow")));
+    const auto adjust =
+        reinterpret_cast<AdjustFn>(reinterpret_cast<void*>(GetProcAddress(u, "AdjustWindowRectExForDpi")));
+    const UINT dpi = dpi_of ? dpi_of(s_hwnd) : 96; // Windows 10 1607 and later
+    if (dpi <= 96 || !adjust) return;
+    RECT r = {0, 0, MulDiv(g_settings.window_w, (int)dpi, 96), MulDiv(g_settings.window_h, (int)dpi, 96)};
+    adjust(&r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    SetWindowPos(s_hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    plog("display: screen scaling %u %%, window %dx%d\n", dpi * 100 / 96, w, h);
+}
+
 bool platform_init() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     timeBeginPeriod(1); // 1 ms Sleep for the frame pacing
@@ -1029,6 +1127,7 @@ bool platform_init() {
     // test harness: TB_HIDDEN runs without showing the window (no focus taken), without sound and at low CPU
     // and GPU priority, so a test doesn't disturb whoever is using the PC
     const bool hidden = hidden_run();
+    if (!hidden) size_for_dpi(); // hidden test runs keep window_width x window_height pixels
     if (hidden) SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     else ShowWindow(s_hwnd, SW_SHOW);
     if (!d3d_init()) fatal("Direct3D 11 is not available");

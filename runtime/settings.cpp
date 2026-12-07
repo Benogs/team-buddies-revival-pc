@@ -39,13 +39,14 @@ static void parse_keys(const std::string& v, int (&out)[BIND_KEYS]) {
 }
 
 // the ini's format: an older ini gets a changed default once when it is read (2: smooth_sound on)
-static const int INI_VERSION = 3;
+static const int INI_VERSION = 4;
 
 void settings_load(const std::string& path) {
     std::ifstream f(path);
     std::string line;
     std::map<std::string, std::string> kv;
-    while (std::getline(f, line)) {
+    for (bool first = true; std::getline(f, line); first = false) {
+        if (first && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3); // a UTF-8 BOM (some editors write one)
         line = trim(line);
         if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
         size_t eq = line.find('=');
@@ -112,6 +113,8 @@ void settings_load(const std::string& path) {
     if (ini_version < 2) s.smooth_sound = true; // on for everyone once; the launcher has no row for it
     // 3: the picture cache has no limit by default; an ini that holds the old default gets the new one once
     if (ini_version < 3 && s.ai_disk_cache_mb == 256) s.ai_disk_cache_mb = -1;
+    // 4: the CPU is twice as fast by default (less slowdown); the 2 every older version wrote gets it once
+    if (ini_version < 4 && s.cpu_cpi == 2.0) s.cpu_cpi = 1.0;
     B("multitap", s.multitap);
     B("vibration", s.vibration);
     B("analog_stick", s.analog_stick);
@@ -142,7 +145,7 @@ void settings_load(const std::string& path) {
     s.volume = std::clamp(s.volume, 0, 200);
     s.xbr_cache_mb = std::clamp(s.xbr_cache_mb, 0, 1024);
     s.ai_disk_cache_mb = std::clamp(s.ai_disk_cache_mb, -1, 1 << 20);   // -1: no limit
-    if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 2.0;
+    if (!(s.cpu_cpi >= 0.25 && s.cpu_cpi <= 8.0)) s.cpu_cpi = 1.0;
     if (s.online_port < 1 || s.online_port > 65535) s.online_port = 7845;
     // a host name or IP, optionally with :port (it ends up on a command line)
     if (s.match_server.size() > 255 ||
@@ -217,7 +220,7 @@ bool settings_save(const std::string& path) {
         f << "fmv_filter = " << (s.fmv_sharp ? "sharp" : "off") << "\n";
         f << "; render without the PS1's 15-bit dithering\n";
         f << "true_color = " << b(s.true_color) << "\n";
-        f << "; emulated CPU speed: 2.0 = original, lower = faster CPU (less slowdown)\n";
+        f << "; emulated CPU speed: 1.0 = default (less slowdown), 2.0 = the original, lower = faster CPU\n";
         f << "cpu_cycles_per_instruction = " << s.cpu_cpi << "\n";
         f << "; volume in percent, 0-200: above 100 is louder than the original\n";
         f << "volume = " << s.volume << "\n";

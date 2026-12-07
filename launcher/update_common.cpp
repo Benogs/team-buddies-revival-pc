@@ -245,11 +245,9 @@ void trim(std::u32string& s) {
     s.erase(0, a);
     while (!s.empty() && s.back() == U' ') s.pop_back();
 }
-} // namespace
 
-std::string release_notes(const std::string& json, size_t max_bytes) {
-    std::u32string body;
-    if (!json_text(json, "body", body)) return "";
+// markdown as the pop-up's plain text (release_notes); versions: a "## " heading stays one (a CHANGELOG's version)
+std::string plain_notes(const std::u32string& body, size_t max_bytes, bool versions) {
     std::string out, last;      // last: the kind of line put out last ("" blank or nothing yet, "- ", "p")
     bool fence = false;
     size_t p = 0;
@@ -274,7 +272,10 @@ std::string release_notes(const std::string& json, size_t max_bytes) {
         if (!fence) {
             if (ln[0] == U'#') { // a heading, any level
                 const size_t h = ln.find_first_not_of(U'#');
-                if (h != std::u32string::npos && h <= 6 && ln[h] == U' ') { ln.erase(0, h + 1); kind = prefix = "### "; }
+                if (h != std::u32string::npos && h <= 6 && ln[h] == U' ') {
+                    ln.erase(0, h + 1);
+                    kind = prefix = versions && h == 2 ? "## " : "### ";
+                }
             }
             while (!ln.empty() && ln[0] == U'>') { ln.erase(0, 1); trim(ln); } // a quote: its text
             bool rule = ln.size() >= 3;
@@ -291,7 +292,7 @@ std::string release_notes(const std::string& json, size_t max_bytes) {
         std::string line = prefix;
         for (char32_t c : ln) put_utf8(line, c);
         line += '\n';
-        if (kind == "### " && !last.empty()) line = "\n" + line;
+        if ((kind == "### " || kind == "## ") && !last.empty()) line = "\n" + line;
         if (out.size() + line.size() > max_bytes) { // cut: what is left is on the release page
             if (!out.empty() && out.back() != '\n') out += '\n';
             if (!last.empty()) out += '\n';
@@ -304,6 +305,47 @@ std::string release_notes(const std::string& json, size_t max_bytes) {
     }
     while (!out.empty() && out.back() == '\n') out.pop_back();
     return out;
+}
+} // namespace
+
+std::string release_notes(const std::string& json, size_t max_bytes) {
+    std::u32string body;
+    return json_text(json, "body", body) ? plain_notes(body, max_bytes, false) : "";
+}
+
+std::string changelog_notes(const std::string& md, const std::wstring& installed, const std::wstring& tag,
+                            size_t max_bytes) {
+    const size_t kKeptChars = 65536; // of the sections wanted, decoded: far more than max_bytes of text
+    const bool known = !version_parts(installed).empty();
+    std::u32string kept;
+    bool in = false, fence = false, has_tag = false;
+    size_t p = 0;
+    while (p < md.size() && kept.size() < kKeptChars) {
+        size_t e = md.find('\n', p);
+        if (e == std::string::npos) e = md.size();
+        const size_t a = md.find_first_not_of(" \t", p);
+        const bool fence_line = a < e && e - a >= 3 && (md.compare(a, 3, "```") == 0 || md.compare(a, 3, "~~~") == 0);
+        if (!fence && e - p > 3 && md.compare(p, 3, "## ") == 0) { // "## 0.9.0 - 2026-12-05"; "## Unreleased" is not
+            std::wstring v;                                         // one (only its digits count)
+            for (size_t n = p + 3; n < e && v.size() < 40 && !isspace((unsigned char)md[n]); n++)
+                v += (wchar_t)(unsigned char)md[n];
+            const bool version = isdigit((unsigned char)md[p + 3]) && !update_newer(v, tag);
+            const bool is_tag = version && !update_newer(tag, v);
+            has_tag = has_tag || is_tag;
+            in = version && (is_tag || (known && update_newer(v, installed)));
+        } else if (!fence && e - p >= 2 && md.compare(p, 2, "# ") == 0) in = false; // the title
+        if (fence_line) fence = !fence;
+        for (size_t i = p; in && i < e && kept.size() < kKeptChars;) kept += get_utf8(md, i);
+        if (in) kept += U'\n';
+        p = e + 1;
+    }
+    return has_tag ? plain_notes(kept, max_bytes, true) : "";
+}
+
+std::wstring changelog_path(const std::wstring& tag) {
+    std::wstring ref; // a '+' in a query is a space
+    for (wchar_t c : tag) ref += c == L'+' ? std::wstring(L"%2B") : std::wstring(1, c);
+    return std::wstring(L"/repos/") + kRepo + L"/contents/CHANGELOG.md?ref=" + ref;
 }
 } // namespace upd
 

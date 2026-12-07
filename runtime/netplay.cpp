@@ -90,7 +90,9 @@ namespace {
 const u32 MAGIC = 0x504E4254; // "TBNP"
 // 16: the match server as input referee (ref_sync)
 // 17: Battle Hill's map variant redrawn, and with 3 or 4 players too (six.cpp: variant)
-const u16 PROTO = 17; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+// 18: computer teams online: the host's SQUARE in TEAM SELECT, and a player who left (online_menu.cpp: Flow::cpu)
+const u16 PROTO = 18; // 4: the frames of a load take no input (netplay_sync);
+                      // 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
@@ -199,8 +201,9 @@ u32 s_last_rx[MAX_PLAYERS];
 const u32 PING_EVERY = 1000, STALL_SHOWN = 1500;
 const u64 STALL_WAIT_US = 100000;
 const int PING_KEPT = 5;
+const u32 PING_SILENT = 5; // asked this often without one answer: a build without the ping, off the chip
 u16 s_ping_hist[MAX_PLAYERS][PING_KEPT];
-u32 s_ping_n[MAX_PLAYERS], s_ping_at = 0, s_stall_at[MAX_PLAYERS];
+u32 s_ping_n[MAX_PLAYERS], s_ping_at = 0, s_stall_at[MAX_PLAYERS], s_ping_asked[MAX_PLAYERS];
 std::mutex s_ping_mtx;
 PingInfo s_ping_info;
 // log_level 2, since the last speed line: the time this machine waited for each player's input, the longest wait,
@@ -288,7 +291,7 @@ u64 now_us() { return (u64)std::chrono::duration_cast<std::chrono::microseconds>
 // milliseconds, wrapping (differences of two readings are what count)
 u32 now_ms() {
 #ifdef _WIN32
-    return GetTickCount();
+    return (u32)(now_us() / 1000); // QueryPerformanceCounter (steady_clock): GetTickCount moves in 10-16 ms steps
 #else
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -523,7 +526,7 @@ void mm_packet(const u8* buf, int n) {
     } else if (h.type == tbm::T_ERROR && n == (int)sizeof(tbm::Error)) {
         tbm::Error e;
         memcpy(&e, buf, sizeof e);
-        s_mm.error = e.code ? e.code : 0xFF;
+        if (s_mm.error != tbm::ERR_LOBBY_EXPIRED) s_mm.error = e.code ? e.code : 0xFF; // ROOM_CLOSED follows
         plog("netplay: matchmaking server error %d\n", e.code);
     }
 }
@@ -538,6 +541,7 @@ const u32 REF_RTTS = 300;           // ping readings in one half of its window (
 struct RefSession {
     bool on = false;                // this session's inputs come from the referee
     bool out = false, free_clock = false, was_load = false, rush = false, carrying = false;
+    u8 out_why = 0;                 // tbm::RefOutWhy the server gave with REF_OUT
     u32 need = 0;                   // the next decided frame to run
     u32 seq = 0;                    // this machine's input counter (the first input is 1)
     u32 held_at = 0, sent_at = 0, heard_at = 0, title_at = 0;
@@ -553,7 +557,7 @@ struct RefSession {
     tbm::RefDecided ring[REF_HOLD] = {};
     u32 ring_frame[REF_HOLD] = {};
     u64 wait_us = 0, wait_max_us = 0;
-    u32 held_n = 0, rushed = 0;
+    u32 held_n = 0, rushed = 0, rushed_hand = 0, rushed_due = 0; // rushed_*: which count started a catch-up frame
 };
 RefSession s_ref;
 std::atomic<bool> s_ref_ok{false};  // REF_OK came (the host's question before the start)
@@ -581,7 +585,10 @@ void ref_packet(const u8* p, int n) {
     s_ref.heard_at = now;
     s_ref.queue = f.queue;
     s_ref.free_clock = (f.flags & tbm::REF_FREE) != 0;
-    if (f.flags & tbm::REF_OUT) s_ref.out = true;
+    if (f.flags & tbm::REF_OUT) {
+        s_ref.out = true;
+        s_ref.out_why = f.why;
+    }
     if (f.next - s_ref.server_next < 0x80000000u) s_ref.server_next = f.next;
     if (f.echo && f.hold != 0xFFFF) { // the round trip: without the time the server held the echo
         const u32 gross = now - f.echo, held = f.hold / 10u;
@@ -762,6 +769,7 @@ const char* mm_fatal() {
     case tbm::ERR_BUSY: return "The matchmaking server is busy. Try again later.";
     case tbm::ERR_LIMIT: return "Too many tries from your connection. Wait a minute and try again.";
     case tbm::ERR_ROOM_CLOSED: return "The room was closed (the host left).";
+    case tbm::ERR_LOBBY_EXPIRED: return "The room was closed: its match didn't start in time. Make a new room.";
     case tbm::ERR_NOT_MEMBER: return "The matchmaking server lost track of you (connection problem). Try again.";
     case tbm::ERR_NEED_PLAYERS: s_mm.start = false; break; // only players who joined by address: nothing to close
     default: break;
@@ -1236,6 +1244,9 @@ bool host_session(int port, int forced_delay, u64 disc) {
         }
     }
     s_delay = std::min<int>(forced_delay > 0 ? forced_delay : client_delay > 0 ? client_delay : delay_for_rtt(worst), MAX_DELAY);
+    if (s_delay < std::min<int>(delay_for_rtt(worst), MAX_DELAY))
+        plog("netplay: input delay %d (set by hand) is below the %d this ping needs: expect waits\n", s_delay,
+             std::min<int>(delay_for_rtt(worst), MAX_DELAY));
     s_slot = 0;
     s_session = {s_snap_cpi, s_snap_widescreen, s_players >= 3, s_snap_analog}; // the host's own, as its players got them
     init_hdr(s_start_pkt, P_START);
@@ -1373,6 +1384,8 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
             if (have_host) { Hdr bye = {MAGIC, P_BYE}; for (int i = 0; i < 3; i++) send_to(bye, host); }
             return false;
         }
+        // P_NEED (the card's chunks still missing) again once the last answer had time to come: 1.5x the ping
+        const u32 need_every = best < NO_RTT ? std::clamp<u32>(best * 3 / 2, 60, 1000) : 60;
         // to the host: what this phase needs (also the keep-alive). Matchmaking: a HELLO every second after that
         // too, so the host keeps the address this player really uses (it may have seen it at several).
         if ((phase == 0 && now - last_send > 150) || (s_mm.on && have_host && now - last_hello > 1000)) {
@@ -1389,7 +1402,7 @@ bool join_session(const std::string& target, int forced_delay, u64 disc) {
             for (int i = 0; i < n; i++) send_to(hi, to[i]);
             if (phase == 0) last_send = now;
             last_hello = now;
-        } else if (phase == 1 && now - last_send > 60) {
+        } else if (phase == 1 && now - last_send > need_every) {
             Need nd;
             init_hdr(nd, P_NEED);
             for (int i = 0; i < CHUNKS; i++) if (!have[i]) nd.bits[i / 8] |= (u8)(1 << (i % 8));
@@ -1741,7 +1754,7 @@ void ping_publish(u32 now) { // the chip's copy: the middle one of the last roun
         }
         info.via[j] = relayed(s_slot, j) ? 1 : s_has_to[j] && virt_slot(s_to[j]) >= 0 ? 2 : 0;
         info.stall[j] = s_stall_at[j] && now - s_stall_at[j] < STALL_SHOWN;
-        info.there[j] = true;
+        info.there[j] = s_ping_n[j] != 0 || s_ping_asked[j] < PING_SILENT; // never answered: an older build
     }
     std::lock_guard<std::mutex> lock(s_ping_mtx);
     s_ping_info = info;
@@ -1760,6 +1773,7 @@ void ping_send() { // once a second: asks every other player
         if (j == s_slot || dropped(j) || !s_has_to[relayed(s_slot, j) ? 0 : j]) continue;
         p.to = (u8)j;
         send_to(p, ping_route(j));
+        if (s_ping_asked[j] < PING_SILENT) s_ping_asked[j]++;
     }
     ping_publish(now);
 }
@@ -1915,6 +1929,7 @@ void end_session(const char* why, const char* peer_why, u8 kind = BYE_LEFT) {
         msg += "\nThe party is over: back to the online menu.";
     } else {
         msg += "\nThe online session ended. The game continues offline.";
+        if (card_borrowed()) msg += "\nSaves are not kept now: the memory cards were the host's.";
     }
     notice_show(msg.c_str(), 8);
 }
@@ -2350,6 +2365,7 @@ PingInfo netplay_pings() {
 u32 netplay_frame() { return s_active ? s_frame : 0; }
 bool netplay_warping() { return s_active && s_warp; }
 bool netplay_rushing() { return s_active && !s_warp && s_ref.on && s_ref.rush; }
+double netplay_ref_hz() { return s_active && s_ref.on && !s_ref.free_clock ? 1e6 / tbm::REF_TICK_US : 0; }
 bool netplay_ghosts() { return s_ghosts != 0; }
 int netplay_local_slot() { return s_active || s_ghosts ? s_slot : 0; }
 // the player is out of the session: its pad stays neutral (the same answer on every machine, frame by frame)
@@ -2556,6 +2572,7 @@ static void activate() {
     ref_reset(s_ref_want && s_mm.on && s_mm.joined);
     if (s_ref.on) s_mm.relayed = true; // the binding is kept alive (mm_tick)
     memset(s_ping_n, 0, sizeof s_ping_n);
+    memset(s_ping_asked, 0, sizeof s_ping_asked);
     memset(s_stall_at, 0, sizeof s_stall_at);
     s_ping_at = 0;
     s_lagged.clear();
@@ -2867,6 +2884,7 @@ void level() {
 }
 
 const int REF_LATE_US = 500; // a frame that had to wait for its decided inputs: the next ones are due this much later
+const int REF_RUSH_FROM = 3; // decided frames to run that start a catch-up (ref_sync's end)
 bool ref_have(u32 f) { return s_ref.ring_frame[f % REF_HOLD] == f; }
 int ref_hand() { // decided frames in hand, from the next one to run
     int n = 0;
@@ -2896,8 +2914,17 @@ void ref_send(bool load) {
     s_ref.sent_at = in.clock;
 }
 
-void ref_dropped() {
-    end_session("the match server dropped this machine (silent or too far behind)", nullptr, BYE_LOST);
+void ref_dropped() { // the server says why (servers before 117 don't)
+    const char* why = "the match server dropped this machine (silent or too far behind)";
+    switch (s_ref.out_why) {
+    case tbm::REF_WHY_NEVER_CAME: why = "this machine never reached the match server"; break;
+    case tbm::REF_WHY_SILENT: why = "the match server stopped hearing this machine (connection lost)"; break;
+    case tbm::REF_WHY_TOO_FAR:
+    case tbm::REF_WHY_BEHIND: why = "this machine fell too far behind the others (slow PC or connection)"; break;
+    case tbm::REF_WHY_LOADING: why = "this machine took too long to load"; break;
+    default: break;
+    }
+    end_session(why, nullptr, BYE_LOST);
 }
 
 // One frame of a session with a referee (netplay_sync, after the warp).
@@ -2949,6 +2976,10 @@ static void ref_sync() {
     // 2. the decided inputs for this frame
     const auto t0 = std::chrono::steady_clock::now();
     const u32 wait_start = now_ms();
+    // The server is lost when it has not answered for PEER_TIMEOUT while this machine was asking. Time this
+    // machine spent elsewhere does not count: the start's warp (the server is not asked during it; on a slow or
+    // busy PC it can take longer than that), or a stall (a suspended process, a starved PC).
+    u32 asked_from = wait_start, last = wait_start;
     bool warned = false;
     for (;;) {
         receive();
@@ -2958,12 +2989,14 @@ static void ref_sync() {
         if (s_ref.out) { ref_dropped(); return; }
         if (ref_have(s_ref.need)) break;
         const u32 now = now_ms();
+        if (now - last > 1000) asked_from = now; // this machine stood still: it asks again from now
+        last = now;
         if (now - s_ref.sent_at > 30) ref_send(false);
         if (now - s_ref.heard_at > 1000 && now - s_mm.last_bind > 1000) { // this machine's address may have changed
             mm_member(tbm::T_RELAY_BIND);
             s_mm.last_bind = now;
         }
-        if (now - s_ref.heard_at > PEER_TIMEOUT) {
+        if (now - s_ref.heard_at > PEER_TIMEOUT && now - asked_from > PEER_TIMEOUT) {
             end_session("connection to the match server lost", "", BYE_LOST);
             return;
         }
@@ -3003,14 +3036,16 @@ static void ref_sync() {
     }
     s_ref.need++;
     frame_step();
-    // 2 or more decided frames to run (in hand, or decided by the server and still on their way: a packet holds
+    // 3 or more decided frames to run (in hand, or decided by the server and still on their way: a packet holds
     // 12 at most): this machine is behind. One extra frame at a time (every other frame unpaced and not shown:
-    // gpu_vblank); far behind, all of them.
+    // gpu_vblank); far behind, all of them. 2 stays: that one frame in hand takes a late packet without a wait
+    // (with vsync a wait costs a shown frame, and each catch-up frame one more).
     const int hand = ref_hand();
     const u32 due = s_ref.server_next - s_ref.need;
     const int behind = std::max<int>(hand, due < 0x80000000u ? (int)std::min<u32>(due, 1000) : 0);
-    s_ref.rush = !s_ref.free_clock && behind >= 2 && (behind > 10 || !s_ref.rush);
+    s_ref.rush = !s_ref.free_clock && behind >= REF_RUSH_FROM && (behind > 10 || !s_ref.rush);
     s_ref.rushed += s_ref.rush;
+    if (s_ref.rush) (hand >= behind ? s_ref.rushed_hand : s_ref.rushed_due)++;
     const u32 now = now_ms();
     if ((warned || now - s_ref.title_at > 2000) && s_active) {
         s_ref.title_at = now;
@@ -3018,9 +3053,10 @@ static void ref_sync() {
     }
     if (s_ref.need % 600 == 0 && g_settings.log_level >= 2) {
         plog("netplay: referee: decided frame %u, %d in hand, the server holds %u of this machine's inputs, "
-             "ping %u ms, waited %.1f ms in all (longest %.1f), held back %u, caught up %u\n", s_ref.need, hand,
+             "ping %u ms, waited %.1f ms in all (longest %.1f), held back %u, caught up %u "
+             "(in hand %u, on the way %u)\n", s_ref.need, hand,
              s_ref.queue, s_ref.rtt == 0xFFFF ? 0 : s_ref.rtt, s_ref.wait_us / 1000.0, s_ref.wait_max_us / 1000.0,
-             s_ref.held_n, s_ref.rushed);
+             s_ref.held_n, s_ref.rushed, s_ref.rushed_hand, s_ref.rushed_due);
         s_ref.wait_us = s_ref.wait_max_us = 0;
     }
 }

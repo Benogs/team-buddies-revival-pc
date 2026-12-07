@@ -55,10 +55,13 @@ bool test_server(Host& h) {
 Host api_host() { Host h; return test_server(h) ? h : Host{L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, true}; }
 Host web_host() { Host h; return test_server(h) ? h : Host{L"github.com", INTERNET_DEFAULT_HTTPS_PORT, true}; }
 
+// api: 0 a plain GET, API_JSON GitHub's API, API_RAW a file through it as it is (contents/<path>)
+const int API_JSON = 1, API_RAW = 2;
+
 // a GET (redirects followed, never from HTTPS to HTTP). The body of a 200 goes to mem (at most cap bytes) or, with
 // a file, to the file and the hash as it arrives. false if the request failed or broke off; status = the HTTP
 // status (0 if none)
-bool http_get(const Host& h, const std::wstring& path, bool api, long long cap, DWORD& status, std::string* mem,
+bool http_get(const Host& h, const std::wstring& path, int api, long long cap, DWORD& status, std::string* mem,
               HANDLE file = INVALID_HANDLE_VALUE, BCRYPT_HASH_HANDLE hash = nullptr, UpdateProgress* progress = nullptr) {
     status = 0;
     bool ok = false;
@@ -68,7 +71,10 @@ bool http_get(const Host& h, const std::wstring& path, bool api, long long cap, 
     if (r) {
         WinHttpSetTimeouts(r, 10000, 10000, 10000, 30000); // resolve, connect, send, each read (ms)
         static const wchar_t api_headers[] = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-        BOOL sent = api ? WinHttpSendRequest(r, api_headers, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
+        static const wchar_t raw_headers[] =
+            L"Accept: application/vnd.github.raw\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+        const wchar_t* headers = api == API_RAW ? raw_headers : api_headers;
+        BOOL sent = api ? WinHttpSendRequest(r, headers, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)
                         : WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (sent && WinHttpReceiveResponse(r, nullptr)) {
             DWORD len = sizeof status;
@@ -218,6 +224,33 @@ void writable(const std::wstring& path) {
     if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY)) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
 }
 
+// the file's data on the disk, not only in Windows' cache: renamed into place after this, a power cut can't leave
+// it zero-filled (the rename itself is MOVEFILE_WRITE_THROUGH)
+bool flushed(const std::wstring& path) {
+    writable(path);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool ok = FlushFileBuffers(h) != 0;
+    CloseHandle(h);
+    return ok;
+}
+// a program file (.exe, .dll) starts with "MZ"; one a power cut left zero-filled does not
+bool is_program(const std::wstring& name) {
+    const size_t n = name.size();
+    return n > 4 && (_wcsicmp(name.c_str() + n - 4, L".exe") == 0 || _wcsicmp(name.c_str() + n - 4, L".dll") == 0);
+}
+bool starts_mz(const std::wstring& path, bool unreadable) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return unreadable;
+    char b[2] = {};
+    DWORD got = 0;
+    const bool read = ReadFile(h, b, 2, &got, nullptr) != 0;
+    CloseHandle(h);
+    return read ? got == 2 && b[0] == 'M' && b[1] == 'Z' : unreadable;
+}
+
 // the old file gets a second name and the new one is moved over it, so no file is missing at any moment: without
 // SDL3.dll neither the launcher nor the game starts, and nothing could put it back. With that second name Windows
 // also lets a file in use (the running launcher, its SDL3.dll) be replaced. On a disk without hard links (FAT, exFAT)
@@ -226,14 +259,17 @@ bool keep_old(const std::wstring& target, const std::wstring& old) {
     writable(target);
     writable(old);
     DeleteFileW(old.c_str());
-    return CreateHardLinkW(old.c_str(), target.c_str(), nullptr) || CopyFileW(target.c_str(), old.c_str(), TRUE);
+    return CreateHardLinkW(old.c_str(), target.c_str(), nullptr) ||
+           (CopyFileW(target.c_str(), old.c_str(), TRUE) && flushed(old));
 }
 // the new file into place; where a file in use can't be replaced even so, the two renames as a last resort
 bool move_in(const std::wstring& staged, const std::wstring& target, const std::wstring& old) {
-    if (MoveFileExW(staged.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    const DWORD replace = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
+    if (MoveFileExW(staged.c_str(), target.c_str(), replace)) return true;
     if (!exists(target) || !exists(old)) return false;
     DeleteFileW(old.c_str()); // only the second name or the copy: the file stays
-    return MoveFileExW(target.c_str(), old.c_str(), 0) && MoveFileExW(staged.c_str(), target.c_str(), 0);
+    return MoveFileExW(target.c_str(), old.c_str(), MOVEFILE_WRITE_THROUGH) &&
+           MoveFileExW(staged.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH);
 }
 
 // moves the staged files over the installed ones (the old ones kept as <name>.old until the next start); on any
@@ -241,6 +277,12 @@ bool move_in(const std::wstring& staged, const std::wstring& target, const std::
 // launcher is still there and offers the update again, which replaces every file
 bool swap_in(const std::wstring& dir, const std::wstring& staging, std::vector<std::wstring> files, std::wstring& err) {
     std::stable_partition(files.begin(), files.end(), [](const std::wstring& rel) { return rel != L"TeamBuddiesLauncher.exe"; });
+    // every new file on the disk before the first rename (nothing is replaced yet if one fails)
+    for (const std::wstring& rel : files)
+        if (!flushed(staging + rel)) {
+            err = GetLastError() == ERROR_DISK_FULL ? std::wstring(L"the disk is full") : L"couldn't write " + rel;
+            return false;
+        }
     struct Done { std::wstring target; bool had; };
     std::vector<Done> done;
     auto undo = [&] {
@@ -275,12 +317,13 @@ bool swap_in(const std::wstring& dir, const std::wstring& staging, std::vector<s
 } // namespace
 
 // ---------------------------------------------------------------- the interface
-bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
+bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes, const std::wstring& installed) {
     tag.clear();
     if (notes) notes->clear();
     std::string body;
     DWORD status = 0;
-    if (!http_get(api_host(), std::wstring(L"/repos/") + kRepo + L"/releases/latest", true, 1 << 20, status, &body)) {
+    const std::wstring latest = std::wstring(L"/repos/") + kRepo + L"/releases/latest";
+    if (!http_get(api_host(), latest, API_JSON, 1 << 20, status, &body)) {
         err = L"couldn't reach GitHub";
         return false;
     }
@@ -294,7 +337,16 @@ bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
         err = L"GitHub's answer named no version";
         return false;
     }
-    if (notes) *notes = release_notes(body, 4096);
+    if (notes) { // what changed since this build: the CHANGELOG at that tag, as the Patch notes page shows it
+        std::string md;
+        DWORD st = 0;
+        if (update_newer(t, installed) && http_get(api_host(), changelog_path(t), API_RAW, 1 << 20, st, &md) &&
+            st == 200)
+            *notes = changelog_notes(md, installed, t, kChangelogBytes);
+        update_log(L"notes: %ls (CHANGELOG.md: status %d, %d bytes)",
+                   notes->empty() ? L"the release's" : L"the CHANGELOG's", (int)st, (int)md.size());
+        if (notes->empty()) *notes = release_notes(body, 4096); // none for this tag: the release's own
+    }
     tag = t;
     return true;
 }
@@ -389,10 +441,14 @@ bool update_cleanup(const std::wstring& dir) {
             if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) || n.size() <= 4 ||
                 _wcsicmp(n.c_str() + n.size() - 4, L".old") != 0 || !allowed(sub + n.substr(0, n.size() - 4)))
                 continue;
-            // an install cut off between its two renames: the .old file is the only copy, so it goes back
+            // an install cut off between its two renames: the .old file is the only copy, so it goes back; so
+            // does one whose new program file is not whole (a power cut before Windows wrote it)
             const std::wstring p = dir + sub + n, target = p.substr(0, p.size() - 4);
-            if (!exists(target)) {
-                if (!MoveFileExW(p.c_str(), target.c_str(), 0)) clean = false;
+            const bool broken = exists(target) && is_program(target) && !starts_mz(target, true) && starts_mz(p, false);
+            if (!exists(target) || broken) {
+                if (broken) writable(target);
+                if (!MoveFileExW(p.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    clean = false;
             } else {
                 writable(p);
                 if (!DeleteFileW(p.c_str())) clean = false;

@@ -436,24 +436,35 @@ static void wait_until(long long t) {
 // The game's vblank rate (59.84 Hz) is a little off a 60 Hz screen's (or 120, 240): by its own clock one frame in
 // about 380 stays up for two refreshes. With vsync, offline, the game follows the screen instead (0.27% faster
 // on a 60.00 Hz screen) and the sound is played that much faster with it (platform_pace_ratio). Online every
-// machine keeps the game's own rate. TB_PACE_LOCK=0 (test harness): never.
+// machine runs at the same rate: the input referee's clock (59.94 Hz, its tick) when the session has one, so
+// that no machine falls a frame behind it every ~600 (a frame caught up: a picture not shown), else the game's
+// own rate. TB_PACE_LOCK=0 (test harness): the screen is never followed.
+static bool s_follow; // pace_hz follows the screen
 static double pace_hz() {
     const double game = (double)CPU_HZ / (double)CYCLES_PER_FRAME;
     static const bool off = getenv("TB_PACE_LOCK") && !atoi(getenv("TB_PACE_LOCK"));
     double hz = game;
-    if (!off && !netplay_active() && settings_vsync(g_settings)) {
+    const double ref = netplay_ref_hz();
+    s_follow = false;
+    if (ref > 0) hz = ref;
+    else if (!off && !netplay_active() && settings_vsync(g_settings)) {
         const double screen = platform_refresh_exact(); // 0: no window on a screen
         const double n = std::round(screen / game);     // refreshes per vblank
-        if (n >= 1 && std::fabs(screen / n / game - 1.0) < 0.005) hz = screen / n;
+        if (n >= 1 && std::fabs(screen / n / game - 1.0) < 0.005) hz = screen / n, s_follow = true;
     }
     static double last = 0; // the emulation thread only: the pacing and the sound push (platform_pace_ratio)
     if (hz != last) {
         last = hz;
-        plog("pace: %.4f Hz (%s)\n", hz, hz == game ? "the game's own rate" : "following the screen");
+        plog("pace: %.4f Hz (%s)\n", hz,
+             s_follow ? "following the screen" : ref > 0 ? "the input referee's clock" : "the game's own rate");
     }
     return hz;
 }
 double platform_pace_ratio() { return pace_hz() / ((double)CPU_HZ / (double)CYCLES_PER_FRAME); }
+bool platform_follows_screen() {
+    pace_hz();
+    return s_follow;
+}
 
 // Following the screen, nothing drifts any more: the game stays wherever it happens to be between two refreshes
 // (and the two clocks still differ by some parts per million). So the phase is held by hand, from `block`, the
@@ -489,7 +500,7 @@ void platform_frame_pace() {
     if (s_fast) { s_next = plat_ticks(); return; }
     double hz = pace_hz();
     s_next += (long long)(s_freq / hz);
-    if (hz != (double)CPU_HZ / (double)CYCLES_PER_FRAME) s_next = pace_phase(s_next, block, (long long)(s_freq / hz));
+    if (s_follow) s_next = pace_phase(s_next, block, (long long)(s_freq / hz));
     long long now = plat_ticks();
     if (now > s_next + s_freq / 10) { s_next = now; return; } // fell behind
     wait_until(s_next);
@@ -530,7 +541,15 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
     const long long gap = s_freq / cap;
     static long long next_free = 0;  // earliest time for the next present (timed); carries over between vblanks
     static long long prev_shown = 0; // with vsync: the refresh that puts up the previous frame
+    // Online the game keeps the referee's rate (59.94 Hz), a little under a 60 Hz screen's. Pictures at the screen's
+    // rate keep its queue full: every present then waits for a refresh, a frame that ends up behind stays
+    // behind, and the input referee catches it up (a frame not shown). At most as many pictures a vblank as
+    // the screen has whole refreshes in one leaves it a free refresh now and then. Only for screens at about a
+    // whole multiple of that rate (60, 120, 240 Hz); at others (144 Hz) it did not help and costs smoothness.
+    const double per_vbl = hz / vhz; // refreshes per vblank
+    const int most = vs && netplay_active() && per_vbl - std::floor(per_vbl) < 0.1 ? std::max(1, (int)per_vbl) : 0;
     for (int shown_n = 0;;) {
+        if (most && shown_n >= most) break;
         now = plat_ticks();
         const long long at = timed ? std::max(next_free, now) : now;
         // with vsync a present waits until the frame before it is up. One that would still be waiting (or not yet

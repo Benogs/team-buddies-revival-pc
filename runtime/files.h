@@ -65,6 +65,14 @@ enum { MOVE_DURABLE = 1, MOVE_ANY_VOLUME = 2 };
 // MOVE_ANY_VOLUME: copies when the two are on different drives
 inline bool file_move(const std::string& from, const std::string& to, int flags = 0) {
 #ifdef _WIN32
+    if (flags & MOVE_DURABLE) { // the data first: MOVEFILE_WRITE_THROUGH covers only the rename
+        HANDLE h = CreateFileA(from.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            FlushFileBuffers(h);
+            CloseHandle(h);
+        }
+    }
     DWORD f = MOVEFILE_REPLACE_EXISTING | (flags & MOVE_DURABLE ? MOVEFILE_WRITE_THROUGH : 0) | (flags & MOVE_ANY_VOLUME ? MOVEFILE_COPY_ALLOWED : 0);
     return MoveFileExA(from.c_str(), to.c_str(), f) != 0;
 #else

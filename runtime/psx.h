@@ -272,7 +272,8 @@ void platform_shutdown();
 bool platform_pump();                // false when the user closed the window
 int platform_refresh_hz();            // the monitor the window is on
 double platform_refresh_exact();    // the same, not rounded; 0 when the game has no window on a screen
-double platform_pace_ratio();       // the game follows the screen: this much faster than its own rate (1 = not)
+double platform_pace_ratio();       // this much faster than the game's own rate: following the screen, or online
+bool platform_follows_screen();     // offline with vsync: the game runs at the screen's rate (pace_hz)
 void platform_present_unlocked(int fps, bool (*draw)(double frac)); // frames between vblanks, then pacing (interp.cpp)
 void platform_frame_pace();
 void platform_pace_shift(int us);
@@ -341,13 +342,15 @@ int gamepad_poll(int first_player); // returns the InputDevice family used this 
 int gamepad_first_family();
 const std::vector<u8>& card_image(int slot);
 void card_replace(int slot, const u8* data128k);
+bool card_borrowed(); // this run plays on the host's cards (an online client): what it saves is not kept
 
 // ------------------------------------------------------------------ online play (netplay.cpp)
 bool netplay_start(int argc, char** argv, const std::vector<u8>& exe); // --host / --join ...: opens the waiting room (true)
 bool netplay_active();
 // the ping chip (display only): this machine's round trip to each other player of the session, in ms (-1 not
 // known: no answer yet, or an older build), renewed about once a second. via: 0 direct, 1 through the host,
-// 2 through the server's relay. stall: this machine just waited for that player's input. Any thread.
+// 2 through the server's relay. stall: this machine just waited for that player's input. there: a line on the
+// chip (not for a player whose build never answered the ping). Any thread.
 struct PingInfo {
     int players = 0, me = 0;
     int ms[6] = {-1, -1, -1, -1, -1, -1};
@@ -356,6 +359,7 @@ struct PingInfo {
 };
 PingInfo netplay_pings();
 bool netplay_rushing();       // a frame run to catch up with the input referee: unpaced
+double netplay_ref_hz();      // the input referee's clock in Hz (its tick), 0 without one: online pacing
 bool netplay_warping();       // a session's first frames: run unseen, unpaced and silent up to BATTLE SELECT
 void netplay_log_stats();     // log_level 2, with the speed line: the waits for the other players' inputs
 void netplay_machine_reset(); // during the soft reset: a session starting gets its settings, cards and inputs
@@ -429,7 +433,8 @@ RoomListInfo netplay_rooms();    // the last answer, any time
 // the ONLINE box of the main menu and its screen (online_menu.cpp)
 void online_menu_frame(CPU* c);             // rt_call: DrawOTag of the flip (ra 0x8001C204), the frame's list linked
 bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
-void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape)
+void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape, 22 paste)
+std::string platform_clipboard_text();      // the clipboard's text (pasted into the host address); "" if none
 void online_menu_test_input(int frame);     // TB_TEXT (test harness)
 // in a session: BATTLE SELECT (player 1 picks, NEXT), then TEAM SELECT as the waiting room (colours, ready, start)
 void online_flow_pre(CPU* c);               // rt_call: before the menus' frame (f_MNU_800C35B4)
@@ -439,6 +444,9 @@ bool online_flow_idle();                    // not in the menus it runs (the boo
 bool online_flow_at_battle();               // BATTLE SELECT was reached
 bool online_flow_party();                   // in BATTLE SELECT or TEAM SELECT of a session (not starting the battle)
 int online_team_player(int team, int players); // the player of a battle's team (-1: none), players in the session
+bool online_team_cpu(int team);             // one of the screen's teams that the flow made a computer team
+bool online_bots();                         // the host has the computer teams on (TEAM SELECT's SQUARE)
+int online_player_view(int player);         // the view of a session's player in this battle
 void online_series_menus();                 // online_view.cpp: the menus run in a session (a battle's result is due)
 const int FLOW_PLAYERS = 6;                 // players of a session at most
 // the reason in the bye of every machine that leaves because player 1 disbanded the party

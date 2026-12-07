@@ -5,9 +5,11 @@
 #include <string>
 
 // the latest release's tag ("v0.3.0"; "" if nothing is released yet); false with the reason in err if GitHub
-// could not be asked. notes: that release's notes as plain text for the launcher's pop-up (UTF-8, at most 4 KB,
-// "" if it has none; upd::release_notes)
-bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes = nullptr);
+// could not be asked. notes: what changed, as plain text for the launcher's pop-up (UTF-8, at most 8 KB): for a tag
+// newer than installed (this build's version), the CHANGELOG.md sections since installed at that tag
+// (upd::changelog_notes); else, or if that is not there, the release's notes (upd::release_notes); "" if none
+bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes = nullptr,
+                   const std::wstring& installed = L"");
 // version a newer than b? ("v0.12.3" vs "0.12.2"; numbers only, a suffix such as "-rc1" is ignored)
 bool update_newer(const std::wstring& a, const std::wstring& b);
 

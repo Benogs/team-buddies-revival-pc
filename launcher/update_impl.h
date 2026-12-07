@@ -25,4 +25,13 @@ std::string changelog_version(const std::string& text);
 // invisible characters (zero-width, direction marks) too; at most max_bytes of UTF-8, cut at a line and ended with
 // an ellipsis line. "" if there are none. The text is still untrusted: it is only ever drawn as text.
 std::string release_notes(const std::string& json, size_t max_bytes);
+// what changed up to release tag, from that release's CHANGELOG.md (markdown, as the repository has it at the tag),
+// for the pop-up: each "## x.y.z" section newer than installed, up to and including tag's, newest first, as the
+// Patch notes page shows them ("## " version headings, the rest as release_notes makes it). "" if tag's own
+// section is missing (show the release's notes then). installed unknown (""): tag's section only.
+std::string changelog_notes(const std::string& md, const std::wstring& installed, const std::wstring& tag,
+                            size_t max_bytes);
+// the API path of CHANGELOG.md at tag (a valid_tag); GET it with the raw media type for the file itself
+std::wstring changelog_path(const std::wstring& tag);
+const size_t kChangelogBytes = 8192; // of changelog_notes for the pop-up: room for a few versions
 } // namespace upd

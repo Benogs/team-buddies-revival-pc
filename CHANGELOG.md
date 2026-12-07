@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Computer teams online.
+
+### Changed
+- Update pop-up shows the patch notes for every version since yours.
+- Less slowdown: the emulated CPU is twice as fast by default.
+- Online: no more tiny skip every 10 seconds.
+- Online: smoother on a jittery connection.
+- Online: fewer skipped frames with frame_rate monitor.
+- Online: the radar only shows your own base.
+- Online: the 3+ player HUD looks like the 2-player one.
+- Online: no more stuck "--" ping for players on an older version.
+
+### Fixed
+- Settings files with a byte order mark keep their first line.
+- Saves survive locked files, crashes and power cuts.
+- Unplugging a controller no longer swaps the other players' characters.
+- Online: a PC that's slow to start a match doesn't drop out anymore.
+- Online: the game tells you saves aren't kept once a session ends.
+- Online: room codes are quicker to enter with a pad, and Ctrl+V pastes.
+- Online: slow connections don't get flooded with memory card requests.
+- Online: dropped players are told why, and an expired room says so.
+- UPnP port entries run out by themselves if the game crashes.
+- Windows: sharp on scaled screens.
+- Windows: game folders with non-Latin letters work.
+- Windows: V-Sync keeps the monitor's exact pace, no doubled frames.
+- Windows: a driver reset while resizing shows a message instead of crashing.
+- Windows: online ping is measured to the millisecond.
+- Windows: updates survive a power cut.
+
 ## 0.9.0 - 2026-12-05
 
 ### Added

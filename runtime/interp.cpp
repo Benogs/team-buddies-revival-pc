@@ -792,13 +792,13 @@ int target_fps() {
 }
 
 // One picture per vblank only fits the screen when the game follows it. When it does not (online, or a screen the
-// game cannot follow), 59.84 vblanks/s against 60 refreshes shows one picture in ~375 for two refreshes: a hitch
-// every ~6 s. With V-Sync at the screen's own rate each refresh then gets the moment it is shown instead (the
-// unlocked path at the refresh rate). TB_DRIFT_BLEND=0: the old way (test harness).
+// game cannot follow), 59.84 vblanks/s (online 59.94) against 60 refreshes shows one picture in ~375 (~1000) for
+// two refreshes: a hitch every ~6 s (~17 s). With V-Sync at the screen's own rate each refresh then gets the
+// moment it is shown instead (the unlocked path at the refresh rate). TB_DRIFT_BLEND=0: the old way (test harness).
 static bool drift_blend(int fps) {
     static const bool off = getenv("TB_DRIFT_BLEND") && !atoi(getenv("TB_DRIFT_BLEND"));
     return !off && settings_vsync(g_settings) && fps == platform_refresh_hz() && platform_refresh_exact() > 0 &&
-           platform_pace_ratio() == 1.0;
+           !platform_follows_screen();
 }
 
 // The picture for the moment `frac` of the way from the previous vblank to this one (below 0 when it is shown

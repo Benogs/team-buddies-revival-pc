@@ -56,7 +56,7 @@ struct Settings {
                                       // -1 = no limit, 0 = off
     bool ai_disk_cache_clear = false; // true: aicache/ emptied once at start (then saved as false)
     bool true_color = true;    // skip 15-bit dithering in the hardware renderer
-    double cpu_cpi = 2.0;      // emulated CPU cycles per instruction (lower = faster CPU)
+    double cpu_cpi = 1.0;      // emulated CPU cycles per instruction (lower = faster CPU; 2.0 = the original)
     int volume = 100;          // percent, up to 200: above 100 is louder than the original (peaks softened)
     bool smooth_sound = true;  // cubic instead of linear sample interpolation, for the speakers only (spu.cpp)
     bool multitap = false;     // emulate a multitap in port 1 (4 players)

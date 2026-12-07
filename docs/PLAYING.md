@@ -41,15 +41,20 @@ The launcher's Settings page writes these; the file can also be edited by hand.
 | `show_fps` | `true` / `false`: an FPS counter in the top-left corner (Shift+F10), one small line like `VULKAN 144FPS 6.94MS RAM 718MB`: what draws the picture (`DX11`, `VULKAN` or `SOFTWARE`), the frames shown per second (in-between frames included), the time one frame takes and the game's memory; `GPU` (its time for a frame) and `VRAM` where the system reports them |
 | `show_ping` | `true` / `false`: online, the other players' ping in the top-right corner (see Online play) |
 | `frame_rate` | `original` (gameplay runs at 30), a rate such as `60`, `120`, `144`, `240` (up to 500), or `monitor` (its refresh rate): in-between frames are drawn, the game keeps its speed; with `vsync` at most the monitor's rate (hardware renderer, F10) |
+| `frame_rate_low_latency` | `true`: with in-between frames, the picture one refresh less behind (default `false`) |
 | `aspect` | `4:3`, `16:9`, `wide` (the window's shape), `stretch`, `pixels` (whole-number scaling) |
 | `widescreen_hack` | widens the 3D view (to 16:9, or to the window's shape with `aspect = wide`); use it with `aspect = 16:9` or `wide`: with `stretch` in a 4:3 window the 3D looks squeezed |
-| `texture_filtering` | `off` (original texels), `bilinear` (small sprites such as text stay sharp), `xbr` (pixel art redrawn with smooth edges; heavy above 4x resolution) (F7) |
+| `widescreen_2d` | with `widescreen_hack`: screens without 3D stay 4:3, the HUD keeps its width (default `true`) |
+| `pgxp` | steadier 3D: corners between pixels, textures in perspective (default `true`; hardware renderer) |
+| `texture_filtering` | `off` (original texels), `bilinear` (small sprites such as text stay sharp), `xbr` (pixel art redrawn with smooth edges; heavy above 4x resolution), `ai` (`xbr`, and menus, pictures and sprites redrawn by a small neural network on the CPU; `xbr` until each one is ready) (F7) |
+| `xbr_cache_mb` | MB of video memory keeping what `xbr`/`ai` redrew (default `64`; `0` = off, `ai` works as `xbr`) |
 | `ai_disk_cache_mb` | MB of disk for the pictures `texture_filtering = ai` has redrawn, kept in `aicache\` so they show at once next time (default `-1` = no limit, it only stops when the disk has under 1 GB free; a number = at most that many MB; `0` = off). Deleting the folder is safe; the launcher's Graphics tab shows its size and empties it (Clear) |
 | `ai_disk_cache_clear` | `true`: the game empties `aicache\` once when it starts, then sets this back to `false` |
 | `hd_text` | the game's letters and HUD numbers redrawn from smooth high-resolution reconstructions (default `true`; hardware renderer) |
+| `fmv_filter` | `sharp`: movies deblocked and scaled with sharp edges (default), or `off` (hardware renderer) |
 | `true_color` | render without the PS1's 15-bit dithering |
 | `smooth_output` | bilinear filtering of the final image |
-| `cpu_cycles_per_instruction` | 2.0 = original speed, lower = faster CPU (less slowdown) |
+| `cpu_cycles_per_instruction` | 1.0 = default (less slowdown), 2.0 = original speed, lower = faster CPU |
 | `multitap` | emulate a multitap on port 1 (4 players) |
 | `volume` | 0–200 (percent): 100 is the original loudness; above it is louder, with the loudest peaks rounded off instead of crackling |
 | `vibration` | controller rumble |
@@ -126,6 +131,8 @@ seconds.
   save is not changed).
 - *Team Select*: everyone picks a colour (left/right) and presses *READY*. There are no strength stars: every team
   plays at full strength. When everyone is ready, player 1 presses *START*; *BACK* returns to Battle Select.
+  With 2 or 3 players, player 1's Square fills the empty slots with computer teams (or empties them again).
+  A player who leaves turns into a computer team from the next battle.
 - Triangle in Battle Select or Team Select opens the party menu: *LEAVE* takes you back to the online menu while
   the others play on; for player 1 it is *DISBAND*, which ends the party for everyone.
 - The host's analog stick setting counts for everyone.
@@ -140,12 +147,12 @@ seconds.
   5 and 6 have their own colours, every map gets two more bases with a house and flag, and every team can have
   up to four buddies. Six Death Match maps (Quarrelsome Quarry to Temple Tantrum) get a reshaped version, and
   Battle Hill gets four more bases around the middle.
-- Battle Hill with 3 or more players has its bases further apart than the original, which was made for 2.
-  With 2 players it is the original map.
+- Battle Hill with 3 or more teams has its bases further apart than the original, which was made for 2.
+  With 2 teams it is the original map.
 - Four Fords and The Great Flood can be played by 2 to 6 players.
-- Each PC shows only its own player, full screen. The radar map shows the bases and your own buddies, but not
-  the other players' buddies; it is round, and with 3 or more players it sits in the top left corner and turns
-  red while your base is under attack.
+- Each PC shows only its own player, full screen. The radar map shows your own base and buddies, but not the
+  other teams' bases or the other players' buddies; it is round and turns red while your base is under attack.
+  With 3 or more players the HUD looks like the 2-player one.
 
 ### Connections
 
@@ -161,7 +168,8 @@ seconds.
 - While you play, the top-right corner shows your ping to every other player, like `P2  34 MS`, about once a
   second. One slow connection slows everyone, so this shows whose it is. `H` after it: that player reaches you
   through the host; `S`: through the matchmaking server. A line turns orange when the game just had to wait for
-  that player. `--`: not known (yet, or that player has an older version). `show_ping = false` hides it.
+  that player. `--`: not known yet. A player whose version never answers (0.8.1 or older) gets no line.
+  `show_ping = false` hides it.
 - When the game waits over a second for a player, the screen says who it is waiting for.
 - If a player leaves or drops, a short message at the top says so ("Player 3 left", "Player 3 disconnected") and
   the others play on; that player's buddies stand still.

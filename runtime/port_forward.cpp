@@ -52,7 +52,7 @@ namespace {
 const int STEP_MS = 3000;             // per HTTP request and for the SSDP discovery
 const size_t MAX_REPLY = 256 * 1024;
 const int NATPMP_PORT = 5351;         // PCP and NAT-PMP
-const int LEASE_S = 7200;             // PCP / NAT-PMP mapping asked for; renewed at half of what the gateway grants
+const int LEASE_S = 7200;             // mapping asked for (all three); renewed at half of what the gateway grants
 
 #ifdef _WIN32
 typedef SOCKET sock_t;
@@ -523,11 +523,12 @@ std::string port_forward(int port_in, bool add, const std::string& local_ip, int
                             "<NewEnabled>1</NewEnabled><NewPortMappingDescription>Team Buddies online</NewPortMappingDescription>"
                             "<NewLeaseDuration>" + lease + "</NewLeaseDuration>", reply) == 200;
             };
-            // without an end; gateways that take only limited leases (IGD 2) get a day, asked again after half of it
-            const bool forever = map("0");
-            if (forever || map("86400")) {
+            // limited, renewed at half of it, so a crash leaves no mapping for long; old gateways that take only
+            // leases without an end (IGD 1: error 725) get one
+            const bool limited = map(std::to_string(LEASE_S).c_str());
+            if (limited || map("0")) {
                 s_kind = UPNP;
-                if (renew_s && !forever) *renew_s = 43200;
+                if (renew_s && limited) *renew_s = LEASE_S / 2;
                 uint32_t ext = 0;
                 if (soap(s_control, s_type, "GetExternalIPAddress", "", reply) == 200) {
                     in_addr a = {};

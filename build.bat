@@ -54,7 +54,7 @@ rc /nologo /fo "%ROOT%build\game.res" "%ROOT%runtime\game.rc" || exit /b 1
 
 echo === linking
 rem /PDBALTPATH: the exe names only its .pdb file, not the folder it was built in
-link /nologo /DEBUG /PDBALTPATH:%%_PDB%% /OUT:"%ROOT%build\TeamBuddies.exe" /STACK:33554432 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /MANIFEST:EMBED "%ROOT%build\obj\*.obj" "%ROOT%build\gen\*.obj" "%ROOT%build\game.res" "%ROOT%third_party\SDL3\lib\x64\SDL3.lib" || exit /b 1
+link /nologo /DEBUG /PDBALTPATH:%%_PDB%% /OUT:"%ROOT%build\TeamBuddies.exe" /STACK:33554432 /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /MANIFEST:EMBED /MANIFESTINPUT:"%ROOT%runtime\game.manifest" "%ROOT%build\obj\*.obj" "%ROOT%build\gen\*.obj" "%ROOT%build\game.res" "%ROOT%third_party\SDL3\lib\x64\SDL3.lib" || exit /b 1
 rem only when newer: the launcher or the game may have the old one open, and copying over it fails
 xcopy /d /y /q "%ROOT%third_party\SDL3\lib\x64\SDL3.dll" "%ROOT%build\" >nul || exit /b 1
 echo === done: %ROOT%build\TeamBuddies.exe

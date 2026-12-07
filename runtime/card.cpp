@@ -14,6 +14,7 @@
 #include <map>
 #include <set>
 #include "files.h"
+#include "platform_common.h"
 
 static const char* const kGameCode = "SLUS-00869";
 static const int FRAME = 128, BLOCK = 8192, CARD_SIZE = 128 * 1024, SYNC_DELAY = 30; // vblanks
@@ -162,9 +163,20 @@ static bool write_atomic(const std::string& p, const std::vector<u8>& data) {
     return file_move(tmp, p, MOVE_DURABLE);
 }
 
-static void to_backup(const std::string& dir, const std::string& file) {
+static bool to_backup(const std::string& dir, const std::string& file) {
     make_dirs(dir + PATH_SEP "backup");
-    file_move(dir + PATH_SEP + file, dir + PATH_SEP "backup" PATH_SEP + file, MOVE_ANY_VOLUME);
+    return file_move(dir + PATH_SEP + file, dir + PATH_SEP "backup" PATH_SEP + file, MOVE_ANY_VOLUME);
+}
+
+// a save that could not be written (a locked file, a full disk): in the log and on screen
+static void save_failed(int s, const char* what, const std::string& path) {
+    plog("card %d: %s %s\n", s + 1, what, path.c_str());
+    notice_show("Could not save to the memory card.\nThe log says which file.", 8);
+}
+
+// a whole save as the game writes it: 1 to 15 blocks, the first starting with the title frame ("SC")
+static bool save_ok(const std::vector<u8>& d) {
+    return !d.empty() && d.size() % BLOCK == 0 && d.size() <= 15u * BLOCK && d[0] == 'S' && d[1] == 'C';
 }
 
 // card image -> files: changed saves rewritten, saves the game deleted moved to backup
@@ -184,20 +196,29 @@ static void sync(int s) {
         bool had = read_file(path, old);
         if (had && old == v.data) continue;
         if (had) {
-            // keep the previous version: new data goes to a temp file first, then the swap
+            // keep the previous version: new data goes to a temp file first, then the swap. A failed swap brings
+            // the old file back (the new one stays in <file>.new); a crash in between leaves <file>.new too, and
+            // the next start finishes the swap (load).
             std::string tmp = path + ".new";
-            if (!write_atomic(tmp, v.data)) { plog("card %d: cannot write %s\n", s + 1, path.c_str()); continue; }
-            to_backup(sl.dir, file);
-            file_move(tmp, path, MOVE_DURABLE);
+            if (!write_atomic(tmp, v.data)) { save_failed(s, "cannot write", path); continue; }
+            const bool kept = to_backup(sl.dir, file);
+            if (!file_move(tmp, path, MOVE_DURABLE)) {
+                if (kept) file_move(sl.dir + PATH_SEP "backup" PATH_SEP + file, path, MOVE_ANY_VOLUME | MOVE_DURABLE);
+                save_failed(s, "cannot replace", path);
+                continue;
+            }
         } else if (!write_atomic(path, v.data)) {
-            plog("card %d: cannot write %s\n", s + 1, path.c_str());
+            save_failed(s, "cannot write", path);
             continue;
+        } else {
+            file_delete(path + ".new"); // an older version a failed swap left: not to be finished at the next start
         }
         plog("card %d: saved %s (%d blocks)\n", s + 1, v.name.c_str(), (int)(v.data.size() / BLOCK));
     }
     for (const std::string& n : sl.files)
         if (!now.count(n) && !bad.count(n)) {
             to_backup(sl.dir, encode(n) + ".bin");
+            file_delete(sl.dir + PATH_SEP + encode(n) + ".bin.new");
             plog("card %d: %s deleted by the game (moved to backup)\n", s + 1, n.c_str());
         }
     now.insert(bad.begin(), bad.end());
@@ -207,12 +228,25 @@ static void sync(int s) {
 // files -> card image (sorted by name, so the layout is the same every run)
 static void load(int s) {
     Slot& sl = s_slot[s];
+    // a save whose swap was interrupted (a crash, a power cut, a failed rename): <file>.new is its new version,
+    // complete (written through a temp file of its own), so the swap is finished now
+    for (const std::string& n : list_files(sl.dir, ".new")) {
+        if (n.size() <= 8 || n.compare(n.size() - 8, 8, ".bin.new") != 0) continue;
+        const std::string file = n.substr(0, n.size() - 4), path = sl.dir + PATH_SEP + file;
+        if (file_exists(path)) to_backup(sl.dir, file);
+        if (file_move(path + ".new", path, MOVE_DURABLE)) plog("card %d: finished saving %s\n", s + 1, file.c_str());
+    }
     std::vector<Save> saves;
     for (const std::string& file : list_files(sl.dir, ".bin")) {
         std::string name = decode(file.substr(0, file.size() - 4));
         Save v;
         v.name = name;
         if (name.empty() || name.size() > 20 || !read_file(sl.dir + PATH_SEP + file, v.data)) continue;
+        std::vector<u8> prev; // damaged (a power cut can leave a file of zeros): its previous version, if whole
+        if (!save_ok(v.data) && read_file(sl.dir + PATH_SEP "backup" PATH_SEP + file, prev) && save_ok(prev)) {
+            plog("card %d: %s is damaged, its previous version (backup) is used\n", s + 1, file.c_str());
+            v.data = std::move(prev);
+        }
         if (v.data.empty() || v.data.size() % BLOCK || v.data.size() > 15u * BLOCK) {
             plog("card %d: %s is not a save (size %u), ignored\n", s + 1, file.c_str(), (unsigned)v.data.size());
             continue;
@@ -304,9 +338,12 @@ bool card_write_frame(int slot, int frame, const u8* in) {
 }
 
 // online play: the host's cards are copied to the client and used there in memory only
+static bool s_borrowed = false;
+bool card_borrowed() { return s_borrowed; }
 const std::vector<u8>& card_image(int slot) { return s_slot[slot].img; }
 void card_replace(int slot, const u8* data) {
     Slot& sl = s_slot[slot];
+    s_borrowed = true;
     sl.img.assign(data, data + CARD_SIZE);
     sl.dir.clear(); // never written back over the client's own saves
     sl.legacy.clear();

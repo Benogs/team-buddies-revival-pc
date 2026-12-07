@@ -545,7 +545,7 @@ struct D3DRenderer : HwRenderer {
         while (done < batch.size()) {
             size_t n = std::min(batch.size() - done, (size_t)(VB_SIZE / 6 * 6)); // whole triangles
             D3D11_MAPPED_SUBRESOURCE m;
-            ctx->Map(vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+            if (FAILED(ctx->Map(vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break; // device lost: Present says so
             memcpy(m.pData, batch.data() + done, n * sizeof(HwVertex));
             ctx->Unmap(vb, 0);
             static const float factors[4] = {0.5f, 1.0f, 1.0f, 0.25f};

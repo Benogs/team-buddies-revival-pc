@@ -381,7 +381,7 @@ static std::wstring s_worker_tag, s_worker_err; // a worker's answer, written be
 static UpdateProgress s_progress;
 static bool s_update_quiet;  // the check at start: offline is no news, only a check the player asked for says so
 static bool s_update_auto;   // test harness (TB_UPDATE_AUTO): install what the check finds, then close
-static std::string s_worker_notes;  // the check's release notes (plain text, UTF-8), as s_worker_tag
+static std::string s_worker_notes;  // the check's notes (the CHANGELOG's, else the release's; UTF-8), as s_worker_tag
 static std::wstring s_update_notes; // the newer release's notes, for the pop-up ("" if GitHub had none)
 static void update_dialog_open();   // the pop-up the check at start opens (drawn further down)
 static int s_cleanup_tries;  // after an update: the old launcher may still be closing, its files go a moment later
@@ -390,7 +390,8 @@ static int run_check() {
     std::wstring tag, err;
     std::string notes;
     int result = UPD_FAILED;
-    if (update_latest(tag, err, &notes)) result = !tag.empty() && update_newer(tag, s_version) ? UPD_AVAILABLE : UPD_LATEST;
+    if (update_latest(tag, err, &notes, s_version))
+        result = !tag.empty() && update_newer(tag, s_version) ? UPD_AVAILABLE : UPD_LATEST;
     s_worker_tag = tag;
     s_worker_err = err;
     s_worker_notes = notes;
@@ -1393,8 +1394,12 @@ static void update_dialog_open() {
     s_dlg_since = SDL_GetTicks();
     s_dlg_notes.clear();
     parse_notes(s_update_notes, s_dlg_notes, false);
-    // a first heading that only names the version ("## 0.4.0 - 2026-12-01") says what the pop-up already does
-    if (!s_dlg_notes.empty() && s_dlg_notes[0].kind == 1 && !s_update_tag.empty() &&
+    // a first heading that only names the version ("## 0.4.0 - 2026-12-01") says what the pop-up already does;
+    // the CHANGELOG's version headings stay when there are several (0.8.1 and 0.9.0 for a player on 0.8.0)
+    int versions = 0;
+    for (const NoteLine& n : s_dlg_notes) versions += n.kind == 0;
+    if (!s_dlg_notes.empty() && (s_dlg_notes[0].kind == 1 || (s_dlg_notes[0].kind == 0 && versions == 1)) &&
+        !s_update_tag.empty() &&
         (s_dlg_notes[0].text.rfind(s_update_tag, 0) == 0 || s_dlg_notes[0].text.rfind(L"v" + s_update_tag, 0) == 0))
         s_dlg_notes.erase(s_dlg_notes.begin());
     s_cap_action = -1; // a key slot waiting on the Buttons tab gives way (Esc is the pop-up's)
@@ -1626,6 +1631,22 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     s_update_notes.clear();
     update_dialog_open();
     ui::snapshot(dir + L"launcher_update_dialog_plain.png", draw, 3);
+    // the CHANGELOG at the release's tag: the versions since this one (9.9.7 here), Unreleased left out
+    const std::wstring had = s_version;
+    s_version = L"9.9.7";
+    const std::string changelog =
+        "# Changelog\r\n\r\n## Unreleased\r\n\r\n### Added\r\n- Not out yet.\r\n\r\n"
+        "## 9.9.9 - 2026-12-01\r\n\r\n### Added\r\n- **Four Fords**, a new Death Match map: four islands and two "
+        "streams.\r\n- Custom buttons: any key or controller button on each `PlayStation` button.\r\n\r\n"
+        "### Fixed\r\n- Online: the radar map is back, without the other players' buddies.\r\n\r\n"
+        "## 9.9.8 - 2026-11-28\r\n\r\n### Fixed\r\n- The launcher asks when a new version is out.\r\n"
+        "- Capture with 5 or 6 players online.\r\n\r\n"
+        "## 9.9.7 - 2026-11-25\r\n\r\n### Added\r\n- Installed already: not shown.\r\n";
+    s_update_notes =
+        plat::from_utf8(upd::changelog_notes(changelog, s_version, s_update_raw_tag, upd::kChangelogBytes));
+    update_dialog_open();
+    ui::snapshot(dir + L"launcher_update_dialog_changelog.png", draw, 3);
+    s_version = had;
     dlg_close();
     s_update_raw_tag.clear();
     s_update_notes.clear();

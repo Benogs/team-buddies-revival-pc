@@ -9,15 +9,18 @@
 //   2. The port leaves out the primitives of the other players' views. Which primitives belong to a view is known
 //      from where the game put them: the primitive buffer's write position before and after the view's two build
 //      functions. This never touches emulated memory; the machines differ only in what they draw.
-//   3. The radar stays, without the other players' units (online_radar_mark): nobody sees where the others are,
-//      but everyone sees the map, the bases and their own team. With 3 or more players it moves to a corner, is
-//      drawn as a circle and turns red while this player's base is under attack (radar_move). Also drawing only.
+//   3. The radar stays, without the other players' units and the other teams' bases (online_radar_mark): nobody
+//      sees where the others are, but everyone sees the map, their own base and their own team. With 3 or more
+//      players it moves to a corner, is drawn as a circle and turns red while this player's base is under attack
+//      (radar_move). With 3 or more players the rest of the HUD is drawn like the 2-player one too (hud_2p). Also
+//      drawing only.
 //   4. Building views 3 and 4 takes no emulated time (view_build_begin): with them a step of the match took longer
 //      than its 2 vblanks, so matches of 4 ran in slow motion. No event runs inside such a build; when it is done the
 //      clock is put back. Every machine does this alike (part of the online protocol, netplay.cpp PROTO).
 // Offline nothing changes: without a session the layout and the clock are left alone and no primitive is left out.
 #include "psx.h"
 #include "platform_common.h"
+#include "rec.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -53,7 +56,10 @@ int s_timer_from, s_timer_x; // where the shared match timer sits with 2+ player
 // The radar. The marks of the other players' units are left out, found like the views: the primitive buffer's write
 // position when the game's mark function starts and when it returns (online_radar_mark), for the calls from the
 // loops over the units (2 players: one circle per view, ENG 80089240; 3 or more: one rectangle for all, ENG
-// 80089C50). Everything else on it stays: bases, crates, Capture's neutral units, this player's team.
+// 80089C50). The other teams' bases (the computer teams' too) are left out the same way, for the calls from the
+// loops over the bases in the same functions; those pass a copy of the base's position, so the base is found by
+// it (base_team). Everything else on it stays: this player's base, crates, Capture's neutral units, this
+// player's team.
 // The rectangle sits in the middle of the screen, where the views met; online it goes to the top left corner. It is
 // found by its background, then the marks drawn on it after that in the same list move with it.
 struct Box { int x0, y0, x1, y1; };
@@ -61,7 +67,7 @@ Box s_radar;
 bool s_radar_on;
 bool s_rect;      // the radar found in this list is the rectangle
 struct Span { u32 lo, hi; };
-Span s_hide[128]; // primitives of the other players' units' marks, since the last list that drew some of them
+Span s_hide[128]; // primitives of the marks left out, since the last list that drew some of them
 Span s_menu[8];   // the online menus: the other players' dialogs (every machine builds all of them), for the next list
 int s_menus;
 bool s_menu_list; // the list going out is the menus'
@@ -69,8 +75,10 @@ int s_hides;
 u32 s_mark_lo;    // where the open mark began (s_mark_open: it is one to leave out)
 bool s_mark_open;
 const u32 UNIT_MARK_2P = 0x8008960C, UNIT_MARK_3P = 0x80089D0C; // where the unit loops' calls return to
+const u32 BASE_MARK_2P = 0x80089A64, BASE_MARK_2P_B = 0x80089A8C, BASE_MARK_3P = 0x80089FC0; // the base loops'
+const u32 BASES = 0x801166A0, BASE_N = 0x8011669C, BASE_SIZE = 328;
 const u32 TEAMS = 0x800BAC58, TEAM_SIZE = 228, PLAYER_TEAMS = 0x800BDFBC, NOW = 0x800BDF9C;
-const int RADAR_X = 8, RADAR_Y = 14; // the circle's top left corner online: clear of the FPS counter's chip
+const int RADAR_X = 70, RADAR_Y = 25, RADAR_W = 128, RADAR_H = 64; // online: the 2-player circle's box
 
 inline u32 rd32(u32 a) { u32 v; memcpy(&v, g_ram + (a & 0x1FFFFC), 4); return v; }
 inline u32 rd16(u32 a) { u16 v; memcpy(&v, g_ram + (a & 0x1FFFFE), 2); return v; }
@@ -176,10 +184,11 @@ bool radar_part(u32 addr, const u32* w, u32 n) {
     return false;
 }
 
-// The rectangle radar (3 or more players) is drawn as a circle in the top left corner, like the 2-player one, red
-// while this player's base is under attack. The game's rectangle is left out and a fan of see-through triangles goes
-// to the GPU in its place (same colour, same blend); the marks keep their size and move toward the middle, so that the
-// rectangle's corners fit in the circle. Only what is drawn changes. Returns whether the packet is a part of the radar.
+// The rectangle radar (3 or more players) is drawn as a circle where the 2-player one is, of its size, red while this
+// player's base is under attack. The game's rectangle is left out and a fan of see-through triangles goes to the GPU
+// in its place (same colour, same blend); the marks keep their size (a base gets the 2-player one) and move toward the
+// middle, so that the rectangle's corners fit in the circle. Only what is drawn changes. Returns whether the packet
+// is a part of the radar.
 const int RADAR_FAN = 48;      // triangles of the circle
 float s_ox, s_oy, s_nx, s_ny;  // the rectangle's middle, the circle's middle
 float s_k = 1;                 // the marks' distance from the middle, scaled
@@ -195,7 +204,7 @@ void radar_circle(u32 addr, u32* w) {
     const float a = (float)(s_radar.x1 - s_radar.x0) / 2, b = (float)(s_radar.y1 - s_radar.y0) / 2;
     const float sw = (float)std::max<u32>(rd16(SCREEN_W), 1), sh = (float)std::max<u32>(rd16(SCREEN_H), 1);
     const float px = 4 / sw, py = 3 / sh;       // a 4:3 picture: the size of one unit across and down
-    const float rx = a * 1.08f, ry = rx * px / py;
+    const float rx = (float)RADAR_W / 2, ry = (float)RADAR_H / 2;
     s_ox = (float)(s_radar.x0 + s_radar.x1) / 2, s_oy = (float)(s_radar.y0 + s_radar.y1) / 2;
     s_nx = (float)RADAR_X + rx, s_ny = (float)RADAR_Y + ry;
     s_k = (rx - 3) * px / std::max(hypotf(a * px, b * py), 1e-6f);
@@ -236,6 +245,10 @@ bool radar_move(u32 addr, u32* w, u32 n) {
     const u32 cmd = (w[o] >> 24) & ~2u;
     if (cmd == 0x64 && n - o >= 4) {
         w[o + 1] = placed(w[o + 1], (float)(w[o + 3] & 0xFFFF) / 2, (float)(w[o + 3] >> 16) / 2);
+        if ((w[o + 2] & 0xFFFF) == (120u << 8 | 136) && w[o + 3] == (4u << 16 | 8)) { // a base: 16 x 8, as with 2
+            w[o + 1] = moved(w[o + 1], -4, -2);
+            w[o + 3] = 8u << 16 | 16;
+        }
     } else if (cmd == 0x74 && n - o >= 3) {
         w[o + 1] = placed(w[o + 1], 4, 4);
     } else if (cmd == 0x60 && n >= 3) {
@@ -249,6 +262,106 @@ bool radar_move(u32 addr, u32* w, u32 n) {
         for (u32 k = 1; k <= 3; k++) w[k] = moved(w[k], dx, dy);
     }
     return true;
+}
+
+// With 3 or more players the game draws its small HUD (made for a quarter of the screen). Online, with one view on the
+// whole screen, it is drawn like the 2-player HUD: the capsule top right, the ammo and health pictures twice the size
+// (the same texture), their numbers and the timer in the big digits (in VRAM all the same), the radar as the 2-player
+// circle (radar_circle). Only what is drawn changes.
+const u32 DIGITS_BIG = 0x801630D0, DIGITS_SMALL = 0x80163238; // the HUD's digits, 8 bytes each (u, v, w, h): 1-9, 0, :
+bool s_hud2;          // this list's HUD is drawn the 2-player way
+Box s_icon[4];        // the ammo and health pictures of this list (as the game put them): where their numbers begin
+int s_icons;
+Box s_cap;            // the capsule of this list (as the game put it)
+bool s_cap_on;
+
+inline const u8* glyph(u32 table, int g) { return g_ram + (table & 0x1FFFFF) + g * 8; }
+
+// Are both digit tables there? (small: 10 high on line 22; big: 18 high)
+bool digits_ok() {
+    for (int g = 0; g < 11; g++)
+        if (glyph(DIGITS_SMALL, g)[1] != 22 || glyph(DIGITS_SMALL, g)[3] != 10 || glyph(DIGITS_BIG, g)[3] != 18)
+            return false;
+    return true;
+}
+
+// A digit of the small font: a sprite, after a texture page or not (o: where the sprite begins). Its glyph, or -1.
+int small_digit(const u32* w, u32 n, u32& o) {
+    o = n && w[0] >> 24 == 0xE1 ? 1 : 0;
+    if (n < o + 4 || ((w[o] >> 24) & ~2u) != 0x64 || ((w[o + 2] >> 8) & 0xFF) != 22 || (w[o + 3] >> 16) != 10)
+        return -1;
+    for (int g = 0; g < 11; g++) {
+        const u8* s = glyph(DIGITS_SMALL, g);
+        if (s[0] == (w[o + 2] & 0xFF) && s[2] == (w[o + 3] & 0xFFFF)) return g;
+    }
+    return -1;
+}
+
+// The game draws a number from its right end, a sprite per digit. The digits after the one at addr in the list that
+// lie left of it (x) on its line (y), nearest first.
+struct Digit { int x, w, g; };
+int digits_left(u32 addr, int x, int y, Digit* d, int max) {
+    int k = 0;
+    for (u32 p = rd32(addr) & 0x1FFFFC; k < max && p >= 8 && p < 0x1FFFE0; p = rd32(p) & 0x1FFFFC) {
+        u32 q[5], o;
+        const u32 n = std::min<u32>(rd32(p) >> 24, 5);
+        for (u32 i = 0; i < n; i++) q[i] = rd32(p + 4 + i * 4);
+        const int g = small_digit(q, n, o);
+        if (g < 0) break;
+        const int qx = (s16)q[o + 1], qy = (s16)(q[o + 1] >> 16);
+        if (qy != y || qx >= x) break;
+        d[k++] = {qx, (int)(q[o + 3] & 0xFFFF), g};
+        x = qx;
+    }
+    return k;
+}
+
+// The digit (glyph g at x; d: the k digits left of it) in the big font: the number's left end goes to nx, its line to
+// ny; the gaps between its digits stay.
+void big_digit(u32* w, u32 o, int g, int x, const Digit* d, int k, int nx, int ny) {
+    for (int j = k - 1; j >= 0; j--) nx += glyph(DIGITS_BIG, d[j].g)[2] + (j ? d[j - 1].x : x) - d[j].x - d[j].w;
+    const u8* b = glyph(DIGITS_BIG, g);
+    w[o + 1] = (u32)(u16)(s16)nx | (u32)(u16)(s16)ny << 16;
+    w[o + 2] = (w[o + 2] & 0xFFFF0000u) | (u32)b[1] << 8 | b[0];
+    w[o + 3] = (u32)b[3] << 16 | b[2];
+}
+
+// A quad (box b) at twice its size plus one, its top left corner at x, y: the 2-player size of a HUD picture.
+void doubled(u32* w, const Box& b, int x, int y) {
+    for (int k = 1; k < 9; k += 2) {
+        const int vx = (s16)w[k], vy = (s16)(w[k] >> 16);
+        w[k] = (u32)(u16)(s16)(x + 2 * (vx - b.x0) + (vx == b.x1)) |
+               (u32)(u16)(s16)(y + 2 * (vy - b.y0) + (vy == b.y1)) << 16;
+    }
+}
+
+// A part of the small HUD of this machine's view goes where the 2-player HUD has it (on a 640 wide screen).
+void hud_2p(u32 addr, u32* w, u32 n) {
+    Box b;
+    if (n == 9 && ((w[0] >> 24) & ~3u) == 0x2C && quad_box(w, 1, 2, b)) {
+        const u32 page = (w[4] >> 16) & 0x1F, uv = w[2] & 0xFFFF;
+        const bool shadow = (w[0] >> 25) & 1; // the see-through copy under the picture
+        const int cx = (int)rd16(SCREEN_W) - 125, wide = b.x1 - b.x0;
+        if (wide == 15 && page == 0x0C && (uv == 96u << 8 || uv == (96u << 8 | 64))) { // health, ammo
+            if (!shadow && s_icons < 4) s_icon[s_icons++] = b;
+            doubled(w, b, b.x0 + (shadow ? 11 : 0), b.y0 - (shadow ? 4 : 6));
+        } else if (wide == 15 && page == 0x0B && uv == (64u << 8 | 192)) { // the capsule
+            s_cap = b, s_cap_on = true;
+            doubled(w, b, cx, b.y0);
+        } else if (wide <= 15 && b.y1 - b.y0 == 3 && page == 0x0B && uv == (127u << 8 | 234) && s_cap_on) {
+            // the capsule's gauge, below it (its texture upside down)
+            doubled(w, b, cx + 2 * (b.x0 - s_cap.x0), s_cap.y0 + 2 * (b.y0 - s_cap.y0));
+        }
+        return;
+    }
+    u32 o;
+    const int g = small_digit(w, n, o);
+    if (g < 0) return;
+    const int x = (s16)w[o + 1], y = (s16)(w[o + 1] >> 16);
+    Digit d[8];
+    const int k = digits_left(addr, x, y, d, 8), lx = k ? d[k - 1].x : x;
+    for (int i = 0; i < s_icons; i++) // a picture's number: from its left edge, 6 down
+        if (lx == s_icon[i].x0 && y == s_icon[i].y0 + 6) return big_digit(w, o, g, x, d, k, lx + 8, y + 1);
 }
 
 // test harness: TB_STEP_LOG=1 logs, every 300 vblanks of a match, its steps (150 = full speed) and the longest build
@@ -302,7 +415,7 @@ void series_step() {
         const int p = online_team_player((int)i, n);
         s_series.player[i] = (s8)p;
         const u32 t = TEAMS + i * TEAM_SIZE;
-        if (p >= 0 && rd32(t + 84) != 0 && rd32(t + 16) == 0) left |= 1u << i;
+        if ((p >= 0 || online_team_cpu((int)i)) && rd32(t + 84) != 0 && rd32(t + 16) == 0) left |= 1u << i;
     }
     s_series.left = left;
     s_series.type = rd16(CFG + 18);
@@ -332,7 +445,8 @@ void online_series_menus() {
     else if (teams == 1 && winner >= 0 && winner < n) {
         s_series.wins[winner]++;
         snprintf(head, sizeof head, "PLAYER %d WINS", winner + 1);
-    } else snprintf(head, sizeof head, "NO WINNER");
+    } else if (teams == 1 && winner < 0) snprintf(head, sizeof head, "A COMPUTER TEAM WINS");
+    else snprintf(head, sizeof head, "NO WINNER");
     int k = snprintf(score, sizeof score, "SCORE");
     for (int i = 0; i < n && k < (int)sizeof score - 8; i++)
         k += snprintf(score + k, sizeof score - k, "  P%d %d", i + 1, s_series.wins[i]);
@@ -355,7 +469,9 @@ void view_match_step() {
         s_ranges = 0;
     }
     // also after a session that ended in mid-match: this machine keeps its own team until the menus
-    s_local = test ? six_view() : (u32)netplay_local_slot();
+    const u32 was = s_local;
+    s_local = test ? six_view() : (u32)online_player_view(netplay_local_slot());
+    if (s_local != was && netplay_active()) plog("online view: this machine's player has view %u\n", s_local);
 }
 
 void view_build_begin(u32 view) {
@@ -394,6 +510,8 @@ void view_build_end() {
 
 bool view_list_begin() {
     s_drawn = false;
+    s_icons = 0;
+    s_cap_on = false;
     s_radar_on = false;
     s_rect = false;
     s_menu_list = s_menus > 0;
@@ -414,6 +532,7 @@ bool view_list_begin() {
     const int h = (int)rd16(SCREEN_H), players = (int)rd16(CFG + 2);
     s_timer_from = players == 2 ? h / 2 - 9 : players >= 3 ? h / 2 - 47 : -1;
     s_timer_x = (int)rd16(SCREEN_W) / 2 - 16;
+    s_hud2 = players >= 3 && digits_ok();
     return true;
 }
 
@@ -427,7 +546,7 @@ bool view_packet(u32 addr, u32* w, u32 n) {
         if (addr >= s_range[i].lo && addr < s_range[i].hi) {
             s_drawn = true;
             if (s_range[i].view != s_local || hidden(addr)) return true;
-            radar_move(addr, w, n);
+            if (!radar_move(addr, w, n) && s_hud2) hud_2p(addr, w, n);
             return false;
         }
     if (hidden(addr)) return true;
@@ -435,7 +554,16 @@ bool view_packet(u32 addr, u32* w, u32 n) {
     // shared, built before the view: put the timer's digits (variable-size sprites) back at the top
     if (addr < s_first && s_timer_from >= 0 && n >= 4 && (w[0] >> 24) == 0x64) {
         const int x = (s16)w[1], y = (s16)(w[1] >> 16);
-        if (y == s_timer_from && x >= s_timer_x && x < s_timer_x + 64) w[1] = (w[1] & 0xFFFF) | 20u << 16;
+        if (y == s_timer_from && x >= s_timer_x && x < s_timer_x + 64) {
+            w[1] = (w[1] & 0xFFFF) | 20u << 16;
+            u32 o;
+            Digit d[8];
+            const int g = s_hud2 ? small_digit(w, n, o) : -1;
+            if (g >= 0) {
+                const int k = digits_left(addr, x, y, d, 8);
+                big_digit(w, o, g, x, d, k, k ? d[k - 1].x : x, 20);
+            }
+        }
     }
     // the results' button prompt is on the split line too, where "you win" is now: put it below that
     if (addr < s_first && s_timer_from >= 0 && n >= 5 && (w[0] >> 24) == 0xE1 && (w[1] >> 26) == 0x19) {
@@ -456,18 +584,45 @@ void view_menu_hide(u32 lo, u32 hi) {
     if (hi > lo && s_menus < (int)(sizeof s_menu / sizeof s_menu[0])) s_menu[s_menus++] = {lo & 0x1FFFFF, hi & 0x1FFFFF};
 }
 
+// the team of the base at x, z, 0 for none
+static u32 base_team_xz(u32 x, u32 z) {
+    const u32 n = std::min<u32>(rd32(BASE_N), 64);
+    for (u32 i = 0; i < n; i++) {
+        const u32 b = BASES + i * BASE_SIZE;
+        if (rd16(b + 184) == x && rd16(b + 186) == z) return rd32(b + 324);
+    }
+    return 0;
+}
+
+// the team of the base at pos (x, then z 4 bytes on, 16 bits each): a copy on the game's stack, in the
+// scratchpad or in RAM
+static u32 base_team(u32 pos) {
+    const u32 p = pos & 0x1FFFFFFF, o = p & 0x3FE;
+    if ((p & 0xFFFFFC00) == 0x1F800000 && o <= sizeof g_scratch - 6) {
+        u16 x, z;
+        memcpy(&x, g_scratch + o, 2);
+        memcpy(&z, g_scratch + o + 4, 2);
+        return base_team_xz(x, z);
+    }
+    return in_ram(pos) && in_ram(pos + 4) ? base_team_xz(rd16(pos), rd16(pos + 4)) : 0;
+}
+
 // online_menu.cpp, every DrawOTag of the flip before that frame's dialogs: spans of a list that never went out
 // (its DrawOTag skipped) are not carried into the next one
 void view_menu_clear() { s_menus = 0; }
 
 // ENG 80088A28 (2 players) and 80088F78 (3 or more), a mark on the radar, at entry: ra = where the call returns to,
-// pos = the position it marks (a unit's +8 for the unit loops'). Only reads emulated memory.
+// pos = the position it marks (a unit's +8 for the unit loops', a copy of x and z for the base loops'). Only reads
+// emulated memory.
 void online_radar_mark(u32 ra, u32 pos) {
     s_mark_open = false;
-    if (!g_view_filter || (ra != UNIT_MARK_2P && ra != UNIT_MARK_3P) || !in_ram(pos - 8)) return;
-    const u32 t = rd32(pos - 8 + 792);
+    if (!g_view_filter) return;
+    const bool base = ra == BASE_MARK_2P || ra == BASE_MARK_2P_B || ra == BASE_MARK_3P;
+    if (!base && ((ra != UNIT_MARK_2P && ra != UNIT_MARK_3P) || !in_ram(pos - 8))) return;
+    const u32 t = base ? base_team(pos) : rd32(pos - 8 + 792);
     if (t < TEAMS || t >= TEAMS + 8 * TEAM_SIZE || (t - TEAMS) % TEAM_SIZE) return;
-    if ((t - TEAMS) / TEAM_SIZE >= rd32(PLAYER_TEAMS) || t == local_team()) return; // nobody's, or ours
+    if (t == local_team()) return; // ours
+    if (!base && (t - TEAMS) / TEAM_SIZE >= rd32(PLAYER_TEAMS)) return; // a unit of nobody's
     s_mark_lo = prim_pos();
     s_mark_open = true;
 }
@@ -497,6 +652,8 @@ void online_view_reset() {
     s_drawn = false;
     s_local = s_first = 0;
     s_timer_from = s_timer_x = 0;
+    s_hud2 = s_cap_on = false;
+    s_icons = 0;
     s_radar = Box{};
     s_radar_on = false;
     s_rect = false;

@@ -116,6 +116,16 @@ double platform_refresh_exact() {
     return s_hz_exact;
 }
 
+// the clipboard's text, for pasting a room code or an address (online_menu.cpp); "" when there is none
+std::string platform_clipboard_text() {
+    std::string out;
+    if (char* t = SDL_GetClipboardText()) {
+        for (const char* p = t; *p && out.size() < 256; p++) out += *p;
+        SDL_free(t);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- events
 static void handle_event(const SDL_Event& e) {
     switch (e.type) {
@@ -131,13 +141,16 @@ static void handle_event(const SDL_Event& e) {
         break;
     case SDL_EVENT_KEYMAP_CHANGED: map_keys(); break;
     case SDL_EVENT_TEXT_INPUT: // the host address (online_menu.cpp); the letters themselves
-        for (const char* p = e.text.text; p && *p; p++) if ((u8)*p < 128) online_menu_char((u8)*p, false);
+        for (const char* p = e.text.text; p && *p; p++)
+            if ((u8)*p >= 32 && (u8)*p < 128) online_menu_char((u8)*p, false);
         break;
     case SDL_EVENT_KEY_DOWN:
         if (online_menu_typing()) { // and the keys that edit it
             if (e.key.key == SDLK_BACKSPACE) online_menu_char(8, e.key.repeat);
             else if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) { if (!(e.key.mod & SDL_KMOD_ALT)) online_menu_char(13, e.key.repeat); }
             else if (e.key.key == SDLK_ESCAPE) online_menu_char(27, e.key.repeat);
+            else if (e.key.key == SDLK_V && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)))
+                online_menu_char(22, e.key.repeat); // paste
         }
         if (e.key.repeat) break;
         if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)) { platform_toggle_fullscreen(); break; }

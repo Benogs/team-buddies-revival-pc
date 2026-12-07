@@ -222,7 +222,10 @@ int on_progress(void* user, long long total, long long, long long, long long) {
 
 // a GET (redirects followed, HTTPS only outside the harness); the body of a 200 to mem or to file (and hash).
 // false if the request failed or broke off; status = the HTTP status (0 if none)
-bool http_get(const std::string& url, bool api, long long cap, long& status, std::string* mem, FILE* file = nullptr,
+// api: 0 a plain GET, API_JSON GitHub's API, API_RAW a file through it as it is (contents/<path>)
+const int API_JSON = 1, API_RAW = 2;
+
+bool http_get(const std::string& url, int api, long long cap, long& status, std::string* mem, FILE* file = nullptr,
               Sha256* hash = nullptr, UpdateProgress* progress = nullptr) {
     status = 0;
     std::string b;
@@ -237,7 +240,9 @@ bool http_get(const std::string& url, bool api, long long cap, long& status, std
     g.progress = progress;
     curl_slist* headers = nullptr;
     if (api) {
-        headers = s_curl.slist_append(headers, "Accept: application/vnd.github+json");
+        const char* accept =
+            api == API_RAW ? "Accept: application/vnd.github.raw" : "Accept: application/vnd.github+json";
+        headers = s_curl.slist_append(headers, accept);
         headers = s_curl.slist_append(headers, "X-GitHub-Api-Version: 2022-11-28");
     }
     CURL* h = g.h;
@@ -544,13 +549,13 @@ bool swap_in(const std::string& dir, const std::string& staging, std::vector<std
 } // namespace
 
 // ---------------------------------------------------------------- the interface
-bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
+bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes, const std::wstring& installed) {
     tag.clear();
     if (notes) notes->clear();
     if (!libs(err)) return false;
     std::string body;
     long status = 0;
-    if (!http_get(api_base() + "/repos/" + to_utf8(kRepo) + "/releases/latest", true, 1 << 20, status, &body)) {
+    if (!http_get(api_base() + "/repos/" + to_utf8(kRepo) + "/releases/latest", API_JSON, 1 << 20, status, &body)) {
         err = L"couldn't reach GitHub";
         return false;
     }
@@ -564,7 +569,16 @@ bool update_latest(std::wstring& tag, std::wstring& err, std::string* notes) {
         err = L"GitHub's answer named no version";
         return false;
     }
-    if (notes) *notes = release_notes(body, 4096);
+    if (notes) { // what changed since this build: the CHANGELOG at that tag, as the Patch notes page shows it
+        std::string md;
+        long st = 0;
+        if (update_newer(t, installed) &&
+            http_get(api_base() + to_utf8(changelog_path(t)), API_RAW, 1 << 20, st, &md) && st == 200)
+            *notes = changelog_notes(md, installed, t, kChangelogBytes);
+        update_log(L"notes: %ls (CHANGELOG.md: status %d, %d bytes)",
+                   notes->empty() ? L"the release's" : L"the CHANGELOG's", (int)st, (int)md.size());
+        if (notes->empty()) *notes = release_notes(body, 4096); // none for this tag: the release's own
+    }
     tag = t;
     return true;
 }

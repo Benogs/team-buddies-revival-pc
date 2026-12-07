@@ -26,6 +26,7 @@
 #include "psx.h"
 #include "platform_common.h"
 #include "settings.h"
+#include "../server/tbmatch_proto.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -453,6 +454,17 @@ RoomListInfo s_rooms; // LIST: this frame's copy, so the keys and the picture se
 const char CHARSET[] = "0123456789abcdefghijklmnopqrstuvwxyz-:[].";
 const size_t MAX_ADDRESS = 63;
 
+// with a match server the room codes' letters come first (no 0/O, 1/I), then the rest an address needs
+const std::string& pad_charset() {
+    static const std::string plain = CHARSET, codes_first = [] {
+        std::string t;
+        for (const char* p = tbm::CODE_ALPHABET; *p; p++) t += (char)tolower((unsigned char)*p);
+        for (const char* p = CHARSET; *p; p++) if (t.find(*p) == std::string::npos) t += *p;
+        return t;
+    }();
+    return g_settings.match_server.empty() ? plain : codes_first;
+}
+
 bool address_char(char ch) { return isalnum((unsigned char)ch) || ch == '.' || ch == '-' || ch == ':' || ch == '[' || ch == ']'; }
 
 std::string shown_address(const Font& f) { // upper case; the font has no brackets; the end if it is too long
@@ -710,17 +722,18 @@ Action screen_input(Game& g, u32 edge, const std::string& typed) {
         else if (ch == 27) back = true;
         else if (address_char(ch) && s.address.size() < MAX_ADDRESS) { s.address += ch; g.sound(SND_MOVE); }
     }
-    const int nset = (int)sizeof CHARSET - 1;
+    const std::string& set = pad_charset();
+    const int nset = (int)set.size();
     if (edge & (B_UP | B_DOWN)) {
         const int step = (edge & B_UP) ? 1 : nset - 1;
-        if (s.address.empty()) s.address += (edge & B_UP) ? CHARSET[0] : CHARSET[nset - 1];
+        if (s.address.empty()) s.address += (edge & B_UP) ? set[0] : set[nset - 1];
         else {
-            const char* at = strchr(CHARSET, tolower((unsigned char)s.address.back()));
-            const int i = at && *at ? (int)(at - CHARSET) : 0;
-            s.address.back() = CHARSET[(i + step) % nset];
+            const size_t at = set.find((char)tolower((unsigned char)s.address.back()));
+            const int i = at == std::string::npos ? 0 : (int)at;
+            s.address.back() = set[(i + step) % nset];
         }
     }
-    if ((edge & B_RIGHT) && !s.address.empty() && s.address.size() < MAX_ADDRESS) s.address += CHARSET[0];
+    if ((edge & B_RIGHT) && !s.address.empty() && s.address.size() < MAX_ADDRESS) s.address += set[0];
     if ((edge & B_LEFT) && !s.address.empty()) s.address.pop_back();
     if (edge & B_CROSS) connect = true;
     if (edge & B_TRIANGLE) back = true;
@@ -878,6 +891,7 @@ const u32 TS_FN = 0x800C76A0;         // TEAM SELECT (1 = open)
 const u32 TS_SLOTS = 0x800CF320;      // 24 bytes a team: +0 x, +2 y, +4 row (1 colour), +12 colour, +14 0 off 1 CPU 2 player,
                                       // +18 strength
 const int TS_TEAMS = 4;               // the teams the screen has; players 5 and 6 (g_six) are the port's own, beside it
+const int TS_GREY = 3;                // the colour of a slot that is off (six_colour never gives it)
 const int FLOW_MAX = 6;
 const u32 TS_CURSOR = 0x800CF380, TS_EDIT = 0x800CF384;
 const u32 BS_TYPE = 0x800CD1D8, BS_MAP = 0x800CF392, BS_LIMIT = 0x800CF394, BS_TOYS = 0x800CF398, BS_OPT = 0x800CF39A;
@@ -930,6 +944,9 @@ struct Flow {
     u32 flash[2] = {WHITE, WHITE};
     bool ask[FLOW_MAX] = {};  // by pad: the player's party dialog is open (flow_party)
     bool left[FLOW_MAX] = {}; // by pad: left the party from it (the others count it as gone from that frame)
+    bool bots = false;        // the host's SQUARE in TEAM SELECT (2 or 3 players): computer teams in the empty slots
+    u8 cpu = 0;               // the screen's teams the flow makes computer teams (bits): those, and players who left
+    int team_was[TS_TEAMS] = {0, -1, -1, -1}; // each team's player as the menus said (a computer team may lose its pad)
 } f;
 
 // Online every battle, toy and option is open, whatever the story: the game makes its lists as if every player had
@@ -1136,18 +1153,41 @@ void flow_pre(CPU* c) {
     }
     if (state == 1) { // TEAM SELECT
         if (g_six) f.draw = DRAW_TEAMS; // the screen's panels are not there (online_ts_hide): the port's from the start
+        // computer teams (not with 5 or 6): the empty slots while the host has them on, and the team of a player who
+        // left (by its player as the menus said before)
+        u8 cpu = 0;
+        for (int i = 1; i < TS_TEAMS && !g_six; i++) {
+            const int p = f.team_was[i];
+            if (i >= nt ? f.bots : p > 0 && (netplay_player_gone(p) || f.left[p])) cpu |= (u8)(1u << i);
+        }
         for (int i = 0; i < TS_TEAMS; i++) {
             const u32 t = TS_SLOTS + 24 * i;
-            if (i >= nt) { w16(t + 14, 0); w16(t + 16, 0); continue; } // no computer teams
+            if (cpu >> i & 1) { w16(t + 14, 1); w16(t + 16, 1); }
+            else if (i >= nt) { // no computer team (one that just was goes grey again, as the screen's off slots)
+                if (f.cpu >> i & 1) w16(t + 12, TS_GREY);
+                w16(t + 14, 0); w16(t + 16, 0);
+                continue;
+            }
             if (i == 0 && r16(t + 14) != 2) w16(t + 14, 2);
             w16(t + 18, MAX_STRENGTH);
         }
+        for (int i = 0; i < TS_TEAMS; i++) { // a computer team keeps its colour while nobody else has it, else the next
+            if (!(cpu >> i & 1)) continue;
+            u32 taken = 0;
+            for (int k = 0; k < TS_TEAMS; k++)
+                if (k != i && r16(TS_SLOTS + 24 * k + 14) != 0) taken |= 1u << (r16(TS_SLOTS + 24 * k + 12) & 15);
+            const int now = r16(TS_SLOTS + 24 * i + 12), to = six_colour(taken, now == TS_GREY ? i : now, 1);
+            if (to >= 0 && to != now) w16(TS_SLOTS + 24 * i + 12, (u16)to);
+        }
+        f.cpu = cpu;
         w16(TS_CURSOR, 0);
         w32(TS_EDIT, 1);
         int who[FLOW_MAX] = {0, -1, -1, -1, -1, -1}; // the pad of player i + 1
         for (int i = 1; i < nt; i++) {
             who[i] = flow_player(i, n);
+            if (who[i] < 0 && (f.cpu >> i & 1)) who[i] = f.team_was[i];
             if (who[i] < 0) { flow_apply(n, out); return; } // the menus have not seen every pad yet
+            f.team_was[i] = who[i];
         }
         for (int i = nt, pad = 0; i < n; i++, pad++) { // players 5 and 6: the pads the screen gave no team
             for (int k = 0; k < nt; k++) if (who[k] == pad) { pad++; k = -1; }
@@ -1155,7 +1195,7 @@ void flow_pre(CPU* c) {
             if (who[i] < 0) { flow_apply(n, out); return; }
         }
         for (int i = 1; i < nt; i++) {
-            if (r16(TS_SLOTS + 24 * i + 14) != 2) { // the game lets one team in a frame
+            if (!(f.cpu >> i & 1) && r16(TS_SLOTS + 24 * i + 14) != 2) { // the game lets one team in a frame
                 out[who[i]] = Keys{PAD_CIRCLE, PAD_CIRCLE};
                 flow_apply(n, out);
                 return;
@@ -1200,6 +1240,13 @@ void flow_pre(CPU* c) {
             if (g_six_pick[j] != f.shown[j]) { f.flash[j] = f.shown[j] < 0 ? WHITE : FLASH; f.shown[j] = g_six_pick[j]; }
             else if (f.flash[j] > FLASH_END && (f.flash[j] -= FLASH_STEP) <= FLASH_END) f.flash[j] = WHITE;
         }
+        if ((in[0].edge & PAD_SQUARE) && !g_six && nt < TS_TEAMS) { // the host: computer teams in the empty slots
+            f.bots = !f.bots;
+            six_menu_maps(); // Battle Hill's Death Match: for 3 or 4 teams too while they are on (else another map)
+            sound = true;
+            notice_show(f.bots ? "COMPUTER TEAMS ON" : "COMPUTER TEAMS OFF", 3);
+            plog("online menu: computer teams %s\n", f.bots ? "on" : "off");
+        }
         if (in[0].edge & PAD_TRIANGLE) { f.go = false; out[0] = press_start; }                          // back to the battle
         else if ((in[0].edge & (PAD_START | PAD_CROSS)) && all) { f.go = true; out[0] = press_start; } // the battle starts
         else { out[0] = Keys{(u16)(in[0].held & arrows), (u16)(in[0].edge & arrows)}; f.draw = DRAW_TEAMS; }
@@ -1221,6 +1268,8 @@ void flow_pre(CPU* c) {
         flow_apply(n, out);
         f.phase = P_TEAMS;
         memset(f.ready, 0, sizeof f.ready); memset(f.gone, 0, sizeof f.gone);
+        if (netplay_local_slot() == 0 && !g_six && nt < TS_TEAMS) // the host's own machine: what SQUARE does there
+            notice_show("SQUARE: COMPUTER TEAMS ON/OFF", 5);
         Game g(c);
         g.sound(SND_SELECT);
         g.call(TS_FN, 1, 0, 0, 0);
@@ -1380,7 +1429,15 @@ bool online_menu_typing() { return s.screen == ADDRESS; }
 void online_menu_char(u32 ch, bool repeat) {
     if (s.screen != ADDRESS || ch > 127) return;
     if (repeat && ch != 8) return; // a held key (the one that opened the screen) types nothing
-    if (s_typed.size() < 32) s_typed += (char)ch;
+    if (ch == 22) { // Ctrl+V (Cmd+V on a Mac): the clipboard's first word, what an address can hold of it
+        const std::string clip = platform_clipboard_text();
+        size_t i = 0;
+        while (i < clip.size() && isspace((unsigned char)clip[i])) i++;
+        for (; i < clip.size() && !isspace((unsigned char)clip[i]) && s_typed.size() < 96; i++)
+            if (address_char(clip[i])) s_typed += clip[i];
+    } else if (s_typed.size() < 32) {
+        s_typed += (char)ch;
+    }
     if (g_settings.button_icons == 0) g_input_device = DEV_KEYBOARD;
 }
 
@@ -1425,8 +1482,20 @@ bool online_no_stars() { return netplay_active(); }
 bool online_ts_hide(u32 ra) { return g_six && ((ra >= 0x800C7FA4u && ra <= 0x800C8660u) || (ra >= 0x800C877Cu && ra <= 0x800C89D0u)); }
 bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
 bool online_flow_party() { return f.phase == P_BATTLE || f.phase == P_TEAMS; }
+bool online_team_cpu(int team) { return team >= 0 && team < TS_TEAMS && (f.cpu >> team & 1); }
+bool online_bots() { return f.bots; }
+// The game gives the players' teams their views in order: a player's team that is a computer team now moves the
+// views of the players after it one down.
+int online_player_view(int player) {
+    int v = 0;
+    for (int t = 0; t < TS_TEAMS && !g_six; t++) {
+        if (f.team_was[t] == player) return f.cpu >> t & 1 ? player : v;
+        if (f.team_was[t] >= 0 && !(f.cpu >> t & 1)) v++;
+    }
+    return player;
+}
 int online_team_player(int team, int players) { // the menus' four teams by their pads; with 5 or 6, teams 5 and 6
-    if (team < 0) return -1;
+    if (team < 0 || online_team_cpu(team)) return -1;
     if (team < TS_TEAMS) return flow_player(team, std::min(players, FLOW_MAX));
     return players > TS_TEAMS && team < std::min(players, FLOW_MAX) ? team : -1;
 }

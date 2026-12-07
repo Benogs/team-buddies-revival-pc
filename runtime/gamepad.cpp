@@ -9,12 +9,15 @@
 static bool s_ok = false;
 bool g_pad_fast;
 struct Pad {
-    SDL_Gamepad* g;
+    SDL_Gamepad* g;   // null: the slot of a controller that was unplugged, kept for it
+    SDL_GUID guid;    // its model: the same controller plugged in again gets its old slot back
     u16 prev;         // buttons of the poll before
     u8 rumble[2];     // what its motors were last told
     Uint64 rumble_at; // and when
 };
-static std::vector<Pad> s_pads; // in connection order = player order; a pad's state leaves with it
+// slot = player order. An unplugged controller leaves its slot empty, so the players after it keep theirs; one
+// plugged in takes the first empty slot of the same model, else the first empty one, else a new one at the end.
+static std::vector<Pad> s_pads;
 
 bool gamepad_init() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); // same as XInput: read even without focus
@@ -27,7 +30,7 @@ bool gamepad_init() {
 }
 
 void gamepad_shutdown() {
-    for (const Pad& p : s_pads) SDL_CloseGamepad(p.g);
+    for (const Pad& p : s_pads) if (p.g) SDL_CloseGamepad(p.g);
     s_pads.clear();
     if (s_ok) SDL_Quit();
     s_ok = false;
@@ -53,15 +56,27 @@ void gamepad_event(const SDL_Event& e) {
             return;
         }
         if (SDL_Gamepad* g = SDL_OpenGamepad(e.gdevice.which)) {
-            s_pads.push_back(Pad{g, 0, {0, 0}, 0});
-            plog("gamepad: connected %s (player %zu)\n", SDL_GetGamepadName(g) ? SDL_GetGamepadName(g) : "?", s_pads.size());
+            const SDL_GUID guid = SDL_GetGamepadGUIDForID(e.gdevice.which);
+            size_t at = s_pads.size(), same = s_pads.size();
+            for (size_t i = s_pads.size(); i-- > 0;)
+                if (!s_pads[i].g) {
+                    at = i;
+                    if (!memcmp(&s_pads[i].guid, &guid, sizeof guid)) same = i;
+                }
+            if (same < s_pads.size()) at = same;
+            const Pad pad{g, guid, 0, {0, 0}, 0};
+            if (at < s_pads.size()) s_pads[at] = pad;
+            else s_pads.push_back(pad);
+            const char* name = SDL_GetGamepadName(g);
+            plog("gamepad: connected %s (player %zu)\n", name ? name : "?", at + 1);
         }
     } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
         for (size_t i = 0; i < s_pads.size(); i++)
-            if (SDL_GetGamepadID(s_pads[i].g) == e.gdevice.which) {
+            if (s_pads[i].g && SDL_GetGamepadID(s_pads[i].g) == e.gdevice.which) {
                 plog("gamepad: player %zu disconnected\n", i + 1);
                 SDL_CloseGamepad(s_pads[i].g);
-                s_pads.erase(s_pads.begin() + i);
+                s_pads[i].g = nullptr; // the slot waits for it; empty slots at the end go
+                while (!s_pads.empty() && !s_pads.back().g) s_pads.pop_back();
                 break;
             }
     }
@@ -85,6 +100,7 @@ int gamepad_poll(int first) {
     for (size_t i = 0; i < s_pads.size() && first + (int)i < 4; i++) {
         Pad& pad = s_pads[i];
         SDL_Gamepad* g = pad.g;
+        if (!g) continue; // unplugged: that player has no controller, the others keep theirs
         PadState& p = g_pads[first + i];
         // each PlayStation button from the controller button the ini gives it (pad_*; the triggers count when
         // pressed past a quarter)
@@ -135,5 +151,6 @@ int gamepad_poll(int first) {
 int gamepad_first_family() {
     if (!s_ok) return -1;
     handle_events();
-    return s_pads.empty() ? -1 : family_of(s_pads[0].g);
+    for (const Pad& p : s_pads) if (p.g) return family_of(p.g);
+    return -1;
 }

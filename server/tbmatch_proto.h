@@ -111,6 +111,7 @@ enum ErrorCode : uint8_t {
     ERR_NOT_MEMBER,      // you are not (or no longer) in that room
     ERR_NOT_HOST,        // START from a non-host
     ERR_NEED_PLAYERS,    // START with fewer than 2 members
+    ERR_LOBBY_EXPIRED,   // the lobby never started in time: sent just before ERR_ROOM_CLOSED (older games skip it)
 };
 
 #pragma pack(push, 1)
@@ -243,6 +244,10 @@ const uint32_t REF_TICK_US = 16683;
 enum RefType : uint8_t { REF_OPEN = 1, REF_OK, REF_IN, REF_FRAME, REF_BYE };
 enum RefInFlags : uint8_t { REF_LOADING = 1 };            // the game is in a load: hold the clock
 enum RefFrameFlags : uint8_t { REF_RUNNING = 1, REF_HELD = 2, REF_OUT = 4, REF_FREE = 8 }; // OUT: you were dropped
+enum RefOutWhy : uint8_t { // RefFrame.why with REF_OUT (servers before it send 0)
+    REF_WHY_UNKNOWN = 0, REF_WHY_LEFT, REF_WHY_NEVER_CAME, REF_WHY_SILENT, REF_WHY_TOO_FAR, REF_WHY_BEHIND,
+    REF_WHY_LOADING
+};
 struct RefOpen {       // host -> server, before the battle starts; answered by REF_OK
     uint8_t type;
     uint8_t players;   // 2..6
@@ -276,7 +281,7 @@ struct RefFrame {      // server -> game
     uint8_t players;
     uint8_t flags;
     uint8_t queue;     // inputs of the receiver the server still holds
-    uint8_t pad;
+    uint8_t why;       // RefOutWhy, with REF_OUT
     uint16_t hold;     // 0.1 ms between the server getting `echo` and sending this (0xFFFF = too long)
     uint32_t first;
     uint32_t next;     // the server's next frame to decide
