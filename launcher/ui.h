@@ -15,22 +15,22 @@ struct Rc {
     float b() const { return y + h; }
 };
 
-// Material 3 color roles, 0xAARRGGBB: a dark scheme in the colours of the game's logo, yellow letters on blue.
-// Primary is the crate yellow (what you press or have switched on), tertiary the blue (labels, news, the
-// update card).
+// Material 3 color roles, 0xAARRGGBB: Benogs Edition, the dark scheme of Ben-Cards (ben-cards.de): a deep
+// green-black background (#0E1612), cards #1A2420 / #1E2D25 and the Ben-Cards green #4ADE80. Primary is that
+// green (what you press or have switched on), tertiary its darker shade (labels, news, the update card).
 namespace col {
-const u32 primary = 0xFFEBC248, on_primary = 0xFF3E2E00;
-const u32 primary_container = 0xFF5A4300, on_primary_container = 0xFFFFDF93;
-const u32 secondary_container = 0xFF3F4759, on_secondary_container = 0xFFDCE2F9;
-const u32 tertiary = 0xFFB4C5FF, on_tertiary = 0xFF00297A;
-const u32 tertiary_container = 0xFF1F3D8A, on_tertiary_container = 0xFFDBE1FF;
-const u32 surface = 0xFF121318, surface_lowest = 0xFF0D0E13, surface_low = 0xFF1A1B21, surface_container = 0xFF1E1F25;
-const u32 surface_high = 0xFF292A2F, surface_highest = 0xFF34343A;
-const u32 on_surface = 0xFFE3E1E9, on_surface_variant = 0xFFC5C6D0, outline = 0xFF8F909A, outline_variant = 0xFF45464F;
+const u32 primary = 0xFF4ADE80, on_primary = 0xFF0E1612;
+const u32 primary_container = 0xFF1B5E37, on_primary_container = 0xFFBBF7D0;
+const u32 secondary_container = 0xFF24382D, on_secondary_container = 0xFFDCFCE7;
+const u32 tertiary = 0xFF36C96A, on_tertiary = 0xFF0E1612;
+const u32 tertiary_container = 0xFF173D27, on_tertiary_container = 0xFFDCFCE7;
+const u32 surface = 0xFF0E1612, surface_lowest = 0xFF0A100D, surface_low = 0xFF111C15, surface_container = 0xFF1A2420;
+const u32 surface_high = 0xFF1E2D25, surface_highest = 0xFF27382F;
+const u32 on_surface = 0xFFFFFFFF, on_surface_variant = 0xFFA6B5AD, outline = 0xFF6B7C73, outline_variant = 0xFF2C3B33;
 const u32 error = 0xFFFFB4AB, error_container = 0xFF93000A, on_error_container = 0xFFFFDAD6;
-const u32 inverse_surface = 0xFFE3E1E9, inverse_on_surface = 0xFF2F3036, inverse_primary = 0xFF775A0B;
-const u32 success = 0xFF9AD49A; // custom role: disc found and recognised
-const u32 secondary = 0xFFBFC6DC; // the focus ring (keyboard, controller)
+const u32 inverse_surface = 0xFFE7F5EC, inverse_on_surface = 0xFF1A2420, inverse_primary = 0xFF16A34A;
+const u32 success = 0xFF4ADE80; // custom role: disc found and recognised
+const u32 secondary = 0xFF86EFAC; // the focus ring (keyboard, controller)
 inline u32 alpha(u32 c, float a) { return (c & 0xFFFFFF) | ((u32)(a * ((c >> 24) & 255)) << 24); }
 } // namespace col
 

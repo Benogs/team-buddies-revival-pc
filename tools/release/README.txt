@@ -1,13 +1,15 @@
-Team Buddies - native PC port {VERSION}
-=======================================
+Team Buddies - native PC port, Benogs Edition {VERSION}
+========================================================
 
-A native 64-bit Windows port of Team Buddies (PlayStation, 2000), USA release (SLUS-00869).
+A native 64-bit Windows port of Team Buddies (PlayStation, 2000), European release (SCES-01923),
+with mouse and keyboard controls like a PC game and an adjustable camera height.
 Bring your own disc: this package contains no game data.
 
 START
   1. Unzip this package into a folder you can write to (not Program Files).
   2. Run TeamBuddiesLauncher.exe.
-  3. Choose the .cue of your USA disc image (SLUS-00869) and press Play.
+  3. Choose the .cue of your European disc image (SCES-01923) and press Play.
+     The game asks for the language (English, French, German, ...) after the logo.
   Needs Windows 10/11 64-bit and a Direct3D 11 graphics card.
   The programs aren't code-signed, so Windows may show "Windows protected your PC":
   choose More info, then Run anyway.
@@ -29,9 +31,12 @@ LEGAL
   publishers, or anyone who holds rights to the game. It contains no game data: no disc image, no
   files from the disc, no graphics, sound, music or movies. TeamBuddies.exe holds the game's
   program translated to native code only; at every start it reads the game's data from your disc
-  image. You need your own copy of the USA disc. The project sells nothing.
+  image. You need your own copy of the European disc. The project sells nothing.
 
   This port is free software under the GNU General Public License, version 3 or later (LICENSE).
+  Benogs Edition: a modified version of Team Buddies Revival PC
+  (https://github.com/LostTheCodeInside/team-buddies-revival-pc), changed by Benogs in December 2026:
+  support for the European disc, mouse and keyboard controls, camera height, and the launcher's look.
   Source code: {SOURCE}
   SDL3: zlib licence (licenses\SDL3.txt). xBR-lv2 by Hyllian: MIT licence (licenses\xBR-lv2.txt).
   Team Buddies and its data, names and trademarks belong to their owners.

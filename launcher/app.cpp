@@ -573,10 +573,11 @@ static void update_panel() {
 static void nav() {
     using namespace ui;
     fill({0, 0, kNavW, H - kFooterH}, col::surface_low);
-    // wordmark: the game's name, BUDDIES in the crate yellow
+    // wordmark: the game's name, BUDDIES in the Ben-Cards green; the edition, and the project it is based on
     text(L"TEAM", {28, 34, 200, 32}, F_WORDMARK, col::on_surface);
     text(L"BUDDIES", {28, 62, 200, 32}, F_WORDMARK, col::primary);
-    text(L"Native PC port", {29, 98, 200, 18}, F_BODY_SMALL, col::on_surface_variant);
+    text(L"Benogs Edition", {29, 98, 200, 18}, F_BODY_SMALL, col::tertiary);
+    text(L"based on Revival PC", {29, 116, 200, 18}, F_BODY_SMALL, col::on_surface_variant);
     struct Item { const wchar_t* label; wchar_t glyph; } items[] = {{L"Play", ic::play}, {L"Settings", ic::settings}, {L"Patch notes", ic::notes}};
     float y = 148;
     float ind = anim(ID_NAV + 9, (float)s_page, 18); // the active indicator slides between items
@@ -604,7 +605,7 @@ static void footer() {
     Rc f = {0, H - kFooterH, W, kFooterH};
     fill(f, col::surface_container);
     line(0, f.y + 0.5f, W, f.y + 0.5f, col::outline_variant);
-    u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::primary : col::error;
+    u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::outline : col::error; // no disc yet: grey
     circle(36, f.y + f.h / 2, 5, dot);
     std::wstring t = s_disc.state == 0 ? L"No disc yet" : s_disc.title;
     std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies .cue and you're good to go" : s_disc.detail;
@@ -770,7 +771,7 @@ static void page_play() {
         hint = std::to_wstring(pads) +
                L" controllers, but only two can play. Turn on Multitap in Settings to seat everyone.";
     text_fit(hint, {pc.x + 20, pc.y + 68, 184, 72}, F_BODY_SMALL, col::on_surface_variant);
-    static const u32 kTeam[] = {col::primary, col::tertiary, 0xFFFFB4AB, col::success}; // yellow, blue, red, green
+    static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A}; // the game's teams: yellow, blue, red, green
     const float bw = 42, pitch = 58, x0 = pc.r() - 28 - (3 * pitch + bw);
     for (int i = 0; i < 4; i++) {
         const bool on = i < ready, locked = i >= seats;

@@ -7,7 +7,9 @@
 #include <cwctype>
 
 namespace upd {
-const wchar_t* const kRepo = L"LostTheCodeInside/team-buddies-revival-pc";
+// Benogs Edition: its own releases (the European build), signed with its own key (launcher/release_key.inc);
+// the original project is LostTheCodeInside/team-buddies-revival-pc
+const wchar_t* const kRepo = L"Benogs/team-buddies-revival-pc";
 
 std::vector<int> version_parts(const std::wstring& v) {
     std::vector<int> p;
