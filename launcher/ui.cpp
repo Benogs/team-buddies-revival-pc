@@ -106,7 +106,13 @@ static bool button(int id, Rc r, const std::wstring& label, wchar_t glyph, bool 
 
 bool button_filled(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::primary, col::on_primary, 0); }
 bool button_hero(int id, Rc r, const std::wstring& l, wchar_t g, bool e) {
-    return button(id, r, l, g, e, col::primary, col::on_primary, 0, true);
+    if (!e) return button(id, r, l, g, e, col::primary, col::on_primary, 0, true);
+    // lit by its own green from below, brighter under the mouse; a light green to a deeper one, a sheen on top
+    const float k = anim(id + 0x10000000, hovered(r) ? 1.0f : 0.0f, 14);
+    glow(r.x + r.w / 2, r.y + r.h * 0.62f, r.w * (0.68f + 0.08f * k), r.h * (1.0f + 0.25f * k), col::alpha(col::primary, 0.26f + 0.2f * k));
+    gradient(r, 0xFF5BE38C, 0xFF22C55E, r.h / 2, 20);
+    gradient(r, col::alpha(0xFFFFFFFF, 0.12f), 0x00FFFFFF, r.h / 2, 90);
+    return button(id, r, l, g, e, 0, col::on_primary, 0, true);
 }
 bool button_tonal(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::secondary_container, col::on_secondary_container, 0); }
 bool button_tertiary(int id, Rc r, const std::wstring& l, wchar_t g, bool e) { return button(id, r, l, g, e, col::tertiary, col::on_tertiary, 0); }

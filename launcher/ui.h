@@ -69,6 +69,10 @@ void fill(Rc r, u32 c, float radius = 0);
 void stroke(Rc r, u32 c, float radius = 0, float width = 1);
 void circle(float cx, float cy, float rad, u32 c);
 void line(float x0, float y0, float x1, float y1, u32 c, float width = 1);
+// from to to across r (angle 0: left to right, 90: top to bottom), in r's rounded shape
+void gradient(Rc r, u32 from, u32 to, float radius = 0, float angle = 90);
+// a soft light: c at (cx, cy), fading as (1 - d)^2 to nothing at the ellipse rx x ry
+void glow(float cx, float cy, float rx, float ry, u32 c);
 void text(const std::wstring& s, Rc r, Font f, u32 c, Align a = A_LEFT, bool wrap = false);
 void icon(wchar_t g, Rc r, u32 c, Font f = F_ICON);
 float text_width(const std::wstring& s, Font f);

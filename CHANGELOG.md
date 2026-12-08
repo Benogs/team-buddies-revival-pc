@@ -7,7 +7,13 @@
   (after build.bat) makes one exe with the launcher, the game, SDL3.dll and your disc inside. Started, it unpacks the
   game into %LOCALAPPDATA%\Team Buddies Benogs Edition (settings and saves live there) and plays the disc from inside
   itself: no disc to pick, no install. It does not update itself; make it again for a new version. It holds your
-  disc, so keep it for yourself: never share or publish it.
+  disc, so keep it for yourself: never share or publish it. Its launcher shows only the game and Play at the bottom:
+  there is no other disc to choose.
+
+### Changed
+- The launcher has a new look: the Play page opens with the four teams around a stack of crates in a green light,
+  Play glows (brighter under the mouse), the cards are lit from above, the keys look like key caps, and soft green
+  lights sit behind every page.
 
 ## 0.0.25 - 2026-12-07
 

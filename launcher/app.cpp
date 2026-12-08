@@ -519,7 +519,13 @@ static void refresh_all() {
 }
 
 static void play();
-static void choose_disc() { plat::choose_disc(); }
+static void choose_disc() {
+    if (!s_bundle.empty()) { // a one-file build plays the disc inside it: there is none to choose
+        snack(lang::de() ? L"Die Disc steckt in dieser exe." : L"The disc is inside this exe.");
+        return;
+    }
+    plat::choose_disc();
+}
 
 void app_disc_chosen(const std::wstring& path) {
     std::string a;
@@ -771,7 +777,9 @@ static void update_panel() {
     const u32 ink = col::on_tertiary_container, ink2 = col::alpha(col::on_tertiary_container, 0.8f);
     if (s_update == UPD_AVAILABLE) {
         Rc c = {16, bottom - 164, kNavW - 32, 124};
-        fill(c, col::tertiary_container, 16);
+        glow(c.x + c.w / 2, c.y + c.h / 2, c.w * 0.75f, c.h * 0.8f, col::alpha(col::primary, 0.12f));
+        gradient(c, 0xFF1F5A39, 0xFF133222, 16, 60);
+        stroke(c, col::alpha(col::primary, 0.25f), 16);
         text(lang::de() ? L"Version " + s_update_tag + L" ist da" : L"Version " + s_update_tag + L" is out", {c.x + 16, c.y + 14, c.w - 32, 24}, F_LABEL, ink);
         text(s_version.empty() ? L"A newer version" : (lang::de() ? L"Du hast " : L"You have ") + s_version, {c.x + 16, c.y + 38, c.w - 32, 20}, F_BODY_SMALL, ink2);
         if (button_tertiary(ID_UPDATE, {c.x + 16, c.y + 72, c.w - 32, 36}, L"Update now", ic::download)) install_update();
@@ -820,7 +828,10 @@ static void update_panel() {
 
 static void nav() {
     using namespace ui;
-    fill({0, 0, kNavW, H - kFooterH}, col::surface_low);
+    const float nb = H - kFooterH;
+    gradient({0, 0, kNavW, nb}, 0xFF132019, 0xFF0B120E);
+    gradient({kNavW - 1, 0, 1, nb}, col::alpha(col::primary, 0.3f), col::alpha(col::primary, 0.0f)); // its edge, lit at the top
+    glow(86, 84, 160, 84, col::alpha(col::primary, 0.13f)); // the wordmark in a little green light
     // wordmark: the game's name, BUDDIES in the Ben-Cards green; the edition, and the project it is based on
     text(L"TEAM", {28, 34, 200, 32}, F_WORDMARK, col::on_surface);
     text(L"BUDDIES", {28, 62, 200, 32}, F_WORDMARK, col::primary);
@@ -829,12 +840,15 @@ static void nav() {
     struct Item { const wchar_t* label; wchar_t glyph; } items[] = {{L"Play", ic::play}, {L"Settings", ic::settings}, {L"Patch notes", ic::notes}};
     float y = 148;
     float ind = anim(ID_NAV + 9, (float)s_page, 18); // the active indicator slides between items
-    fill({16, y + ind * 56, kNavW - 32, 52}, col::secondary_container, 26);
+    const Rc pill = {16, y + ind * 56, kNavW - 32, 52};
+    gradient(pill, col::alpha(col::primary, 0.2f), col::alpha(col::primary, 0.05f), 26, 0);
+    stroke(pill, col::alpha(col::primary, 0.22f), 26);
+    fill({5, pill.y + 14, 4, 24}, col::primary, 2); // a bar at the edge marks it too
     for (int i = 0; i < 3; i++) {
         Rc r = {16, y + i * 56, kNavW - 32, 52};
         bool sel = s_page == i;
         state_layer(r, ID_NAV + i, col::on_surface, 26);
-        u32 fg = sel ? col::on_secondary_container : col::on_surface_variant;
+        u32 fg = sel ? col::primary : col::on_surface_variant;
         icon(items[i].glyph, {r.x + 16, r.y, 24, r.h}, fg, F_ICON_LARGE);
         text(items[i].label, {r.x + 56, r.y, r.w - 64, r.h}, F_LABEL, sel ? col::on_secondary_container : col::on_surface);
         if (clicked(ID_NAV + i, r) && s_page != i) { s_page = i; s_notes_scroll = 0; close_popup(); request_frame(); }
@@ -851,13 +865,17 @@ static void title_bar() {
 static void footer() {
     using namespace ui;
     Rc f = {0, H - kFooterH, W, kFooterH};
-    fill(f, col::surface_container);
+    gradient(f, 0xFF19241F, 0xFF101814);
     line(0, f.y + 0.5f, W, f.y + 0.5f, col::outline_variant);
+    gradient({0, f.y, W / 2, 1}, col::alpha(col::primary, 0.0f), col::alpha(col::primary, 0.5f), 0, 0); // lit in the middle
+    gradient({W / 2, f.y, W / 2, 1}, col::alpha(col::primary, 0.5f), col::alpha(col::primary, 0.0f), 0, 0);
     u32 dot = s_disc.state == 1 ? col::success : s_disc.state == 0 ? col::outline : col::error; // no disc yet: grey
+    if (s_disc.state != 0) glow(36, f.y + f.h / 2, 16, 16, col::alpha(dot, 0.55f));
     circle(36, f.y + f.h / 2, 5, dot);
     std::wstring t = s_disc.state == 0 ? L"No disc yet" : s_disc.title;
     std::wstring d = s_disc.state == 0 ? L"Pick your Team Buddies .cue and you're good to go" : s_disc.detail;
-    float bw = 148, cw = text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48;
+    const bool pick = s_bundle.empty(); // a one-file build: only its own disc, no button to choose another
+    float bw = 148, cw = pick ? text_width(L"Choose disc", F_LABEL) + 18 + 8 + 48 : 0;
     const bool inst = s_installing || install_offered();
     const float iw = inst ? std::max(text_width(L"Install", F_LABEL), text_width(L"Installing", F_LABEL)) + 18 + 8 + 48 : 0, tw = W - bw - cw - (inst ? iw + 12 : 0) - 120;
     text(t, {52, f.y + 18, tw, 22}, F_TITLE, col::on_surface);
@@ -874,7 +892,8 @@ static void footer() {
     if (inst && button_tonal(ID_INSTALL, {W - 28 - bw - 12 - cw - 12 - iw, f.y + 18, iw, 44}, s_installing ? L"Installing" : L"Install",
                              ic::download, !s_installing))
         install_start();
-    if (button_outlined(ID_CHOOSE, {W - 28 - bw - 12 - cw, f.y + 18, cw, 44}, L"Choose disc", ic::disc, !s_installing)) choose_disc();
+    if (pick && button_outlined(ID_CHOOSE, {W - 28 - bw - 12 - cw, f.y + 18, cw, 44}, L"Choose disc", ic::disc, !s_installing))
+        choose_disc();
     const bool updating = s_update == UPD_INSTALLING || s_update == UPD_RESTARTING; // the game's files may be mid-swap
     const bool can_play = (s_disc.state == 1 || s_disc.state == 2) && !updating && !s_installing;
     if (button_hero(ID_PLAY, {W - 28 - bw, f.y + 14, bw, 52}, L"Play", ic::play, can_play)) play();
@@ -948,6 +967,68 @@ static void buddy(float x, float y, float w, u32 c, bool on, bool dim) {
     }
 }
 
+// ---------------------------------------------------------------- the look: lights, cards, the Play page's top
+static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A}; // the game's teams: yellow, blue, red, green
+
+// behind every page: a green light from the top right, a teal one from the bottom
+static void backdrop() {
+    using namespace ui;
+    glow(W - 160, 0, 520, 260, col::alpha(col::primary, 0.08f));
+    glow(W - 120, H - kFooterH - 20, 520, 320, col::alpha(col::primary, 0.06f));
+    glow(kNavW + 140, H - kFooterH, 440, 260, col::alpha(0xFF14B8A6, 0.06f));
+}
+
+// a card on the page: lit a little from above, with a hairline edge
+static void card(Rc r, float radius = 16) {
+    using namespace ui;
+    gradient(r, 0xF0222F29, 0xF017211C, radius);
+    stroke(r, col::alpha(0xFFFFFFFF, 0.07f), radius);
+}
+
+// a wooden crate, s across: a dark frame, planks lit from above, a brace
+static void crate(float x, float y, float s) {
+    using namespace ui;
+    fill({x, y, s, s}, 0xFF5E3B1E, 4);
+    gradient({x + 4, y + 4, s - 8, s - 8}, 0xFFB98244, 0xFF8A5A2C, 2);
+    for (int i = 1; i < 3; i++) {
+        const float py = std::floor(y + 4 + i * (s - 8) / 3) + 0.5f;
+        line(x + 4, py, x + s - 4, py, col::alpha(0xFF4A2E15, 0.55f));
+    }
+    line(x + 7, y + s - 7, x + s - 7, y + 7, 0xFF5E3B1E, 4);
+    stroke({x, y, s, s}, col::alpha(0xFF000000, 0.3f), 4);
+}
+
+// the top of the Play page, under its headline: green light over the page's black, a halftone that thins out
+// downwards, and the four teams around a stack of crates on the right. Returns where that group starts.
+static float hero() {
+    using namespace ui;
+    const Rc h = {kNavW, 0, W - kNavW, 184};
+    gradient(h, col::alpha(col::primary_container, 0.6f), col::alpha(col::primary_container, 0.0f), 0, 90);
+    push_clip(h);
+    for (float y = h.y + 7; y < h.b(); y += 14) // the halftone: big dots at the top right, none at the bottom left
+        for (float x = h.x + 7; x < h.r(); x += 14) {
+            const float rad = 1.9f * (1 - (y - h.y) / h.h) * (0.25f + 0.75f * (x - h.x) / h.w);
+            if (rad > 0.35f) circle(x, y, rad, col::alpha(col::primary, 0.14f));
+        }
+    pop_clip();
+    // the group, from the right edge leftwards: red, the crates (yellow on top), blue, green
+    const float bw = 34, bh = std::floor(bw * 1.34f), cs = 38, gap = 10;
+    const float x0 = W - 48 - (2 * (bw + gap) + 2 * cs + 2 + gap + bw), ground = h.b() - 18;
+    const float px = x0 + 2 * (bw + gap), stand = ground + 1 - 4 - bh; // a buddy's feet reach 4 below its body
+    glow(px + cs, ground - 46, 170, 112, col::alpha(col::primary, 0.2f));
+    glow(x0 + (W - 48 - x0) / 2, ground + 3, (W - 48 - x0) / 2 + 16, 9, col::alpha(0xFF000000, 0.5f));
+    crate(px, ground - cs, cs);
+    crate(px + cs + 2, ground - cs, cs);
+    crate(px + (cs + 2) / 2, ground - 2 * cs - 1, cs);
+    const float tops[4] = {ground - 2 * cs - 1 + 1 - 4 - bh, stand, stand, stand};
+    const float xs[4] = {px + (cs + 2) / 2 + (cs - bw) / 2, x0 + bw + gap, px + 2 * cs + 2 + gap, x0};
+    for (int i = 0; i < 4; i++) {
+        if (i) glow(xs[i] + bw / 2, ground + 3, bw * 0.7f, 5, col::alpha(0xFF000000, 0.55f));
+        buddy(xs[i], tops[i], bw, kTeam[i], true, false);
+    }
+    return x0;
+}
+
 // s wrapped into r; what does not fit is cut at a word and ends in an ellipsis
 static void text_fit(std::wstring s, Rc r, Font f, u32 c) {
     using namespace ui;
@@ -967,8 +1048,9 @@ static void keycaps(float x, float y, const std::vector<std::wstring>& keys, con
     float kx = x;
     for (auto& k : keys) {
         float w = std::max(28.0f, text_width(k, F_LABEL_SMALL) + 16);
-        fill({kx, y, w, 26}, col::surface_high, 6); // a key cap
-        stroke({kx, y, w, 26}, col::outline_variant, 6);
+        fill({kx, y + 2, w, 26}, 0xFF070C09, 6); // a key cap, standing on its side
+        gradient({kx, y, w, 26}, 0xFF2B3C33, 0xFF1E2D25, 6);
+        stroke({kx, y, w, 26}, col::alpha(0xFFFFFFFF, 0.09f), 6);
         text(k, {kx, y, w, 26}, F_LABEL_SMALL, col::on_surface, A_CENTER);
         kx += w + 4;
     }
@@ -1017,14 +1099,15 @@ static void page_play() {
     } else if (install_offered()) {
         sub = L"Tip: Install puts your disc into the game folder once. After that you won't need the .cue any more.";
     }
-    text(head, {cx, 30, cw, 56}, F_DISPLAY, col::on_surface);
-    text(sub, {cx, 86, cw, 40}, F_BODY, col::on_surface_variant, A_LEFT, true);
+    const float gx = hero(); // the headline may reach over to the stack of crates, the line under it to the group
+    text(head, {cx, 40, gx + 94 - cx, 56}, F_DISPLAY, col::on_surface);
+    text(sub, {cx, 98, gx - 24 - cx, 44}, F_BODY, col::on_surface_variant, A_LEFT, true);
 
     // who can play on this PC right now: the keyboard is player 1 and shares it with the first controller; every
     // controller after that is the next player, up to two, or four with the multitap
     const int pads = (int)s_pads.size(), seats = g_settings.multitap ? 4 : 2, ready = std::clamp(pads, 1, seats);
-    Rc pc = {cx, 128, 464, 152};
-    fill(pc, col::surface_container, 16);
+    Rc pc = {cx, 196, 464, 152};
+    card(pc);
     text(L"WHO'S PLAYING", {pc.x + 20, pc.y + 18, 200, 18}, F_LABEL_SMALL, col::tertiary);
     static const wchar_t* const kHowMany[] = {L"Just you so far", L"Two players in", L"Three players in",
                                               L"Full house"};
@@ -1042,12 +1125,12 @@ static void page_play() {
                (lang::de() ? L" Controller, aber nur zwei können spielen. Schalte Multitap in den Einstellungen ein, damit alle mitspielen."
                            : L" controllers, but only two can play. Turn on Multitap in Settings to seat everyone.");
     text_fit(hint, {pc.x + 20, pc.y + 68, 184, 72}, F_BODY_SMALL, col::on_surface_variant);
-    static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A}; // the game's teams: yellow, blue, red, green
     const float bw = 42, pitch = 58, x0 = pc.r() - 28 - (3 * pitch + bw);
     for (int i = 0; i < 4; i++) {
         const bool on = i < ready, locked = i >= seats;
         const float sx = x0 + i * pitch;
         const float k = anim(ID_SEAT + i, on ? 1.0f : 0.0f, 14); // a new player hops in
+        if (on) glow(sx + bw / 2, pc.y + 84, bw * 0.62f, 5, col::alpha(0xFF000000, 0.5f * (1 - k * (1 - k) * 2)));
         buddy(sx, pc.y + 26 - (on ? 24 * k * (1 - k) : 0), bw, kTeam[i], on, locked);
         const u32 ink = on ? col::on_surface : col::alpha(col::on_surface_variant, locked ? 0.38f : 0.7f);
         text(L"P" + std::to_wstring(i + 1), {sx - 10, pc.y + 94, bw + 20, 18}, F_LABEL_SMALL, ink, A_CENTER);
@@ -1060,8 +1143,8 @@ static void page_play() {
     }
 
     // what's new: the first line of the newest notes; the card opens them all
-    Rc nc = {cx + 480, 128, cw - 480, 152};
-    fill(nc, col::surface_container, 16);
+    Rc nc = {cx + 480, 196, cw - 480, 152};
+    card(nc);
     state_layer(nc, ID_NEWS, col::on_surface, 16);
     std::wstring ver, news;
     for (const NoteLine& n : s_notes) {
@@ -1077,8 +1160,8 @@ static void page_play() {
     if (clicked(ID_NEWS, nc)) { s_page = 2; s_notes_scroll = 0; close_popup(); request_frame(); }
 
     // saves: the strip opens the savedata folder
-    Rc sc = {cx, 292, cw, 52};
-    fill(sc, col::surface_container, 16);
+    Rc sc = {cx, 360, cw, 52};
+    card(sc);
     state_layer(sc, ID_SAVES, col::on_surface, 16);
     circle(sc.x + 30, sc.y + 26, 16, col::secondary_container);
     icon(ic::save, {sc.x + 14, sc.y + 10, 32, 32}, col::on_secondary_container);
@@ -1096,18 +1179,18 @@ static void page_play() {
     text(L"Open folder", {sc.r() - 12 - ow, sc.y, ow + 2, sc.h}, F_LABEL, col::primary);
     if (clicked(ID_SAVES, sc)) open_saves();
 
-    text(L"On the keyboard", {cx, 364, cw, 22}, F_LABEL, col::tertiary);
+    text(L"On the keyboard", {cx, 432, cw, 22}, F_LABEL, col::tertiary);
     float colw = cw / 3;
     // as teambuddies.ini has them (Settings, Buttons)
-    keycaps(cx, 392, keys_of({BA_LEFT, BA_UP, BA_RIGHT, BA_DOWN}), L"D-pad", colw);
-    keycaps(cx + colw, 392, keys_of(BA_CROSS), L"Cross", colw);
-    keycaps(cx + 2 * colw, 392, keys_of(BA_CIRCLE), L"Circle", colw);
-    keycaps(cx, 424, keys_of(BA_SQUARE), L"Square", colw);
-    keycaps(cx + colw, 424, keys_of(BA_TRIANGLE), L"Triangle", colw);
-    keycaps(cx + 2 * colw, 424, keys_of(BA_START), L"Start", colw);
-    keycaps(cx, 456, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
-    keycaps(cx + colw, 456, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
-    keycaps(cx + 2 * colw, 456, keys_of(BA_SELECT), L"Select", colw);
+    keycaps(cx, 460, keys_of({BA_LEFT, BA_UP, BA_RIGHT, BA_DOWN}), L"D-pad", colw);
+    keycaps(cx + colw, 460, keys_of(BA_CROSS), L"Cross", colw);
+    keycaps(cx + 2 * colw, 460, keys_of(BA_CIRCLE), L"Circle", colw);
+    keycaps(cx, 492, keys_of(BA_SQUARE), L"Square", colw);
+    keycaps(cx + colw, 492, keys_of(BA_TRIANGLE), L"Triangle", colw);
+    keycaps(cx + 2 * colw, 492, keys_of(BA_START), L"Start", colw);
+    keycaps(cx, 524, keys_of({BA_L1, BA_R1}), L"L1 / R1", colw);
+    keycaps(cx + colw, 524, keys_of({BA_L2, BA_R2}), L"L2 / R2", colw);
+    keycaps(cx + 2 * colw, 524, keys_of(BA_SELECT), L"Select", colw);
 }
 
 static const struct { int w, h; } kSizes[] = {{960, 720}, {1280, 960}, {1440, 1080}, {1600, 1200}, {1920, 1440},
@@ -1609,9 +1692,13 @@ static void page_settings() {
         break;
     }
     case 2: {
-        Rc dr = row(0, L"Disc image",
-                    g_settings.disc.empty() ? L"Not picked yet" : plat::from_ini_path(g_settings.disc), 128);
-        if (button_tonal(ID_DISC_ROW, {dr.x, dr.y + 4, dr.w, 40}, L"Choose", ic::folder)) choose_disc();
+        if (!s_bundle.empty()) // a one-file build: its own disc, nothing to choose
+            row(0, L"Disc image", lang::de() ? L"In dieser exe enthalten" : L"Inside this exe", 0);
+        else {
+            Rc dr = row(0, L"Disc image",
+                        g_settings.disc.empty() ? L"Not picked yet" : plat::from_ini_path(g_settings.disc), 128);
+            if (button_tonal(ID_DISC_ROW, {dr.x, dr.y + 4, dr.w, 40}, L"Choose", ic::folder)) choose_disc();
+        }
         if (toggle(ID_SKIPINTRO,
                    row(1, L"Skip intro movies", L"Straight to the main menu, no logos, movies or title screen", 52),
                    s.skip_intro))
@@ -1929,6 +2016,7 @@ static void draw() {
     if (!ui::begin_frame()) return;
     ui::set_modal(s_dlg);
     lang::mode() = g_settings.language;
+    backdrop();
     if (s_page != 1 || s_tab != 5) s_cap_action = -1; // the Buttons tab was left while a key slot waited
     nav();
     if (s_page == 0) page_play();

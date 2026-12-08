@@ -219,6 +219,41 @@ void line(float x0, float y0, float x1, float y1, u32 c, float width) {
     s_rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), s_brush, width);
 }
 
+void gradient(Rc r, u32 from, u32 to, float radius, float angle) {
+    // the brush runs along the angle through r's centre, from one corner's projection to the opposite one's
+    const float a = angle * 3.14159265f / 180, dx = std::cos(a), dy = std::sin(a);
+    const float half = (std::fabs(dx) * r.w + std::fabs(dy) * r.h) / 2, mx = r.x + r.w / 2, my = r.y + r.h / 2;
+    const D2D1_GRADIENT_STOP st[2] = {{0, c2d(from)}, {1, c2d(to)}};
+    ID2D1GradientStopCollection* sc = nullptr;
+    ID2D1LinearGradientBrush* b = nullptr;
+    if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 2, &sc)) &&
+        SUCCEEDED(s_rt->CreateLinearGradientBrush(
+            D2D1::LinearGradientBrushProperties(D2D1::Point2F(mx - dx * half, my - dy * half), D2D1::Point2F(mx + dx * half, my + dy * half)),
+            sc, &b))) {
+        if (radius > 0) s_rt->FillRoundedRectangle(D2D1::RoundedRect(r2d(r), radius, radius), b);
+        else s_rt->FillRectangle(r2d(r), b);
+    }
+    release(b);
+    release(sc);
+}
+
+void glow(float cx, float cy, float rx, float ry, u32 c) {
+    if (!(c >> 24) || rx <= 0 || ry <= 0) return;
+    D2D1_GRADIENT_STOP st[5]; // (1 - d)^2 in four straight pieces
+    for (int i = 0; i < 5; i++) {
+        const float t = i / 4.0f;
+        st[i] = {t, c2d(col::alpha(c, (1 - t) * (1 - t)))};
+    }
+    ID2D1GradientStopCollection* sc = nullptr;
+    ID2D1RadialGradientBrush* b = nullptr;
+    if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 5, &sc)) &&
+        SUCCEEDED(s_rt->CreateRadialGradientBrush(
+            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), rx, ry), sc, &b)))
+        s_rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rx, ry), b);
+    release(b);
+    release(sc);
+}
+
 void text(const std::wstring& src, Rc r, Font f, u32 c, Align a, bool wrap) {
     const std::wstring& s = lang::tr(src);
     IDWriteTextFormat* fmt = s_fmt[f];

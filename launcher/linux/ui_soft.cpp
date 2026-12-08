@@ -570,6 +570,50 @@ void circle(float cx, float cy, float rad, u32 c) {
     rrect_fill((cx - rad) * s, (cy - rad) * s, (cx + rad) * s, (cy + rad) * s, rad * s, c);
 }
 
+// ui_d2d.cpp's gradient: the colour at a pixel is from its place along the angle through r's centre
+static u32 mix(u32 a, u32 b, float t) {
+    auto ch = [&](int s) { return (u32)std::lround(((a >> s) & 255) + (((int)((b >> s) & 255) - (int)((a >> s) & 255)) * t)) << s; };
+    return ch(24) | ch(16) | ch(8) | ch(0);
+}
+
+void gradient(Rc r, u32 from, u32 to, float radius, float angle) {
+    if (!(from >> 24) && !(to >> 24)) return;
+    const float s = s_cv.scale, x0 = r.x * s, y0 = r.y * s, x1 = (r.x + r.w) * s, y1 = (r.y + r.h) * s;
+    const RR o(x0, y0, x1, y1, radius * s);
+    if (o.empty) return;
+    const float a = angle * 3.14159265f / 180, dx = std::cos(a), dy = std::sin(a);
+    const float len = std::max(1e-3f, std::fabs(dx) * (x1 - x0) + std::fabs(dy) * (y1 - y0));
+    const int ix0 = std::max(s_clip.x0, (int)std::floor(x0)), ix1 = std::min(s_clip.x1, (int)std::ceil(x1));
+    const int iy0 = std::max(s_clip.y0, (int)std::floor(y0)), iy1 = std::min(s_clip.y1, (int)std::ceil(y1));
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t* p = s_cv.px + (size_t)y * s_cv.w;
+        const float py = y + 0.5f;
+        for (int x = ix0; x < ix1; x++) {
+            const float px = x + 0.5f, cov = cov_of(o.sd(px, py));
+            if (cov <= 0) continue;
+            const u32 c = mix(from, to, std::clamp(((px - o.cx) * dx + (py - o.cy) * dy) / len + 0.5f, 0.0f, 1.0f));
+            blend(p[x], c, alpha_of(c, cov));
+        }
+    }
+}
+
+void glow(float cx, float cy, float rx, float ry, u32 c) {
+    if (!(c >> 24) || rx <= 0 || ry <= 0) return;
+    const float s = s_cv.scale, X = cx * s, Y = cy * s, RX = rx * s, RY = ry * s;
+    const int ix0 = std::max(s_clip.x0, (int)std::floor(X - RX)), ix1 = std::min(s_clip.x1, (int)std::ceil(X + RX));
+    const int iy0 = std::max(s_clip.y0, (int)std::floor(Y - RY)), iy1 = std::min(s_clip.y1, (int)std::ceil(Y + RY));
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t* p = s_cv.px + (size_t)y * s_cv.w;
+        const float v = (y + 0.5f - Y) / RY;
+        for (int x = ix0; x < ix1; x++) {
+            const float u = (x + 0.5f - X) / RX, d2 = u * u + v * v;
+            if (d2 >= 1) continue;
+            const float k = 1 - std::sqrt(d2);
+            blend(p[x], c, alpha_of(c, k * k));
+        }
+    }
+}
+
 void line(float x0, float y0, float x1, float y1, u32 c, float width) {
     if (!(c >> 24)) return;
     const float s = s_cv.scale, hw = width / 2;
