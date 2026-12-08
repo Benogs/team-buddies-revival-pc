@@ -157,6 +157,11 @@ void redraw() { s_dirty = true; }
 void set_timer(int id, int ms) { s_timers[id] = {std::max(ms, 1), SDL_GetTicks() + (unsigned)std::max(ms, 1)}; }
 void kill_timer(int id) { s_timers.erase(id); }
 void minimize() { if (s_window) SDL_MinimizeWindow(s_window); }
+bool focused() {
+    if (!s_window) return false;
+    const SDL_WindowFlags f = SDL_GetWindowFlags(s_window);
+    return (f & SDL_WINDOW_INPUT_FOCUS) && !(f & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+}
 void close() {
     if (app_can_close()) s_running = false;
 }

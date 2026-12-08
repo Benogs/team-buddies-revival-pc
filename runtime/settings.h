@@ -74,6 +74,9 @@ struct Settings {
     bool fast_loading = true;  // while the game reads the disc it runs unpaced (the loading screens go by quickly)
     bool check_updates = true; // the launcher looks for a newer release on GitHub when it opens
     std::string update_skip;   // a release's tag the launcher's update pop-up was told to skip ("v0.3.0")
+    std::string notes_seen;    // the newest version whose patch notes the launcher's What's new pop-up showed
+    long long play_seconds = 0; // time played, started from the launcher
+    long long last_played = 0;  // when the last game ended (seconds since 1970), 0 never
     bool discord = true;       // Discord Rich Presence: what you're playing shows on your Discord profile
     int log_level = 1;
     int button_icons = 0;      // 0 = follow the input device, 1 = PlayStation, 2 = Xbox, 3 = keyboard

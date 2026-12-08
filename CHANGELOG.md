@@ -1,5 +1,23 @@
 # Änderungen
 
+## 0.0.27 - 2026-12-08
+
+### Neu
+- Die Buddies im Launcher sind jetzt die echten aus dem Spiel: Modell, Teamfarben und Kisten liest der Launcher beim
+  Start von deiner eigenen Disc (nichts davon steckt im Download). Auf der Spielseite leben sie: Sie atmen,
+  blinzeln, schauen zur Maus, hüpfen, wenn die Maus über sie fährt, drehen sich bei einem Klick einmal um sich
+  selbst, und ab und zu winkt einer. Unter „Wer spielt“ sitzt für jeden Spieler ein Buddy in seiner Teamfarbe,
+  freie Plätze schlafen grau. Sie bewegen sich nur, solange der Launcher im Vordergrund ist. Ohne Disc stehen dort
+  schlichte Farbpunkte.
+- Spielzeit: Unter der Überschrift steht, wie lange du über den Launcher schon gespielt hast und wann zuletzt
+  (`play_time` und `last_played` in teambuddies.ini).
+- „Was ist neu“: Nach einem Update zeigt der Launcher einmal, was sich seit deiner letzten Version geändert hat
+  (`notes_seen` in teambuddies.ini); „Alle Patch-Notes“ öffnet die ganze Liste.
+
+### Geändert
+- Der Launcher zeichnet schneller: Farbverläufe und Textgrößen rechnet er einmal aus statt bei jedem Bild.
+- Online spielt diese Version mit 0.0.26 zusammen (der Spielcode ist derselbe).
+
 ## 0.0.26 - 2026-12-08
 
 ### Geändert

@@ -73,6 +73,9 @@ void line(float x0, float y0, float x1, float y1, u32 c, float width = 1);
 void gradient(Rc r, u32 from, u32 to, float radius = 0, float angle = 90);
 // a soft light: c at (cx, cy), fading as (1 - d)^2 to nothing at the ellipse rx x ry
 void glow(float cx, float cy, float rx, float ry, u32 c);
+// a picture: w x h pixels 0xAARRGGBB with the colour premultiplied by alpha, scaled smoothly into r, faded by opacity
+void image(const u32* px, int w, int h, Rc r, float opacity = 1);
+float pixel_scale();          // the screen's pixels per DIP in the frame being drawn (a snapshot: 1.5)
 void text(const std::wstring& s, Rc r, Font f, u32 c, Align a = A_LEFT, bool wrap = false);
 void icon(wchar_t g, Rc r, u32 c, Font f = F_ICON);
 float text_width(const std::wstring& s, Font f);

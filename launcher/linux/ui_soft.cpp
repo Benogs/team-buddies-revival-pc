@@ -614,6 +614,41 @@ void glow(float cx, float cy, float rx, float ry, u32 c) {
     }
 }
 
+// premultiplied pixels, sampled between their centres (bilinear), over the opaque canvas
+void image(const u32* px, int w, int h, Rc r, float opacity) {
+    if (!px || w <= 0 || h <= 0 || opacity <= 0 || r.w <= 0 || r.h <= 0) return;
+    const float s = s_cv.scale, X0 = r.x * s, Y0 = r.y * s, X1 = r.r() * s, Y1 = r.b() * s;
+    const int ix0 = std::max(s_clip.x0, (int)std::floor(X0)), ix1 = std::min(s_clip.x1, (int)std::ceil(X1));
+    const int iy0 = std::max(s_clip.y0, (int)std::floor(Y0)), iy1 = std::min(s_clip.y1, (int)std::ceil(Y1));
+    const float kx = w / (X1 - X0), ky = h / (Y1 - Y0), op = std::min(opacity, 1.0f);
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t* p = s_cv.px + (size_t)y * s_cv.w;
+        const float sy = std::clamp((y + 0.5f - Y0) * ky - 0.5f, 0.0f, (float)h - 1);
+        const int y0 = (int)sy, y1 = std::min(y0 + 1, h - 1);
+        const float fy = sy - y0;
+        for (int x = ix0; x < ix1; x++) {
+            const float sx = std::clamp((x + 0.5f - X0) * kx - 0.5f, 0.0f, (float)w - 1);
+            const int x0 = (int)sx, x1 = std::min(x0 + 1, w - 1);
+            const float fx = sx - x0;
+            float c[4];
+            for (int k = 0; k < 4; k++) {
+                const int sh = 8 * k;
+                const float a = ((px[y0 * w + x0] >> sh) & 255) * (1 - fx) + ((px[y0 * w + x1] >> sh) & 255) * fx;
+                const float b = ((px[y1 * w + x0] >> sh) & 255) * (1 - fx) + ((px[y1 * w + x1] >> sh) & 255) * fx;
+                c[k] = (a * (1 - fy) + b * fy) * op; // k: 0 blue, 1 green, 2 red, 3 alpha
+            }
+            if (c[3] <= 0.5f) continue;
+            const float keep = 1 - c[3] / 255;
+            const uint32_t d = p[x];
+            const int dr = (int)std::lround(((d >> 16) & 255) * keep + c[2]), dg = (int)std::lround(((d >> 8) & 255) * keep + c[1]);
+            const int db = (int)std::lround((d & 255) * keep + c[0]);
+            p[x] = 0xFF000000u | (uint32_t)std::min(dr, 255) << 16 | (uint32_t)std::min(dg, 255) << 8 | (uint32_t)std::min(db, 255);
+        }
+    }
+}
+
+float pixel_scale() { return s_cv.scale; }
+
 void line(float x0, float y0, float x1, float y1, u32 c, float width) {
     if (!(c >> 24)) return;
     const float s = s_cv.scale, hw = width / 2;

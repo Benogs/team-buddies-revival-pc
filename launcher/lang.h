@@ -294,6 +294,8 @@ inline const std::wstring& tr(const std::wstring& s) {
         // Patch notes, the update pop-up
         {L"Everything new or fixed in this port, newest first.", L"Alles Neue und Behobene dieser Portierung, das Neueste zuerst."},
         {L"Update available", L"Update verfügbar"},
+        {L"What's new", L"Was ist neu"},
+        {L"Got it", L"Alles klar"},
         {L"Skip this version", L"Diese Version überspringen"},
         {L"Later", L"Später"},
         // snack bar messages

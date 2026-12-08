@@ -117,6 +117,7 @@ void redraw() { if (s_hwnd) InvalidateRect(s_hwnd, nullptr, FALSE); }
 void set_timer(int id, int ms) { if (s_hwnd) SetTimer(s_hwnd, (UINT_PTR)id, (UINT)ms, nullptr); }
 void kill_timer(int id) { if (s_hwnd) KillTimer(s_hwnd, (UINT_PTR)id); }
 void minimize() { ShowWindow(s_hwnd, SW_MINIMIZE); }
+bool focused() { return s_hwnd && GetForegroundWindow() == s_hwnd && IsWindowVisible(s_hwnd) && !IsIconic(s_hwnd); }
 void close() { PostMessageW(s_hwnd, WM_CLOSE, 0, 0); }
 void post(int msg, int arg) { PostMessageW(s_hwnd, WM_APP_MSG, (WPARAM)msg, (LPARAM)arg); }
 static DWORD WINAPI thread_main(void* fn) {

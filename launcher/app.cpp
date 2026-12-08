@@ -9,6 +9,7 @@
 #include "update.h"
 #include "update_impl.h" // release_notes: the snapshots feed it a release as GitHub sends it
 #include "bundle.h"
+#include "buddies.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -24,7 +25,7 @@
 
 static const float kWinW = 1040, kWinH = 680;  // DIPs
 static const float kNavW = 248, kFooterH = 80;
-enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS, TIMER_DLG_PAD, TIMER_DISC };
+enum { TIMER_POLL = 1, TIMER_SNACK, TIMER_PROGRESS, TIMER_DLG_PAD, TIMER_DISC, TIMER_BUDDIES };
 
 // ---------------------------------------------------------------- text helpers
 static std::wstring file_name(const std::wstring& p) {
@@ -99,6 +100,8 @@ static std::wstring s_version;     // this build: the newest released version in
 enum UpdateState { UPD_IDLE, UPD_CHECKING, UPD_LATEST, UPD_AVAILABLE, UPD_FAILED, UPD_INSTALLING, UPD_INSTALL_FAILED, UPD_RESTARTING };
 static int s_update = UPD_IDLE;
 static std::wstring s_update_tag;  // the newer release's version (UPD_AVAILABLE and after)
+static bool s_news;               // the What's new pop-up is open
+static bool s_news_then_update;   // the update pop-up opens when it closes
 static bool s_play_after_choose;   // Play was pressed with no disc: start once one is chosen
 
 struct DiscInfo { int state = 0; std::wstring title, detail; } static s_disc; // 0 none, 1 recognised, 2 other game, 3 missing
@@ -129,6 +132,8 @@ static bool disc_installed() {
 #endif
 }
 
+static void buddies_want(const std::wstring& bin, uint64_t start); // the buddies come from this disc (empty: none)
+
 // .cue -> first FILE's .bin; SYSTEM.CNF near the start of the data track names the release's executable.
 // Cached by path and timestamp: it runs whenever the window is activated.
 static void check_disc() {
@@ -141,8 +146,9 @@ static void check_disc() {
     last_path = g_settings.disc;
     last_time = fa.mtime;
     s_disc = DiscInfo();
-    if (g_settings.disc.empty()) return;
+    if (g_settings.disc.empty()) { buddies_want(L"", 0); return; }
     if (!fa.exists || fa.dir) {
+        buddies_want(L"", 0);
         s_disc.state = 3;
         s_disc.title = L"Disc image not found";
         s_disc.detail = path;
@@ -168,6 +174,7 @@ static void check_disc() {
             fclose(f);
         }
         if (bin.empty() || !exists(bin)) {
+            buddies_want(L"", 0);
             s_disc.state = 3;
             s_disc.title = L"Track file missing";
             s_disc.detail = lang::de() ? (bin.empty() ? file_name(path) + L" nennt keine Spurdatei" : file_name(bin) + L" liegt nicht neben der .cue")
@@ -181,9 +188,10 @@ static void check_disc() {
         {"SCES_019.23", L"Team Buddies (Europe)", L"SCES-01923"},
     };
     int found = -1;
+    uint64_t start = 0;
     if (FILE* f = plat::open_file(bin, "rb")) {
         BundleEntry in; // a one-file build: its disc's sectors
-        const uint64_t start = !s_bundle.empty() && bin == s_bundle && bundle_find(f, "disc", in) ? in.offset : 0;
+        start = !s_bundle.empty() && bin == s_bundle && bundle_find(f, "disc", in) ? in.offset : 0;
         bundle_seek(f, start);
         static char buf[1 << 16];
         size_t total = 0, n;
@@ -198,6 +206,7 @@ static void check_disc() {
         fclose(f);
     }
     s_disc.state = found >= 0 ? 1 : 2;
+    buddies_want(found >= 0 ? bin : std::wstring(), start);
     if (found >= 0) {
         s_serial = releases[found].serial;
         if (!s_save_root.empty()) s_saves = s_save_root + s_serial + plat::kSep;
@@ -518,6 +527,8 @@ static void refresh_all() {
     aicache_scan();
 }
 
+static unsigned long long s_play_since; // when the game was started (ticks), 0 when it is not running
+
 static void play();
 static void choose_disc() {
     if (!s_bundle.empty()) { // a one-file build plays the disc inside it: there is none to choose
@@ -556,12 +567,21 @@ static void play() {
         return;
     }
     s_game = true;
+    s_play_since = plat::ticks_ms();
     ui::close_popup();
 }
 
 static void game_exited(int code) {
     s_game = false;
     settings_load(s_ini); // the game saves hotkey changes (F2-F11) on exit
+    // the time played goes into the ini (the game wrote back what it read)
+    const unsigned long long ms = plat::ticks_ms() - s_play_since;
+    if (s_play_since && ms < 30ull * 86400 * 1000) {
+        g_settings.play_seconds += (long long)(ms / 1000);
+        g_settings.last_played = plat::now_seconds();
+        save();
+    }
+    s_play_since = 0;
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     refresh_all();
     plat::game_ended();
@@ -690,7 +710,10 @@ static void update_checked(int result) {
         // the check at start asks once (the side bar's check does not), unless this version was skipped: the card
         // still offers it
         if (s_update_quiet && !s_update_auto) {
-            if (plat::to_utf8(s_update_raw_tag) != g_settings.update_skip) update_dialog_open();
+            if (plat::to_utf8(s_update_raw_tag) != g_settings.update_skip) {
+                if (s_news) s_news_then_update = true; // after What's new
+                else update_dialog_open();
+            }
             else update_log(L"popup: %ls was skipped, not shown", s_update_raw_tag.c_str());
         }
     }
@@ -747,6 +770,9 @@ enum Ids { // widget ids (segmented buttons use id*32+segment, keep these below 
     ID_BIND_DEV = 90, ID_BIND = 100, // ID_BIND + action * 8 + 0/1: key slots, 2/3: their clear buttons, 4: controller
     ID_BIND_MOUSE = 600, // + MouseInput: what each mouse button presses
     ID_DLG = 900, ID_DLG_SKIP, ID_DLG_LATER, ID_DLG_UPDATE, ID_DLG_NOTES, // the update pop-up
+    ID_BUDDY = 910,      // + 0..7: the buddies (0-3 the top of the Play page, 4-7 the seats)
+    ID_BUDDY_LOOK = 920, // + 0..7: where each looks
+    ID_BUDDY_FADE = 930, ID_NEWS_DLG, ID_NEWS_OK, ID_NEWS_ALL, ID_NEWS_LIST, // What's new
 };
 
 static float content_x() { return kNavW + 40; }
@@ -936,39 +962,9 @@ static Rc row(int i, const std::wstring& title, const std::wstring& sub, float c
 }
 
 // ---------------------------------------------------------------- pages
-// c darkened by k (0 to 1)
-static u32 darker(u32 c, float k) {
-    auto ch = [&](int sh) { return (u32)(((c >> sh) & 255) * (1 - k)) << sh; };
-    return 0xFF000000 | ch(16) | ch(8) | ch(0);
-}
-
-// A buddy, the game's capsule fellow: a pill, two feet, two hands and two eyes looking towards the Play button.
-// x, y: the pill's top left; w: its width. on: somebody plays in this seat; otherwise an outline with its eyes
-// shut (dim: the seat needs the multitap first).
-static void buddy(float x, float y, float w, u32 c, bool on, bool dim) {
-    using namespace ui;
-    const float h = std::floor(w * 1.34f), mid = x + w / 2, ey = y + h * 0.36f, ex = w * 0.19f;
-    if (!on) {
-        const u32 o = col::alpha(col::outline, dim ? 0.35f : 0.8f);
-        stroke({x, y, w, h}, o, w / 2, 1.5f);
-        line(mid - ex - 4, ey, mid - ex + 4, ey, o, 1.5f);
-        line(mid + ex - 4, ey, mid + ex + 4, ey, o, 1.5f);
-        return;
-    }
-    const u32 sole = darker(c, 0.3f);
-    fill({x + w * 0.06f, y + h - 6, w * 0.38f, 10}, sole, 5); // feet, behind the pill
-    fill({x + w * 0.56f, y + h - 6, w * 0.38f, 10}, sole, 5);
-    circle(x - 2, y + h * 0.62f, w * 0.15f, c); // hands
-    circle(x + w + 2, y + h * 0.62f, w * 0.15f, c);
-    fill({x, y, w, h}, c, w / 2);
-    for (float s : {-1.0f, 1.0f}) {
-        circle(mid + s * ex, ey, w * 0.14f, 0xFFFFFFFF);
-        circle(mid + s * ex + 1.5f, ey + 1.5f, w * 0.065f, 0xFF1A1B21);
-    }
-}
-
-// ---------------------------------------------------------------- the look: lights, cards, the Play page's top
-static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A}; // the game's teams: yellow, blue, red, green
+// ---------------------------------------------------------------- the look: lights, cards
+// the four teams' colours as the launcher draws them without a disc (seat tokens): yellow, blue, red, green
+static const u32 kTeam[] = {0xFFEBC248, 0xFFB4C5FF, 0xFFFFB4AB, 0xFF9AD49A};
 
 // behind every page: a green light from the top right, a teal one from the bottom
 static void backdrop() {
@@ -985,21 +981,117 @@ static void card(Rc r, float radius = 16) {
     stroke(r, col::alpha(0xFFFFFFFF, 0.07f), radius);
 }
 
-// a wooden crate, s across: a dark frame, planks lit from above, a brace
-static void crate(float x, float y, float s) {
-    using namespace ui;
-    fill({x, y, s, s}, 0xFF5E3B1E, 4);
-    gradient({x + 4, y + 4, s - 8, s - 8}, 0xFFB98244, 0xFF8A5A2C, 2);
-    for (int i = 1; i < 3; i++) {
-        const float py = std::floor(y + 4 + i * (s - 8) / 3) + 0.5f;
-        line(x + 4, py, x + s - 4, py, col::alpha(0xFF4A2E15, 0.55f));
+// ---------------------------------------------------------------- the buddies (buddies.cpp: the game's own, from the disc)
+// The model comes from the disc the launcher plays (check_disc: once it is Team Buddies), read on a worker; until
+// then, and without a disc, there are none. On the Play page they live a little: they breathe, their hands float,
+// they blink now and then, turn to look at the mouse, hop when it comes over them (and spin when clicked), and one
+// of them waves from time to time. They move only while the launcher has the focus (TIMER_BUDDIES: 15 frames a
+// second as they breathe, 30 for a hop, a spin or a wave).
+static std::wstring s_bud_bin, s_bud_job; // the data track file they should come from; the one the worker reads
+static uint64_t s_bud_start, s_bud_job_start;
+static bool s_bud_busy, s_bud_failed;     // a worker reads; the disc had no buddy to read
+static bool s_bud_go;                     // app_start ran: the window is there for the worker's answer
+static void buddies_worker() {
+    std::string err;
+    plat::post(MSG_BUDDIES_LOADED, buddies::load(s_bud_job, s_bud_job_start, err) ? 1 : 0);
+}
+static void buddies_start() { // a worker for the disc they should come from (one at a time: its answer starts the next)
+    if (!s_bud_go || s_bud_busy || s_bud_bin.empty()) return;
+    s_bud_job = s_bud_bin;
+    s_bud_job_start = s_bud_start;
+    s_bud_busy = plat::run_thread(buddies_worker);
+}
+static void buddies_want(const std::wstring& bin, uint64_t start) {
+    if (bin == s_bud_bin && start == s_bud_start) return;
+    s_bud_bin = bin;
+    s_bud_start = start;
+    s_bud_failed = false;
+    buddies::drop();
+    buddies_start();
+}
+static void buddies_loaded(bool ok) {
+    s_bud_busy = false;
+    if (s_bud_job != s_bud_bin || s_bud_job_start != s_bud_start) { // another disc since: that one
+        buddies::take();
+        buddies::drop();
+        buddies_start();
+        return;
     }
-    line(x + 7, y + s - 7, x + s - 7, y + 7, 0xFF5E3B1E, 4);
-    stroke({x, y, s, s}, col::alpha(0xFF000000, 0.3f), 4);
+    if (ok) buddies::take();
+    else { buddies::drop(); s_bud_failed = true; }
+    plat::redraw();
+}
+
+static double s_shot_clock = -1; // test harness: the buddies' clock stands at this second
+static double clock_s() { return s_shot_clock >= 0 ? s_shot_clock : plat::ticks_ms() / 1000.0; }
+static uint32_t s_rand = 0x2545F491u;
+static float rnd() { // 0..1, for when they blink and wave
+    s_rand ^= s_rand << 13;
+    s_rand ^= s_rand >> 17;
+    s_rand ^= s_rand << 5;
+    return (s_rand & 0xFFFFFF) / 16777216.0f;
+}
+
+struct Life {            // one buddy's moves
+    double blink_at = -1, hop_at = -9, spin_at = -9;
+    bool over = false;   // the mouse was over it
+};
+static Life s_life[8];   // 0-3 the top of the Play page, 4-7 the seats
+static int s_waver = -1; // who waves (0-3), since when; the next wave
+static double s_wave_at = -9, s_wave_next = 8;
+static bool s_bud_moving; // a hop, a spin or a wave: the next frame soon
+static int s_bud_timer;   // TIMER_BUDDIES's ms (0: off)
+static const float kHop = 0.62f, kSpin = 0.8f, kWave = 1.9f; // seconds
+
+// buddy i (t placed, its resting yaw set) as it moves now; over: where it is on the screen (the mouse's target);
+// awake: it breathes, looks and hops (a seat nobody plays sleeps, its eyes shut)
+static void live(int i, buddies::Thing& t, Rc over, bool awake) {
+    using namespace ui;
+    Life& l = s_life[i];
+    const double now = clock_s();
+    const float ph = i * 1.7f;
+    if (l.blink_at < 0) l.blink_at = now + 0.6 + 3.0 * rnd();
+    if (now >= l.blink_at + 0.14) l.blink_at = now + 2.5 + 3.5 * rnd(); // every 2.5 to 6 seconds
+    t.blink = !awake || (now >= l.blink_at && now < l.blink_at + 0.14);
+    if (awake) { // breathing, the hands floating
+        t.hands = 14 * (float)std::sin(now * 2.1 + ph);
+        t.squash = 0.012f * (float)std::sin(now * 2.1 + ph + 1.2);
+    }
+    // the mouse over the window: they turn to it; else their resting yaw; a slow sway
+    float look = t.yaw;
+    if (awake && in.mx >= 0 && !popup_open()) look = std::clamp((in.mx - (over.x + over.w / 2)) / 260.0f, -1.0f, 1.0f) * 0.75f;
+    t.yaw = anim(ID_BUDDY_LOOK + i, look, 5) + (awake ? 0.08f * (float)std::sin(now * 0.6 + ph) : 0.0f);
+    const bool on = awake && hovered(over);
+    if (on && !l.over && now - l.hop_at > kHop) l.hop_at = now; // the mouse came over it
+    l.over = on;
+    if (awake && clicked(ID_BUDDY + i, over)) { l.hop_at = now; l.spin_at = now; }
+    const float hp = (float)((now - l.hop_at) / kHop), pi = 3.14159265f;
+    if (hp >= 0 && hp < 1) {
+        if (hp < 0.15f) t.squash += 0.12f * std::sin(hp / 0.15f * pi); // a crouch
+        else if (hp < 0.85f) {                                          // up and down, stretched
+            const float a = std::sin((hp - 0.15f) / 0.7f * pi);
+            t.y += 170 * a;
+            t.squash -= 0.07f * a;
+            t.shadow *= 1 - 0.5f * a;
+        } else t.squash += 0.1f * std::sin((hp - 0.85f) / 0.15f * pi); // landing
+        s_bud_moving = true;
+    }
+    const float sp = (float)((now - l.spin_at) / kSpin);
+    if (sp >= 0 && sp < 1) { t.yaw += 2 * pi * sp * sp * (3 - 2 * sp); s_bud_moving = true; }
+    if (s_waver == i) {
+        const float w = (float)((now - s_wave_at) / kWave);
+        if (w >= 0 && w < 1) {
+            const float e = std::min({1.0f, w / 0.18f, (1 - w) / 0.2f});
+            t.wave = e;
+            t.wiggle = 0.35f * e * (float)std::sin((now - s_wave_at) * 11);
+            s_bud_moving = true;
+        }
+    }
 }
 
 // the top of the Play page, under its headline: green light over the page's black, a halftone that thins out
-// downwards, and the four teams around a stack of crates on the right. Returns where that group starts.
+// downwards, and the four teams around a stack of the game's crates on the right (with a disc: the place is kept
+// while the buddies are read). Returns where that group starts (W - 48 without one).
 static float hero() {
     using namespace ui;
     const Rc h = {kNavW, 0, W - kNavW, 184};
@@ -1011,22 +1103,96 @@ static float hero() {
             if (rad > 0.35f) circle(x, y, rad, col::alpha(col::primary, 0.14f));
         }
     pop_clip();
-    // the group, from the right edge leftwards: red, the crates (yellow on top), blue, green
-    const float bw = 34, bh = std::floor(bw * 1.34f), cs = 38, gap = 10;
-    const float x0 = W - 48 - (2 * (bw + gap) + 2 * cs + 2 + gap + bw), ground = h.b() - 18;
-    const float px = x0 + 2 * (bw + gap), stand = ground + 1 - 4 - bh; // a buddy's feet reach 4 below its body
-    glow(px + cs, ground - 46, 170, 112, col::alpha(col::primary, 0.2f));
-    glow(x0 + (W - 48 - x0) / 2, ground + 3, (W - 48 - x0) / 2 + 16, 9, col::alpha(0xFF000000, 0.5f));
-    crate(px, ground - cs, cs);
-    crate(px + cs + 2, ground - cs, cs);
-    crate(px + (cs + 2) / 2, ground - 2 * cs - 1, cs);
-    const float tops[4] = {ground - 2 * cs - 1 + 1 - 4 - bh, stand, stand, stand};
-    const float xs[4] = {px + (cs + 2) / 2 + (cs - bw) / 2, x0 + bw + gap, px + 2 * cs + 2 + gap, x0};
-    for (int i = 0; i < 4; i++) {
-        if (i) glow(xs[i] + bw / 2, ground + 3, bw * 0.7f, 5, col::alpha(0xFF000000, 0.55f));
-        buddy(xs[i], tops[i], bw, kTeam[i], true, false);
+    const float fade = anim(ID_BUDDY_FADE, buddies::ready() ? 1.0f : 0.0f, 5); // they come in softly
+    if (!buddies::ready() && (s_disc.state != 1 || s_bud_failed)) return W - 48;
+    // the scene, in the model's units (a buddy is 500 tall, a crate 400): two crates with one on top and yellow on
+    // it, blue and green on the left, red on the right; the ground 18 above the bottom
+    buddies::View v;
+    v.scale = 0.105f;
+    v.pitch = 0.22f;
+    v.left = -1580;
+    v.bottom = -18 / v.scale;
+    const Rc r = {W - 40 - 2560 * v.scale, 0, 2560 * v.scale, h.b()};
+    const float gx = r.x + 8;
+    if (!buddies::ready()) return gx;
+    glow(r.x + 1580 * v.scale, h.b() - 78, 190, 118, col::alpha(col::primary, 0.2f * fade));
+    std::vector<buddies::Thing> s(7);
+    const float crates[3][3] = {{-205, 0, 0}, {205, 0, 0}, {0, 400, -10}};
+    for (int i = 0; i < 3; i++) {
+        s[i].kind = 1;
+        s[i].x = crates[i][0];
+        s[i].y = s[i].ground = crates[i][1];
+        s[i].z = crates[i][2];
+        s[i].shadow = i < 2 ? 0.55f : 0.45f;
     }
-    return x0;
+    static const struct { int team; float x, y, z, yaw; } kBud[4] = {
+        {buddies::YELLOW, 0, 800, 0, -0.25f}, {buddies::BLUE, -690, 0, 120, -0.1f},
+        {buddies::GREEN, -1230, 0, 30, 0.25f}, {buddies::RED, 700, 0, 110, -0.45f}};
+    const double now = clock_s();
+    if (s_shot_clock < 0 && now >= s_wave_next) { // somebody waves now and then
+        s_waver = (int)(rnd() * 4) & 3;
+        s_wave_at = now;
+        s_wave_next = now + 12 + 14 * rnd();
+    }
+    for (int i = 0; i < 4; i++) {
+        buddies::Thing& t = s[3 + i];
+        t.team = kBud[i].team;
+        t.x = kBud[i].x;
+        t.y = t.ground = kBud[i].y;
+        t.z = kBud[i].z;
+        t.yaw = kBud[i].yaw;
+        live(i, t, buddies::bounds(r, v, t), true);
+    }
+    buddies::draw(0, r, v, s, fade);
+    return gx;
+}
+
+// seat i of the Play page's card: its buddy stands with its feet at (cx, ground). on: somebody plays there (k: the
+// hop it joins with); else it sleeps, grey and faint (locked: fainter, the seat needs the multitap first). Without
+// a disc: a token in the team's colour.
+static void seat(int i, float cx, float ground, bool on, bool locked, float k) {
+    using namespace ui;
+    if (!buddies::ready()) {
+        if (on) {
+            glow(cx, ground - 26, 30, 30, col::alpha(kTeam[i], 0.25f));
+            circle(cx, ground - 26, 17, kTeam[i]);
+        } else stroke({cx - 17, ground - 43, 34, 34}, col::alpha(col::outline, locked ? 0.35f : 0.8f), 17, 1.5f);
+        return;
+    }
+    static const int kSeatTeam[4] = {buddies::YELLOW, buddies::BLUE, buddies::RED, buddies::GREEN};
+    buddies::View v;
+    v.scale = 0.1f;
+    v.pitch = 0.16f;
+    v.left = -340;
+    v.bottom = -4 / v.scale;
+    const Rc r = {cx - 34, ground - 84, 68, 88};
+    buddies::Thing t;
+    t.team = on ? kSeatTeam[i] : buddies::GREY;
+    t.yaw = -0.3f;
+    t.shadow = on ? 0.6f : 0.3f;
+    live(4 + i, t, buddies::bounds(r, v, t), on);
+    if (on) t.y += 800 * k * (1 - k); // joining: a hop
+    buddies::draw(1 + i, r, v, {t}, on ? 1.0f : locked ? 0.3f : 0.55f);
+}
+
+// time played (the launcher counts it, play_time in the ini), and when last
+static void play_time(float x, float y) {
+    using namespace ui;
+    if (g_settings.play_seconds <= 0 && g_settings.last_played <= 0) return;
+    const bool de = lang::de();
+    const long long m = g_settings.play_seconds / 60, hh = m / 60;
+    wchar_t buf[96];
+    if (m < 1) swprintf(buf, 96, de ? L"Unter einer Minute gespielt" : L"Under a minute played");
+    else if (hh == 0) swprintf(buf, 96, de ? L"%lld Min. gespielt" : L"%lld min played", m);
+    else swprintf(buf, 96, de ? L"%lld Std. %lld Min. gespielt" : L"%lld h %lld min played", hh, m % 60);
+    std::wstring s = buf;
+    if (g_settings.last_played > 0) s += (de ? L" \u00B7 zuletzt " : L" \u00B7 last played ") + ago(g_settings.last_played);
+    const float tw = text_width(s, F_LABEL_SMALL);
+    const Rc chip = {x, y, tw + 44, 28};
+    fill(chip, col::alpha(col::primary, 0.12f), 14);
+    stroke(chip, col::alpha(col::primary, 0.3f), 14);
+    icon(ic::game, {chip.x + 10, chip.y, 18, chip.h}, col::primary);
+    text(s, {chip.x + 34, chip.y, tw + 4, chip.h}, F_LABEL_SMALL, col::on_primary_container);
 }
 
 // s wrapped into r; what does not fit is cut at a word and ends in an ellipsis
@@ -1102,6 +1268,7 @@ static void page_play() {
     const float gx = hero(); // the headline may reach over to the stack of crates, the line under it to the group
     text(head, {cx, 40, gx + 94 - cx, 56}, F_DISPLAY, col::on_surface);
     text(sub, {cx, 98, gx - 24 - cx, 44}, F_BODY, col::on_surface_variant, A_LEFT, true);
+    play_time(cx, 148);
 
     // who can play on this PC right now: the keyboard is player 1 and shares it with the first controller; every
     // controller after that is the next player, up to two, or four with the multitap
@@ -1130,8 +1297,7 @@ static void page_play() {
         const bool on = i < ready, locked = i >= seats;
         const float sx = x0 + i * pitch;
         const float k = anim(ID_SEAT + i, on ? 1.0f : 0.0f, 14); // a new player hops in
-        if (on) glow(sx + bw / 2, pc.y + 84, bw * 0.62f, 5, col::alpha(0xFF000000, 0.5f * (1 - k * (1 - k) * 2)));
-        buddy(sx, pc.y + 26 - (on ? 24 * k * (1 - k) : 0), bw, kTeam[i], on, locked);
+        seat(i, sx + bw / 2, pc.y + 86, on, locked, k);
         const u32 ink = on ? col::on_surface : col::alpha(col::on_surface_variant, locked ? 0.38f : 0.7f);
         text(L"P" + std::to_wstring(i + 1), {sx - 10, pc.y + 94, bw + 20, 18}, F_LABEL_SMALL, ink, A_CENTER);
         // what plays there: the keyboard and the first controller for player 1, a controller for the others
@@ -1849,6 +2015,107 @@ static void page_notes() {
     notes_list(s_notes, {content_x(), 132, content_w(), H - kFooterH - 132 - 8}, s_notes_scroll, ID_NAV + 30);
 }
 
+// ---------------------------------------------------------------- What's new: the patch notes once after an update
+// The first start of a newer version than the one whose notes the launcher last showed (notes_seen in the ini)
+// opens the notes of every version since, over the window; Got it (Enter, Esc) closes it, All patch notes goes to
+// the page. Nothing in notes_seen: only when the launcher that installed this one started it (--updated), with
+// this version's notes; a first start ever shows nothing, there is nothing new yet. While it is open the update
+// pop-up waits.
+static float s_news_scroll, s_news_page = 160;
+static int s_news_versions;      // how many versions its notes cover
+static Uint64 s_news_since;      // when it opened: Enter or Esc in its first half second is not taken
+static std::vector<NoteLine> s_news_notes;
+
+// version a before b ("0.0.9" < "0.0.26": by number)
+static bool older(const std::wstring& a, const std::wstring& b) {
+    auto nums = [](const std::wstring& s) {
+        std::vector<long> v;
+        for (size_t p = 0; p < s.size();) {
+            v.push_back(wcstol(s.c_str() + p, nullptr, 10));
+            const size_t d = s.find(L'.', p);
+            if (d == std::wstring::npos) break;
+            p = d + 1;
+        }
+        return v;
+    };
+    return nums(a) < nums(b);
+}
+
+// since: the version whose notes were seen last ("" = this one's only)
+static void news_open(const std::wstring& since) {
+    s_news_notes.clear();
+    s_news_versions = 0;
+    bool take = false;
+    for (const NoteLine& n : s_notes) {
+        if (n.kind == 0) {
+            const std::wstring ver = n.text.substr(0, n.text.find(L' '));
+            take = !ver.empty() && iswdigit(ver[0]) && (since.empty() ? s_news_versions == 0 : older(since, ver)) && !older(s_version, ver);
+            if (take) s_news_versions++;
+        }
+        if (take) s_news_notes.push_back(n);
+    }
+    if (s_news_notes.empty()) return;
+    if (s_news_versions == 1) s_news_notes.erase(s_news_notes.begin()); // the title names the version
+    s_news = true;
+    s_news_scroll = 0;
+    s_news_since = SDL_GetTicks();
+    s_cap_action = -1;
+    ui::close_popup();
+    plat::redraw();
+}
+
+static void news_close(bool all_notes) {
+    if (SDL_GetTicks() - s_news_since < 500) return;
+    s_news = false;
+    if (all_notes) { s_page = 2; s_notes_scroll = 0; }
+    if (s_news_then_update) { s_news_then_update = false; update_dialog_open(); }
+    plat::redraw();
+}
+
+static void news_dialog() {
+    using namespace ui;
+    const float t = anim(ID_NEWS_DLG, s_news ? 1.0f : 0.0f, s_news ? 14.0f : 1000.0f); // fades and rises in
+    if (!s_news) return;
+    const bool de = lang::de();
+    const float pad = 24, dw = std::min(560.0f, W - 48), nw = dw - 2 * pad;
+    float total = 0;
+    for (const NoteLine& n : s_news_notes) total += note_h(n, nw - 24);
+    const float nh = std::min(total + 16, std::max(120.0f, H - 330));
+    const float dh = pad + 24 + 16 + 30 + 8 + 20 + 16 + nh + 24 + 40 + pad;
+    const Rc d = {std::round((W - dw) / 2), std::round((H - dh) / 2 + (1 - t) * 24), dw, dh};
+    fill({0, 0, W, H}, col::alpha(0xFF000000, 0.32f * t)); // the scrim
+    modal_drawing(true);
+    fill(d, col::surface_high, 28);
+    glow(d.x + d.w / 2, d.y, d.w * 0.5f, 90, col::alpha(col::primary, 0.12f));
+    float y = d.y + pad;
+    icon(ic::notes, {d.x, y, d.w, 24}, col::primary, F_ICON_LARGE);
+    y += 24 + 16;
+    text(L"What's new", {d.x + pad, y, nw, 30}, F_TITLE_LARGE, col::on_surface, A_CENTER);
+    y += 30 + 8;
+    const std::wstring sub = s_news_versions > 1
+        ? (de ? L"Version " + s_version + L" ist da. Das hat sich seit deinem letzten Start getan:"
+              : L"Version " + s_version + L" is here. This changed since you last played:")
+        : (de ? L"Version " + s_version + L" ist da. Das ist neu:" : L"Version " + s_version + L" is here. This is new:");
+    text(sub, {d.x + pad, y, nw, 20}, F_BODY, col::on_surface_variant, A_CENTER);
+    y += 20 + 16;
+    const Rc view = {d.x + pad, y, nw, nh};
+    s_news_page = std::max(40.0f, nh - 40);
+    if (notes_list(s_news_notes, view, s_news_scroll, ID_NEWS_LIST) > 0) { // it scrolls: dividers mark its edges
+        line(view.x, view.y, view.r(), view.y, col::outline_variant);
+        line(view.x, view.b(), view.r(), view.b(), col::outline_variant);
+    }
+    y += nh + 24;
+    const std::wstring ok = L"Got it", all = L"All patch notes";
+    const Rc ro = {d.r() - pad - (text_width(ok, F_LABEL) + 48), y, text_width(ok, F_LABEL) + 48, 40};
+    const Rc ra = {d.x + pad - 12, y, text_width(all, F_LABEL) + 24, 40}; // a text button: its label on the edge
+    int chosen = -1;
+    if (button_text(ID_NEWS_ALL, ra, all)) chosen = 1;
+    if (button_filled(ID_NEWS_OK, ro, ok, ic::check)) chosen = 0;
+    modal_drawing(false);
+    if (chosen < 0 && in.escape) chosen = 0;
+    if (chosen >= 0) news_close(chosen == 1);
+}
+
 // ---------------------------------------------------------------- the update pop-up
 // The check at start found a newer release: its version, its notes from GitHub (plain text: release_notes) and
 // Update now / Later / Skip this version, over the window, which takes no input until it closes (but for the
@@ -1920,6 +2187,13 @@ static void dlg_test() {
 }
 
 bool app_key_nav(int key) {
+    if (s_news) { // What's new: the arrows and pages scroll, Enter / Space and Esc close it
+        if (key == NK_UP || key == NK_DOWN) s_news_scroll += key == NK_UP ? -40.0f : 40.0f;
+        else if (key == NK_PAGE_UP || key == NK_PAGE_DOWN) s_news_scroll += key == NK_PAGE_UP ? -s_news_page : s_news_page;
+        else if (key == NK_CHOOSE || key == NK_BACK) news_close(false);
+        plat::redraw();
+        return true;
+    }
     if (!s_dlg) return false;
     s_dlg_keys = true;
     if (key == NK_NEXT) s_dlg_focus = (s_dlg_focus + 1) % 3; // the focus stays in the pop-up
@@ -2014,7 +2288,8 @@ static void update_dialog() {
 
 static void draw() {
     if (!ui::begin_frame()) return;
-    ui::set_modal(s_dlg);
+    ui::set_modal(s_dlg || s_news);
+    s_bud_moving = false;
     lang::mode() = g_settings.language;
     backdrop();
     if (s_page != 1 || s_tab != 5) s_cap_action = -1; // the Buttons tab was left while a key slot waited
@@ -2024,6 +2299,16 @@ static void draw() {
     else page_notes();
     footer();
     update_dialog();
+    news_dialog();
+    // the buddies move while the launcher has the focus: their breath is slow (under a fifth of a pixel a frame at
+    // 15 frames a second), a hop, a spin or a wave gets 30
+    const bool idle = s_page == 0 && !s_game && buddies::ready() && plat::focused();
+    const int every = !idle ? 0 : s_bud_moving ? 33 : 66;
+    if (every != s_bud_timer) {
+        s_bud_timer = every;
+        if (every) plat::set_timer(TIMER_BUDDIES, every);
+        else plat::kill_timer(TIMER_BUDDIES);
+    }
     ui::modal_drawing(true); // the title bar's minimize and close work under the pop-up too
     title_bar();
     ui::modal_drawing(false);
@@ -2037,6 +2322,13 @@ static void draw() {
 void app_shots(const std::wstring& dir) { // dir ends in the separator
     ui::W = kWinW;
     ui::H = kWinH;
+    // the buddies: read from the disc here and now; their clock stands still
+    s_shot_clock = 100;
+    if (!s_bud_bin.empty()) {
+        std::string err;
+        if (buddies::load(s_bud_bin, s_bud_start, err)) buddies::take();
+        else fprintf(stderr, "buddies: %s\n", err.c_str());
+    }
     struct S { int page, tab; const wchar_t* name; } list[] = {
         {0, 0, L"play"}, {1, 0, L"settings_graphics"}, {1, 1, L"settings_display"}, {1, 2, L"settings_game"}, {1, 3, L"settings_controls"},
         {1, 4, L"settings_mouse"}, {1, 5, L"settings_buttons"},
@@ -2201,6 +2493,32 @@ void app_shots(const std::wstring& dir) { // dir ends in the separator
     s_bind_dev = 2;
     ui::snapshot(dir + L"launcher_settings_buttons_mouse.png", draw, 2);
     s_bind_dev = 0;
+    // the buddies moving: blue in the air, yellow turning round, red waving; then the time played
+    s_page = 0;
+    s_life[1].hop_at = s_shot_clock - kHop * 0.5;
+    s_life[0].spin_at = s_shot_clock - kSpin * 0.4;
+    s_waver = 3;
+    s_wave_at = s_shot_clock - 0.5;
+    ui::snapshot(dir + L"launcher_play_buddies.png", draw, 2);
+    s_life[1].hop_at = s_life[0].spin_at = -9;
+    s_waver = -1;
+    const long long secs = g_settings.play_seconds, last = g_settings.last_played;
+    g_settings.play_seconds = 12 * 3600 + 34 * 60;
+    g_settings.last_played = plat::now_seconds() - 2 * 86400 - 600;
+    ui::snapshot(dir + L"launcher_play_time.png", draw, 2);
+    g_settings.play_seconds = secs;
+    g_settings.last_played = last;
+    // What's new: since an older version (several), and this version's only
+    news_open(L"0.0.24");
+    ui::snapshot(dir + L"launcher_whats_new.png", draw, 3);
+    s_news = false;
+    news_open(L"");
+    ui::snapshot(dir + L"launcher_whats_new_one.png", draw, 3);
+    s_news = false;
+    // no disc: no buddies, seat tokens
+    buddies::drop();
+    s_disc = DiscInfo();
+    ui::snapshot(dir + L"launcher_play_nobuddies.png", draw, 2);
 }
 
 // ---------------------------------------------------------------- the platform layer's calls
@@ -2243,6 +2561,9 @@ void app_init(const AppStart& st) {
 }
 
 void app_start() {
+    const bool updated = s_cleanup_tries > 0; // started by the launcher that installed this one
+    s_bud_go = true; // app_init found the disc before the window was there
+    buddies_start();
     plat::set_timer(TIMER_POLL, 1500); // controllers and memory cards (and the files an update left)
     if (s_cleanup_tries) { // started by the launcher that installed this one
         update_log(L"started after the update: %ls", s_version.c_str());
@@ -2253,6 +2574,15 @@ void app_start() {
         if (g_settings.check_updates || s_update_auto) check_updates(true);
     }
     install_cleanup(); // what a disc copy cut short left
+    // What's new: once for each newer version (notes_seen), and after an update from a launcher before it
+    if (!s_version.empty() && iswdigit(s_version[0])) {
+        const std::wstring seen = plat::from_utf8(g_settings.notes_seen);
+        if (seen.empty() ? updated : older(seen, s_version)) news_open(seen);
+        if (g_settings.notes_seen != plat::to_utf8(s_version)) {
+            g_settings.notes_seen = plat::to_utf8(s_version);
+            save();
+        }
+    }
     // test harness: TB_DISC_INSTALL installs the disc set in the ini, then closes (TB_DISC_COPY: a copy even on the
     // same drive)
     if (getenv("TB_DISC_INSTALL")) {
@@ -2265,6 +2595,11 @@ void app_draw() { draw(); }
 
 void app_timer(int id) {
     if (id == TIMER_DLG_PAD) { dlg_test(); dlg_pads(); return; } // draws only on a press
+    if (id == TIMER_BUDDIES && !plat::focused()) { // they rest while the launcher is in the background
+        plat::kill_timer(TIMER_BUDDIES);
+        s_bud_timer = 0;
+        return;
+    }
     if (id == TIMER_POLL) { check_pads(); check_saves(); cleanup_tick(); }
     if (id == TIMER_SNACK) plat::kill_timer(TIMER_SNACK); // the snackbar's time is up: draw it away
     plat::redraw();
@@ -2275,6 +2610,7 @@ void app_message(int msg, int arg) {
     else if (msg == MSG_UPDATE_CHECKED) update_checked(arg);
     else if (msg == MSG_UPDATE_INSTALLED) update_installed(arg != 0);
     else if (msg == MSG_DISC_INSTALLED) install_done(arg != 0);
+    else if (msg == MSG_BUDDIES_LOADED) buddies_loaded(arg != 0);
 }
 
 void app_activated() {
@@ -2284,6 +2620,7 @@ void app_activated() {
 }
 
 void app_key_enter() {
+    if (s_news) { news_close(false); return; }
     if (s_dlg) { app_key_nav(NK_CHOOSE); return; } // the update pop-up's focused button
     if (!ui::popup_open() && (s_disc.state == 1 || s_disc.state == 2)) play(); // play() refuses during an update
 }

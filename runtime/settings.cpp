@@ -132,6 +132,9 @@ void settings_load(const std::string& path) {
     B("fast_loading", s.fast_loading);
     B("check_updates", s.check_updates);
     if (kv.count("update_skip")) s.update_skip = kv["update_skip"];
+    if (kv.count("notes_seen")) s.notes_seen = kv["notes_seen"];
+    if (kv.count("play_time")) s.play_seconds = std::max(0LL, atoll(kv["play_time"].c_str()));
+    if (kv.count("last_played")) s.last_played = std::max(0LL, atoll(kv["last_played"].c_str()));
     B("discord_presence", s.discord);
     if (kv.count("button_icons")) {
         const std::string& v = kv["button_icons"];
@@ -301,6 +304,11 @@ bool settings_save(const std::string& path) {
         f << "check_updates = " << b(s.check_updates) << "\n";
         f << "; a version the launcher's update pop-up was told to skip (a newer one asks again)\n";
         f << "update_skip = " << s.update_skip << "\n";
+        f << "; the newest version whose patch notes the launcher showed after an update (its What's new pop-up)\n";
+        f << "notes_seen = " << s.notes_seen << "\n";
+        f << "; time played from the launcher, in seconds, and when the last game ended (seconds since 1970)\n";
+        f << "play_time = " << s.play_seconds << "\n";
+        f << "last_played = " << s.last_played << "\n";
         f << "; Discord Rich Presence: what you're playing shows on your Discord profile (needs the Discord app)\n";
         f << "discord_presence = " << b(s.discord) << "\n";
         f << "; button prompts: auto (follow the device in use), playstation, xbox or keyboard\n";

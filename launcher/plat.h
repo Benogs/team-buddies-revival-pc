@@ -37,6 +37,7 @@ void redraw();
 void set_timer(int id, int ms); // repeats: app_timer(id) until kill_timer
 void kill_timer(int id);
 void minimize();
+bool focused();                 // the window is shown and has the keyboard (the buddies move only then)
 void close();                   // asks: app_can_close() decides
 void post(int msg, int arg);    // from any thread: app_message(msg, arg) on the window's thread
 bool run_thread(void (*fn)());  // detached worker
@@ -54,7 +55,7 @@ void quit();                    // closes for good (after restart_updated)
 } // namespace plat
 
 // app.cpp, called by the platform layer
-enum AppMsg { MSG_GAME_EXITED = 1, MSG_UPDATE_CHECKED, MSG_UPDATE_INSTALLED, MSG_DISC_INSTALLED };
+enum AppMsg { MSG_GAME_EXITED = 1, MSG_UPDATE_CHECKED, MSG_UPDATE_INSTALLED, MSG_DISC_INSTALLED, MSG_BUDDIES_LOADED };
 struct AppStart {
     std::wstring dir;   // the launcher's folder (ends in the separator)
     std::string ini;    // teambuddies.ini

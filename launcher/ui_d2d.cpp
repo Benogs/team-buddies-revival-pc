@@ -9,6 +9,7 @@
 #include <wincodec.h>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <unordered_map>
 
 #pragma comment(lib, "d2d1.lib")
@@ -34,6 +35,25 @@ static D2D1_COLOR_F c2d(u32 c) {
     return D2D1::ColorF(((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, ((c >> 24) & 255) / 255.0f);
 }
 static D2D1_RECT_F r2d(Rc r) { return D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h); }
+
+// gradient()'s and glow()'s brushes by their colours, and text sizes by text, font and width: made once (a frame
+// asks for the same ones again and again; making them each time cost most of a frame). The brushes belong to the
+// target they were made on.
+static std::map<std::pair<u32, u32>, ID2D1LinearGradientBrush*> s_lin;
+static std::map<u32, ID2D1RadialGradientBrush*> s_rad;
+static ID2D1RenderTarget* s_brushes_rt;
+static std::unordered_map<std::wstring, float> s_sizes;
+static void drop_brushes() {
+    for (auto& e : s_lin) release(e.second);
+    for (auto& e : s_rad) release(e.second);
+    s_lin.clear();
+    s_rad.clear();
+    s_brushes_rt = nullptr;
+}
+static void brushes_for_target() {
+    if (s_brushes_rt != s_rt || s_lin.size() + s_rad.size() > 96) drop_brushes(); // a fade makes a new colour a frame
+    s_brushes_rt = s_rt;
+}
 
 static std::wstring pick_family(IDWriteFontCollection* fc, std::initializer_list<const wchar_t*> names) {
     for (const wchar_t* n : names) {
@@ -99,6 +119,7 @@ bool init(void* window) {
 }
 
 void shutdown() {
+    drop_brushes();
     for (int i = 0; i < F_COUNT; i++) { release(s_ellipsis[i]); release(s_fmt[i]); }
     release(s_brush);
     release(s_hwnd_rt);
@@ -148,7 +169,7 @@ bool begin_frame() {
 void end_frame() {
     HRESULT hr = s_rt->EndDraw();
     bool lost = false;
-    if (hr == D2DERR_RECREATE_TARGET && !s_snap) { release(s_brush); release(s_hwnd_rt); s_rt = nullptr; lost = true; }
+    if (hr == D2DERR_RECREATE_TARGET && !s_snap) { drop_brushes(); release(s_brush); release(s_hwnd_rt); s_rt = nullptr; lost = true; }
     const bool again = detail::frame_finish();
     if (!s_snap && (again || lost)) InvalidateRect(s_hwnd, nullptr, FALSE);
 }
@@ -174,6 +195,7 @@ bool snapshot(const std::wstring& png, void (*frame)(), int frames) {
         s_snap = true;
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         for (int i = 0; i < frames; i++) frame();
+        drop_brushes(); // made on the snapshot's target
         s_snap = false;
         s_rt = saved_rt;
         s_brush = saved_brush;
@@ -223,36 +245,54 @@ void gradient(Rc r, u32 from, u32 to, float radius, float angle) {
     // the brush runs along the angle through r's centre, from one corner's projection to the opposite one's
     const float a = angle * 3.14159265f / 180, dx = std::cos(a), dy = std::sin(a);
     const float half = (std::fabs(dx) * r.w + std::fabs(dy) * r.h) / 2, mx = r.x + r.w / 2, my = r.y + r.h / 2;
-    const D2D1_GRADIENT_STOP st[2] = {{0, c2d(from)}, {1, c2d(to)}};
-    ID2D1GradientStopCollection* sc = nullptr;
-    ID2D1LinearGradientBrush* b = nullptr;
-    if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 2, &sc)) &&
-        SUCCEEDED(s_rt->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(mx - dx * half, my - dy * half), D2D1::Point2F(mx + dx * half, my + dy * half)),
-            sc, &b))) {
-        if (radius > 0) s_rt->FillRoundedRectangle(D2D1::RoundedRect(r2d(r), radius, radius), b);
-        else s_rt->FillRectangle(r2d(r), b);
+    brushes_for_target();
+    ID2D1LinearGradientBrush*& b = s_lin[{from, to}];
+    if (!b) {
+        const D2D1_GRADIENT_STOP st[2] = {{0, c2d(from)}, {1, c2d(to)}};
+        ID2D1GradientStopCollection* sc = nullptr;
+        if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 2, &sc)))
+            s_rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(1, 0)), sc, &b);
+        release(sc);
+        if (!b) return;
     }
-    release(b);
-    release(sc);
+    b->SetStartPoint(D2D1::Point2F(mx - dx * half, my - dy * half));
+    b->SetEndPoint(D2D1::Point2F(mx + dx * half, my + dy * half));
+    if (radius > 0) s_rt->FillRoundedRectangle(D2D1::RoundedRect(r2d(r), radius, radius), b);
+    else s_rt->FillRectangle(r2d(r), b);
 }
 
 void glow(float cx, float cy, float rx, float ry, u32 c) {
     if (!(c >> 24) || rx <= 0 || ry <= 0) return;
-    D2D1_GRADIENT_STOP st[5]; // (1 - d)^2 in four straight pieces
-    for (int i = 0; i < 5; i++) {
-        const float t = i / 4.0f;
-        st[i] = {t, c2d(col::alpha(c, (1 - t) * (1 - t)))};
+    brushes_for_target();
+    ID2D1RadialGradientBrush*& b = s_rad[c];
+    if (!b) {
+        D2D1_GRADIENT_STOP st[5]; // (1 - d)^2 in four straight pieces
+        for (int i = 0; i < 5; i++) {
+            const float t = i / 4.0f;
+            st[i] = {t, c2d(col::alpha(c, (1 - t) * (1 - t)))};
+        }
+        ID2D1GradientStopCollection* sc = nullptr;
+        if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 5, &sc)))
+            s_rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, 0), 1, 1), sc, &b);
+        release(sc);
+        if (!b) return;
     }
-    ID2D1GradientStopCollection* sc = nullptr;
-    ID2D1RadialGradientBrush* b = nullptr;
-    if (SUCCEEDED(s_rt->CreateGradientStopCollection(st, 5, &sc)) &&
-        SUCCEEDED(s_rt->CreateRadialGradientBrush(
-            D2D1::RadialGradientBrushProperties(D2D1::Point2F(cx, cy), D2D1::Point2F(0, 0), rx, ry), sc, &b)))
-        s_rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rx, ry), b);
-    release(b);
-    release(sc);
+    b->SetCenter(D2D1::Point2F(cx, cy));
+    b->SetRadiusX(rx);
+    b->SetRadiusY(ry);
+    s_rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rx, ry), b);
 }
+
+void image(const u32* px, int w, int h, Rc r, float opacity) {
+    if (!px || w <= 0 || h <= 0 || opacity <= 0) return;
+    ID2D1Bitmap* b = nullptr;
+    const D2D1_BITMAP_PROPERTIES p = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+    if (FAILED(s_rt->CreateBitmap(D2D1::SizeU((UINT32)w, (UINT32)h), px, (UINT32)w * 4, p, &b))) return;
+    s_rt->DrawBitmap(b, r2d(r), std::min(opacity, 1.0f), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    release(b);
+}
+
+float pixel_scale() { return s_snap ? 1.5f : s_dpi / 96.0f; }
 
 void text(const std::wstring& src, Rc r, Font f, u32 c, Align a, bool wrap) {
     const std::wstring& s = lang::tr(src);
@@ -282,22 +322,29 @@ static IDWriteTextLayout* layout(const std::wstring& s, Font f, float width, boo
     return l;
 }
 
-float text_width(const std::wstring& s, Font f) {
-    IDWriteTextLayout* l = layout(lang::tr(s), f, 10000, false);
+static float measure(const std::wstring& s, Font f, float width, bool wrap) { // wrapped: its height, else its width
+    std::wstring key = s;
+    key.push_back(L'\x1');
+    key.push_back((wchar_t)(f + 1));
+    key.push_back((wchar_t)(wrap ? 1 : 2));
+    key += std::to_wstring(width);
+    auto it = s_sizes.find(key);
+    if (it != s_sizes.end()) return it->second;
+    IDWriteTextLayout* l = layout(s, f, width, wrap);
     if (!l) return 0;
     DWRITE_TEXT_METRICS m;
     l->GetMetrics(&m);
     l->Release();
-    return m.widthIncludingTrailingWhitespace;
+    if (s_sizes.size() > 4096) s_sizes.clear();
+    return s_sizes[key] = wrap ? m.height : m.widthIncludingTrailingWhitespace;
+}
+
+float text_width(const std::wstring& s, Font f) {
+    return measure(lang::tr(s), f, 10000, false);
 }
 
 float text_height(const std::wstring& s, Font f, float width) {
-    IDWriteTextLayout* l = layout(lang::tr(s), f, width, true);
-    if (!l) return 0;
-    DWRITE_TEXT_METRICS m;
-    l->GetMetrics(&m);
-    l->Release();
-    return m.height;
+    return measure(lang::tr(s), f, width, true);
 }
 
 void push_clip(Rc r) { s_rt->PushAxisAlignedClip(r2d(r), D2D1_ANTIALIAS_MODE_ALIASED); }
