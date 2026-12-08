@@ -1,511 +1,570 @@
-# Changelog
+# Änderungen
 
 ## 0.0.26 - 2026-12-08
 
-### Changed
-- The launcher has a new look: the Play page opens with the four teams around a stack of crates in a green light,
-  Play glows (brighter under the mouse), the cards are lit from above, the keys look like key caps, and soft green
-  lights sit behind every page. Online this version plays with 0.0.25 (the game's code is the same).
+### Geändert
+- Der Launcher sieht neu aus: Die Spielseite beginnt mit den vier Teams um einen Kistenstapel im grünen Licht,
+  „Spielen“ leuchtet (mit der Maus darüber heller), die Karten sind von oben beleuchtet, die Tasten sehen aus wie
+  echte Tastenkappen, und hinter jeder Seite liegt weiches grünes Licht. Online spielt diese Version mit 0.0.25
+  zusammen (der Spielcode ist derselbe).
 
-### Added
-- A private one-file build for your own backup: `python tools/make_bundle.py <your disc .cue or .bin> <out.exe>`
-  (after build.bat) makes one exe with the launcher, the game, SDL3.dll and your disc inside. Started, it unpacks the
-  game into %LOCALAPPDATA%\Team Buddies Benogs Edition (settings and saves live there) and plays the disc from inside
-  itself: no disc to pick, no install. It does not update itself; make it again for a new version. It holds your
-  disc, so keep it for yourself: never share or publish it. Its launcher shows only the game and Play at the bottom:
-  there is no other disc to choose.
+### Neu
+- Eine private Ein-Datei-Version als Sicherungskopie: `python tools/make_bundle.py <Disc .cue oder .bin> <ziel.exe>`
+  (nach build.bat) baut eine einzige exe mit Launcher, Spiel, SDL3.dll und deiner Disc darin. Beim Start entpackt
+  sie das Spiel nach %LOCALAPPDATA%\Team Buddies Benogs Edition (dort liegen auch Einstellungen und Spielstände)
+  und spielt die Disc direkt aus sich selbst: keine Disc auswählen, nichts installieren. Sie aktualisiert sich
+  nicht selbst; für eine neue Version baust du sie neu. Sie enthält deine Disc, also behalte sie für dich: nie
+  weitergeben oder veröffentlichen. Ihr Launcher zeigt unten nur das Spiel und „Spielen“, denn es gibt keine andere
+  Disc zur Auswahl.
 
 ## 0.0.25 - 2026-12-07
 
-### Added
-- The battle's time is yours to choose: Battle Select's BATTLE LIMIT goes from 1 to 99 minutes, a minute at a time
-  (hold left or right and it runs on), in place of SHORT, MEDIUM and LONG. The row shows the time (12:00) and the
-  battle's clock starts there, in local and online battles; online player 1 picks it as the rest. Battle types with
-  score limits keep them after the times. Online every player needs this version (the recompiled code changed).
+### Neu
+- Die Kampfzeit wählst du selbst: BATTLE LIMIT in Battle Select geht von 1 bis 99 Minuten, Minute für Minute
+  (links oder rechts gedrückt halten, dann zählt es weiter), statt SHORT, MEDIUM und LONG. Die Zeile zeigt die Zeit
+  (12:00), und die Uhr im Kampf startet genau dort, lokal und online; online wählt Spieler 1 sie wie den Rest.
+  Kampftypen mit Punktelimit behalten es hinter den Zeiten. Online brauchen alle diese Version (der neu
+  kompilierte Spielcode hat sich geändert).
 
 ## 0.0.24 - 2026-12-07
 
-### Added
-- The pause menu in a battle (Esc) works with the mouse like the other menus: point at CONTINUE, CAMERA, MAP,
-  OPTIONS or EXIT GAME and click, and the same on every page behind them (sound, screen position, controller, the
-  camera's choices, YES / NO). On the sound page a click on a volume bar sets that volume there; hold the button and
-  drag to slide it.
+### Neu
+- Das Pausemenü im Kampf (Esc) geht mit der Maus wie die anderen Menüs: auf CONTINUE, CAMERA, MAP, OPTIONS oder
+  EXIT GAME zeigen und klicken, genauso auf jeder Seite dahinter (Sound, Bildposition, Controller, die
+  Kamera-Auswahl, YES / NO). Auf der Sound-Seite setzt ein Klick auf einen Lautstärkebalken die Lautstärke genau
+  dort; Taste halten und ziehen schiebt sie.
 
-### Changed
-- The intros (the logos and the intro movie) skip with a click of either mouse button, or with Esc, as Start does.
-- Esc on a page of the pause menu (OPTIONS, CAMERA, ...) goes back from it, as △ does; on the first page it still
-  carries on with the battle.
+### Geändert
+- Die Intros (Logos und Introfilm) überspringst du mit einem Klick einer der beiden Maustasten oder mit Esc, so
+  wie mit Start.
+- Esc auf einer Seite des Pausemenüs (OPTIONS, CAMERA, ...) geht von dort zurück, wie △; auf der ersten Seite geht
+  der Kampf weiter wie bisher.
 
 ## 0.0.23 - 2026-12-07
 
-### Added
-- Install in the launcher: it puts your disc into the game folder once (the `disc` folder), so your own `.cue` and
-  `.bin` aren't needed any more. On the same drive it takes a moment and no extra space; elsewhere it copies.
-- A disc image without a `.cue` works too: choose the `.bin` itself.
+### Neu
+- Installieren im Launcher: Er legt deine Disc einmal in den Spielordner (Ordner `disc`), danach brauchst du deine
+  eigene `.cue` und `.bin` nicht mehr. Auf demselben Laufwerk dauert das nur einen Moment und braucht keinen
+  zusätzlichen Platz, sonst wird kopiert.
+- Ein Disc-Abbild ohne `.cue` geht auch: Wähl einfach die `.bin` selbst aus.
 
-### Fixed
-- The language screen at the start takes the mouse: the arrows change the language, a click anywhere else picks it.
+### Behoben
+- Die Sprachauswahl am Anfang geht mit der Maus: Die Pfeile wechseln die Sprache, ein Klick woanders wählt sie.
 
 ## 0.0.22 - 2026-12-07
 
-### Added
-- The mouse in the game's menus: pointing at a box, row or word selects it, a click picks it. The arrows beside a
-  setting change it, the button lines (SELECT, BACK, CONTINUE, START) can be clicked. Online too.
+### Neu
+- Die Maus in den Spielmenüs: Zeigen auf ein Feld, eine Zeile oder ein Wort markiert es, ein Klick wählt es aus.
+  Die Pfeile neben einer Einstellung ändern sie, die Tastenzeilen (SELECT, BACK, CONTINUE, START) sind
+  anklickbar. Auch online.
 
 ## 0.0.21 - 2026-12-07
 
-Benogs Edition: built for the European disc (SCES-01923), based on Team Buddies Revival PC 0.9.0.
+Benogs Edition: gebaut für die europäische Disc (SCES-01923), auf Basis von Team Buddies Revival PC 0.9.0.
 
-### Added
-- The European disc (SCES-01923) works, at 50 Hz like the PAL original, online too.
-- Mouse aiming in battles: the mouse turns the camera freely and your buddy faces where it looks, left click fires.
-- The controller's right stick turns the camera too.
-- New mouse, mouse_sensitivity, camera_stick and mouse_* settings.
-- Camera height: the arrow keys up and down set how steeply the battle camera looks down (15 to 85 degrees), left
-  and right turn it. The launcher has a slider for it, and the angle is kept. Optional free tilt with the mouse.
-- Esc pauses a battle offline and goes back in the menus; in the menus the mouse clicks, goes back and scrolls.
-- Launcher: mouse speed, camera height, free tilt and right stick settings, and a Mouse page for the mouse buttons.
-- Four Fords and The Great Flood on the European disc too, with their names and loading pictures.
-- Online on the European disc every battle, toy and option is open, as on the USA one.
-- The launcher in the colours of Ben-Cards; updates come from the Benogs Edition's own releases.
-- The launcher in German: it follows the system's language, or pick it under Settings, Game, Language.
-- Settings with more room: Mouse & camera has its own tab, the cache moved to Game.
+### Neu
+- Die europäische Disc (SCES-01923) läuft, mit 50 Hz wie das PAL-Original, auch online.
+- Mit der Maus zielen im Kampf: Die Maus dreht die Kamera frei, dein Buddy schaut dorthin, wohin sie zeigt, ein
+  Linksklick schießt.
+- Der rechte Stick des Controllers dreht die Kamera auch.
+- Neue Einstellungen mouse, mouse_sensitivity, camera_stick und mouse_*.
+- Kamerahöhe: Pfeil hoch und runter stellen ein, wie steil die Kampfkamera nach unten schaut (15 bis 85 Grad),
+  links und rechts drehen sie. Im Launcher gibt es einen Regler dafür, und der Winkel bleibt gespeichert. Auf
+  Wunsch neigst du sie frei mit der Maus.
+- Esc pausiert einen Kampf offline und geht in den Menüs zurück; in den Menüs klickt die Maus, geht zurück und
+  scrollt.
+- Launcher: Einstellungen für Mausgeschwindigkeit, Kamerahöhe, freies Neigen und den rechten Stick, und eine
+  Maus-Seite für die Maustasten.
+- Four Fords und The Great Flood gibt es auch auf der europäischen Disc, mit ihren Namen und Ladebildern.
+- Online ist auf der europäischen Disc jeder Kampf, jedes Spielzeug und jede Option offen, wie auf der USA-Disc.
+- Der Launcher in den Farben von Ben-Cards; Updates kommen aus den eigenen Releases der Benogs Edition.
+- Der Launcher auf Deutsch: Er folgt der Sprache des Systems, oder du wählst sie unter Einstellungen, Spiel,
+  Sprache.
+- Mehr Platz in den Einstellungen: Maus & Kamera hat einen eigenen Reiter, der Cache ist jetzt unter Spiel.
 
-### Changed
-- New default keys: WASD walk, Space jumps, E acts, Q switches buddy. Old inis with untouched keys get them too.
-- The arrow keys no longer walk: they move the camera.
-- Everyone online needs this version, it can't play with 0.9.0 or older.
-- European and USA versions can't play together online.
+### Geändert
+- Neue Standardtasten: WASD zum Laufen, Leertaste springt, E für Aktionen, Q wechselt den Buddy. Alte Ini-Dateien
+  mit unveränderten Tasten bekommen sie auch.
+- Die Pfeiltasten laufen nicht mehr: Sie bewegen die Kamera.
+- Online brauchen alle diese Version, sie spielt nicht mit 0.9.0 oder älter.
+- Die europäische und die USA-Version können online nicht zusammen spielen.
 
 ## 0.9.0 - 2026-12-05
 
-### Added
-- Room list online: browse open public rooms and hop in.
-- Quick chat online: GG, WAIT, GO, THANKS (L1/R1/L2/R2, or Shift+F1 to F4).
-- Series score after each online Death Match.
-- Everyone's ping in the top-right corner online.
-- New frame_rate_low_latency option for in-between frames.
+### Neu
+- Raumliste online: offene öffentliche Räume durchsehen und direkt beitreten.
+- Schnell-Chat online: GG, WAIT, GO, THANKS (L1/R1/L2/R2 oder Umschalt+F1 bis F4).
+- Serienstand nach jedem Death Match online.
+- Online steht der Ping aller Spieler oben rechts.
+- Neue Option frame_rate_low_latency für die Zwischenbilder.
 
-### Changed
-- One laggy player no longer freezes the whole room.
-- Everyone online needs 0.9.0, it can't play with 0.8.1 or older.
-- Round radar map for 3+ players online.
-- HOST GAME is now CREATE ROOM, public or private.
-- Battle Hill bases sit further apart with 3+ players online.
-- Smaller FPS counter.
-- Less input lag on Windows, plays nicer with VRR screens.
-- Sound sits closer to the picture.
-- Uses less graphics memory.
-- No size limit on the AI picture cache anymore.
-- Online guide in PLAYING.md is up to date again.
+### Geändert
+- Ein einzelner Spieler mit Lag friert nicht mehr den ganzen Raum ein.
+- Online brauchen alle 0.9.0, es spielt nicht mit 0.8.1 oder älter.
+- Runde Radarkarte für 3 oder mehr Spieler online.
+- HOST GAME heißt jetzt CREATE ROOM, öffentlich oder privat.
+- Die Basen auf Battle Hill liegen mit 3 oder mehr Spielern online weiter auseinander.
+- Kleinerer FPS-Zähler.
+- Weniger Eingabeverzögerung unter Windows, läuft besser mit VRR-Bildschirmen.
+- Der Ton liegt näher am Bild.
+- Braucht weniger Grafikspeicher.
+- Der KI-Bildercache hat keine Größengrenze mehr.
+- Die Online-Anleitung in PLAYING.md ist wieder aktuell.
 
-### Fixed
-- No more dark dots around see-through sprites with texture filtering on.
-- Menu cursor doesn't slide across rows at high frame rates anymore.
+### Behoben
+- Keine dunklen Punkte mehr um durchsichtige Sprites, wenn der Texturfilter an ist.
+- Der Menücursor rutscht bei hohen Bildraten nicht mehr über die Zeilen.
 
 ## 0.8.1 - 2026-12-03
 
-### Added
-- New map: The Great Flood (2 to 6 players). Everyone needs this update to play together.
-- The AI texture filter keeps its pictures on disk, so they show at once the next time you play.
-- A "Clear cache" button for those pictures in the launcher's Graphics tab.
-- The AI texture filter now works in battles too: units, crates and the ground.
+### Neu
+- Neue Karte: The Great Flood (2 bis 6 Spieler). Alle brauchen dieses Update, um zusammen zu spielen.
+- Der KI-Texturfilter speichert seine Bilder auf der Festplatte, so sind sie beim nächsten Spielen sofort da.
+- Ein Knopf „Cache leeren“ für diese Bilder im Grafik-Reiter des Launchers.
+- Der KI-Texturfilter wirkt jetzt auch im Kampf: Einheiten, Kisten und Boden.
 
-### Changed
-- Revamped launcher.
-- Smooth sound is now on for everyone.
+### Geändert
+- Überarbeiteter Launcher.
+- Weicher Ton ist jetzt für alle an.
 
 ## 0.8.0 - 2026-12-01
 
-### Added
-- New "Recommended" button in the launcher's Graphics tab.
-- New "AI" texture filter next to xBR.
-- Sharper movies.
-- No more wobbly 3D models.
+### Neu
+- Neuer Knopf „Empfohlen“ im Grafik-Reiter des Launchers.
+- Neuer Texturfilter „KI“ neben xBR.
+- Schärfere Filme.
+- Keine wackelnden 3D-Modelle mehr.
 
-### Changed
-- Smoother on Mac and Linux with V-Sync on.
-- The xBR filter is lighter on your PC.
-- Sharper park map titles with HD text.
+### Geändert
+- Flüssiger auf Mac und Linux mit V-Sync.
+- Der xBR-Filter schont deinen PC mehr.
+- Schärfere Kartentitel im Park mit HD-Text.
 
-### Fixed
-- Memory no longer keeps growing while the game is minimised on Mac and Linux.
-- Menus, loading screens and movies are no longer stretched in widescreen.
+### Behoben
+- Der Speicherverbrauch wächst auf Mac und Linux nicht mehr, während das Spiel minimiert ist.
+- Menüs, Ladebildschirme und Filme werden im Breitbild nicht mehr gestreckt.
 
 ## 0.7.0 - 2026-11-30
 
-### Added
-- Four Fords has a new layout: ponds around two of the fords, crates that drop on the fords, more pines on
-  the hill in the middle, and tunnels in the corners that take you to the opposite corner. Everyone needs
-  this update to play together.
-- Smooth sound: a new launcher setting that makes the game's sound a little softer. Off at first.
+### Neu
+- Four Fords hat einen neuen Aufbau: Teiche um zwei der Furten, Kisten, die auf die Furten fallen, mehr Kiefern
+  auf dem Hügel in der Mitte und Tunnel in den Ecken, die dich in die gegenüberliegende Ecke bringen. Alle
+  brauchen dieses Update, um zusammen zu spielen.
+- Weicher Ton: eine neue Einstellung im Launcher, die den Ton des Spiels etwas weicher macht. Am Anfang aus.
 
-### Changed
-- The game starts faster on Windows.
-- Smoother edges and less flicker when the game is drawn much sharper than your screen.
-- Battles take a little less work from the graphics card.
-- Online play connects players straight to each other more often, so fewer battles go through the
-  server. You can still play with friends on the older version.
-- The game can now open its online port on more kinds of home routers, on Windows, Linux and macOS.
-  It closes the port again when you leave.
+### Geändert
+- Das Spiel startet unter Windows schneller.
+- Glattere Kanten und weniger Flimmern, wenn das Spiel viel schärfer gezeichnet wird als dein Bildschirm.
+- Kämpfe machen der Grafikkarte etwas weniger Arbeit.
+- Online verbindet das Spiel die Spieler öfter direkt miteinander, so laufen weniger Kämpfe über den Server. Mit
+  Freunden auf der älteren Version kannst du weiter spielen.
+- Das Spiel kann seinen Online-Port jetzt an mehr Arten von Heimroutern öffnen, unter Windows, Linux und macOS.
+  Beim Verlassen schließt es den Port wieder.
 
-### Fixed
-- Fixed fast loading when you play alone against the computer.
+### Behoben
+- Schnelles Laden geht wieder, wenn du allein gegen den Computer spielst.
 
 ## 0.6.1 - 2026-11-29
 
-### Added
-- Battle Hill can now be played online with 3 or 4 players in Death Match. Everyone needs this update to
-  play together.
-- When the game is slow online, the log file can now show whether the internet or the computer is the cause.
+### Neu
+- Battle Hill geht jetzt online mit 3 oder 4 Spielern im Death Match. Alle brauchen dieses Update, um zusammen zu
+  spielen.
+- Ist das Spiel online langsam, zeigt die Logdatei jetzt, ob das Internet oder der Computer schuld ist.
 
-### Fixed
-- Four Fords now has its own loading screen instead of showing Quarrelsome Quarry's.
+### Behoben
+- Four Fords hat jetzt einen eigenen Ladebildschirm statt dem von Quarrelsome Quarry.
 
 ## 0.6.0 - 2026-11-29
 
-### Added
-- Analog stick: buddies walk in any direction with a controller's left stick, not only in 8. Switch it off
-  in the launcher (Controls) to play as before. Online the host's choice counts for everyone (protocol 11).
-- Custom buttons: a Buttons tab in the launcher's Settings puts any key (up to two) and any controller button
-  on each PlayStation button, with Reset tab for the defaults; the game's button prompts show the keys chosen.
-  Also in teambuddies.ini (key_*, pad_*; fast-forward there too). Input stays on your PC: online needs no update.
-- Capture with 5 or 6 players online, with two neutral teams instead of four; players 5 and 6 can get
-  awards on the results screen too (protocol 11).
-- Battle Hill in Death Match with 5 or 6 players online (before: 2 players only), with four more bases around
-  the middle of the map (protocol 11).
-- Four Fords, a new Death Match map at the end of Battle Select's list: four islands with two streams crossing
-  at a hill, built when the game starts from your disc's own art. 2-4 players offline, 2-6 online (5 and 6
-  get two more bases in the north-west and south-east corners) (protocol 11).
-- Online party: in Battle Select and Team Select, triangle opens a menu where a player can leave the party,
-  and player 1 can disband it for everyone. Everyone else plays on; whoever leaves goes back to the online menu.
-- Update pop-up: when the launcher finds a new version as it opens, it asks once and shows what's new in it.
-  Update now, Later (asks again next time) or Skip this version (no pop-up until a newer one comes out; the
-  side bar still offers it). Esc is Later; keys and controller work too.
+### Neu
+- Analogstick: Buddies laufen mit dem linken Stick eines Controllers in jede Richtung, nicht nur in 8. Im
+  Launcher (Steuerung) abschaltbar, dann spielt es sich wie vorher. Online gilt die Wahl des Hosts für alle
+  (Protokoll 11).
+- Eigene Tasten: Der Reiter „Tasten“ in den Einstellungen des Launchers legt jede Taste (bis zu zwei) und jede
+  Controller-Taste auf jede PlayStation-Taste, mit „Seite zurücksetzen“ für die Standardbelegung; die
+  Tastenhinweise im Spiel zeigen die gewählten Tasten. Auch in teambuddies.ini (key_*, pad_*; dort auch
+  Vorspulen). Die Eingabe bleibt auf deinem PC: Online braucht dafür kein Update.
+- Capture mit 5 oder 6 Spielern online, mit zwei neutralen Teams statt vier; auch Spieler 5 und 6 können auf dem
+  Ergebnisbildschirm Auszeichnungen bekommen (Protokoll 11).
+- Battle Hill im Death Match mit 5 oder 6 Spielern online (vorher nur mit 2), mit vier weiteren Basen um die Mitte
+  der Karte (Protokoll 11).
+- Four Fords, eine neue Death-Match-Karte am Ende der Liste in Battle Select: vier Inseln mit zwei Bächen, die sich
+  an einem Hügel kreuzen, gebaut beim Spielstart aus den Grafiken deiner eigenen Disc. Offline 2 bis 4 Spieler,
+  online 2 bis 6 (5 und 6 bekommen zwei weitere Basen in der Nordwest- und der Südostecke) (Protokoll 11).
+- Online-Gruppe: In Battle Select und Team Select öffnet Dreieck ein Menü, in dem ein Spieler die Gruppe verlassen
+  und Spieler 1 sie für alle auflösen kann. Alle anderen spielen weiter; wer geht, landet wieder im Online-Menü.
+- Update-Fenster: Findet der Launcher beim Öffnen eine neue Version, fragt er einmal und zeigt, was darin neu ist.
+  „Jetzt updaten“, „Später“ (fragt beim nächsten Mal wieder) oder „Diese Version überspringen“ (kein Fenster mehr,
+  bis eine neuere kommt; die Seitenleiste bietet sie trotzdem an). Esc ist „Später“; Tastatur und Controller gehen
+  auch.
 
-### Changed
-- Less CPU use while the game waits for the next frame (Windows: a high-resolution timer), with the same
-  frame timing.
-- Online: the radar map is shown again, without the other players' buddies: the map, the bases and your own
-  team. With 3 or more players it sits in the top left corner and turns red while your base is under attack,
-  as the 2-player radar does.
-- Online Team Select: the HOST / READY / LEFT tags sit a little further right, clear of the player names.
+### Geändert
+- Weniger CPU-Last, während das Spiel auf das nächste Bild wartet (Windows: ein hochauflösender Timer), bei
+  gleichem Bildtakt.
+- Online: Die Radarkarte ist wieder da, ohne die Buddies der anderen Spieler: die Karte, die Basen und dein
+  eigenes Team. Mit 3 oder mehr Spielern sitzt sie oben links und wird rot, während deine Basis angegriffen wird,
+  wie das Radar mit 2 Spielern.
+- Team Select online: Die Marken HOST / READY / LEFT sitzen etwas weiter rechts, weg von den Spielernamen.
 
 ## 0.5.0 - 2026-11-28
 
-### Added
-- Online: up to 6 players in one battle, by room code or Quick Match (Capture stays at 4). Players 5 and 6 have
-  their own colours, and every map gets two more full bases for them, each with its house and flag.
-  With 5 or 6 players every team can have up to 4 buddies, as with four players.
-- Online, 5 or 6 players: on Chocks Wahay! the band of high cliffs along the edge of the map is now level
-  ground, so the four islands reach the edge. The rims between the islands and the middle stay as they were.
-- Online, 5 or 6 players: on the Bomb-Ball and Domination maps (Flog Raw, Slippery Pop Shot, Virtual Brutality,
-  A Nile-ation) the bases of players 5 and 6, with their houses and flags, are now in chosen places.
-- Online, 5 or 6 players: new versions of six Death Match maps (Quarrelsome Quarry to Temple Tantrum), with
-  reshaped ground, repainted ground and water, moved bases, houses and flags, and new crate drop zones.
-  Space City and every other mode stay as they were. Online games need both copies updated (protocol 10).
-- Faster loading: loading screens now go by in about a second instead of up to 12 seconds.
-  It works online too: there the load takes as long as the slowest player's PC needs.
-  You can switch it off with `fast_loading = false` in the settings file.
+### Neu
+- Online: bis zu 6 Spieler in einem Kampf, per Raumcode oder Quick Match (Capture bleibt bei 4). Spieler 5 und 6
+  haben eigene Farben, und jede Karte bekommt für sie zwei weitere vollständige Basen, jede mit Haus und Flagge.
+  Mit 5 oder 6 Spielern kann jedes Team bis zu 4 Buddies haben, wie mit vier Spielern.
+- Online, 5 oder 6 Spieler: Auf Chocks Wahay! ist der Gürtel hoher Klippen am Kartenrand jetzt ebener Boden, so
+  reichen die vier Inseln bis an den Rand. Die Kanten zwischen den Inseln und der Mitte bleiben, wie sie waren.
+- Online, 5 oder 6 Spieler: Auf den Karten für Bomb-Ball und Domination (Flog Raw, Slippery Pop Shot, Virtual
+  Brutality, A Nile-ation) liegen die Basen von Spieler 5 und 6 mit Haus und Flagge jetzt an ausgesuchten Stellen.
+- Online, 5 oder 6 Spieler: neue Fassungen von sechs Death-Match-Karten (Quarrelsome Quarry bis Temple Tantrum),
+  mit umgeformtem Gelände, neu bemaltem Boden und Wasser, versetzten Basen, Häusern und Flaggen und neuen
+  Abwurfzonen für Kisten. Space City und alle anderen Modi bleiben, wie sie waren. Online müssen beide Kopien
+  aktuell sein (Protokoll 10).
+- Schnelleres Laden: Ladebildschirme dauern jetzt etwa eine Sekunde statt bis zu 12 Sekunden. Das geht auch
+  online: Dort dauert das Laden so lange, wie der PC des langsamsten Spielers braucht. Abschalten kannst du es mit
+  `fast_loading = false` in der Einstellungsdatei.
 
-### Changed
-- Online: every battle now starts with the teams' bases shuffled.
-- Online: in a game made with a room code or Quick Match, two players whose connection to each other breaks now
-  both stay in the match: the host passes their moves on. In a game joined by address one of them still leaves.
-- Online: when the game waits over a second for a player, the screen now says who it waits for and about how
-  many seconds are left before the game goes on without them, instead of showing a still picture.
-- Online: every map, battle type, battle toy and option is open to pick, whatever your story progress. Your save is not changed, and offline play still follows your story.
-- The launcher now looks for updates at the project's new GitHub address (the project account was renamed).
-- Online, 5 or 6 players: Bomb-Ball no longer slows down in its busiest moments; the game now gets more CPU time
-  in these battles, whatever the CPU speed setting.
-- Online: everyone needs this version to play together. An older version cannot join a newer one.
-- Online: when HOST GAME cannot get a room code (for example when the matchmaking server is down), the waiting room now says why.
-- Online: TEAM SELECT no longer shows strength stars, since every team always plays at full strength. With 5 or 6
-  players the screen shows all six players side by side.
-- Building from source: `build.bat`, `build.sh` and `build_mac.sh` use `misses.txt` only when you add `misses`, so
-  every platform builds the same game, which online play needs.
+### Geändert
+- Online: Jeder Kampf beginnt jetzt mit neu gemischten Basen der Teams.
+- Online: In einem Spiel per Raumcode oder Quick Match bleiben jetzt beide Spieler im Match, wenn ihre Verbindung
+  zueinander abreißt: Der Host leitet ihre Züge weiter. In einem Spiel per Adresse verlässt es einer von ihnen
+  weiterhin.
+- Online: Wartet das Spiel länger als eine Sekunde auf einen Spieler, zeigt es jetzt, auf wen es wartet und
+  ungefähr wie viele Sekunden noch bleiben, bevor es ohne ihn weitergeht, statt eines stehenden Bildes.
+- Online: Jede Karte, jeder Kampftyp, jedes Spielzeug und jede Option ist wählbar, egal wie weit du in der
+  Geschichte bist. Dein Spielstand ändert sich nicht, und offline gilt weiter dein eigener Fortschritt.
+- Der Launcher sucht Updates jetzt unter der neuen GitHub-Adresse des Projekts (das Projektkonto wurde
+  umbenannt).
+- Online, 5 oder 6 Spieler: Bomb-Ball wird in den vollsten Momenten nicht mehr langsamer; das Spiel bekommt in
+  diesen Kämpfen jetzt mehr CPU-Zeit, egal welche CPU-Geschwindigkeit eingestellt ist.
+- Online: Alle brauchen diese Version, um zusammen zu spielen. Eine ältere Version kann keiner neueren beitreten.
+- Online: Bekommt HOST GAME keinen Raumcode (etwa wenn der Matchmaking-Server nicht läuft), sagt der Warteraum
+  jetzt, warum.
+- Online: TEAM SELECT zeigt keine Stärkesterne mehr, weil jedes Team immer mit voller Stärke spielt. Mit 5 oder 6
+  Spielern zeigt der Bildschirm alle sechs Spieler nebeneinander.
+- Selbst bauen: `build.bat`, `build.sh` und `build_mac.sh` nehmen `misses.txt` nur, wenn du `misses` angibst. So
+  baut jede Plattform dasselbe Spiel, und das braucht das Online-Spiel.
 
-### Fixed
-- Online: some matches (seen in Bomb-Ball) could stop partway with "the games diverged".
-- Online: battles with 4 players no longer run in slow motion.
-- Online: if the host leaves in the middle of a battle, you keep your own team and camera until that battle is over.
-- Online: with 2 players, small arrows could still show where the other player was, next to the hidden radar map.
-- Online: joining a room or a Quick Match could fail right away with "No answer from the host".
-- Online: while the game waits for a player whose connection dropped, the log file no longer says the game froze.
-- Online: when one player lost the connection to several others, a second player could be dropped from the match too.
-  Now only that one player drops out.
-- Online, 5 or 6 players: in the second and later battles of a session, players 5 and 6 kept the end-of-battle
-  camera (black bars at the top and bottom, most of the on-screen info gone) for the whole battle.
-- Linux, Mac: when the game freezes, the details it writes to the log file are no longer partly lost.
-- Launcher (Mac): the card shown after an update said a few random characters instead of "Restarting…".
-- Launcher: a quick tap on a settings menu could pick an option by itself instead of opening the menu.
-- Launcher: the game can no longer be started while an update is being installed, and closing the launcher at that moment no longer leaves files missing. If an update was cut off, the launcher repairs it the next time it starts.
-- Launcher: after an update that was cut off (power loss, for example), the launcher and the game still start. Only on Windows with the game on a FAT or exFAT disk there is a very small chance they don't: then unpack the new version over the game folder.
-- Launcher (Windows): updates also work when the game's files are marked read-only.
-- Launcher (Mac): updating now works when the game is on an exFAT or FAT disk.
-- Launcher: after "disc image not found", putting the missing file back is now noticed right away.
-- Launcher (Linux, Mac): scrolling with the mouse wheel or trackpad went the wrong way with "natural scrolling" on.
-- Launcher (Mac): the Display page now names the right key for fullscreen (Option+Return).
-- A wrong disc image given to the game directly is no longer saved as your disc.
-- Linux, Mac: the game now remembers fullscreen when you switch it with the window's own button or shortcut.
-- Linux, Mac: the game no longer keeps drawing while its window is minimised.
-- Linux, Mac: with two or more controllers, unplugging one could mix up the buttons and rumble of the others.
-- Mac: busy battles could stay in slow motion, at about 45 frames per second.
-- Mac: the online message boxes now come to the front, and names with quotes in them show correctly.
-- Online: hosting a second game without restarting could show the router setup result of the first one.
-- Online: if a player joined or left just as the host pressed Start, the match could begin with players who could not
-  reach each other.
-- Online: when only the connection between two players breaks, one of them now leaves the match instead of both.
-- Online: a damaged or repeated start message can no longer crash the game.
-- Online: a very large input delay could freeze the game. It now stops at 15 frames.
-- Online: with 5 or 6 players, a Death Match with GHOSTS on could break the game.
-- Online: your GHOSTS pick on BATTLE SELECT was lost after TEAM SELECT.
+### Behoben
+- Online: Manche Matches (gesehen bei Bomb-Ball) konnten mittendrin mit „the games diverged“ stehen bleiben.
+- Online: Kämpfe mit 4 Spielern laufen nicht mehr in Zeitlupe.
+- Online: Verlässt der Host mitten im Kampf das Spiel, behältst du dein Team und deine Kamera bis zum Ende dieses
+  Kampfs.
+- Online: Mit 2 Spielern konnten kleine Pfeile neben der versteckten Radarkarte noch zeigen, wo der andere Spieler
+  war.
+- Online: Einem Raum oder einem Quick Match beizutreten konnte sofort mit „No answer from the host“ scheitern.
+- Online: Während das Spiel auf einen Spieler mit abgerissener Verbindung wartet, schreibt die Logdatei nicht mehr,
+  das Spiel sei eingefroren.
+- Online: Verlor ein Spieler die Verbindung zu mehreren anderen, konnte auch ein zweiter Spieler aus dem Match
+  fliegen. Jetzt fällt nur dieser eine Spieler heraus.
+- Online, 5 oder 6 Spieler: Im zweiten und jedem späteren Kampf einer Sitzung behielten Spieler 5 und 6 den ganzen
+  Kampf über die Kamera vom Kampfende (schwarze Balken oben und unten, die meisten Anzeigen weg).
+- Linux, Mac: Friert das Spiel ein, gehen die Details, die es in die Logdatei schreibt, nicht mehr teilweise
+  verloren.
+- Launcher (Mac): Die Karte nach einem Update zeigte ein paar zufällige Zeichen statt „Restarting…“.
+- Launcher: Ein kurzes Tippen auf ein Einstellungsmenü konnte von selbst eine Option wählen, statt das Menü zu
+  öffnen.
+- Launcher: Während ein Update installiert wird, lässt sich das Spiel nicht mehr starten, und wer den Launcher in
+  diesem Moment schließt, verliert keine Dateien mehr. Wurde ein Update abgebrochen, repariert der Launcher es
+  beim nächsten Start.
+- Launcher: Nach einem abgebrochenen Update (etwa durch einen Stromausfall) starten Launcher und Spiel trotzdem.
+  Nur unter Windows mit dem Spiel auf einem FAT- oder exFAT-Laufwerk gibt es eine sehr kleine Chance, dass nicht:
+  Dann entpack die neue Version einfach über den Spielordner.
+- Launcher (Windows): Updates gehen auch, wenn die Dateien des Spiels schreibgeschützt sind.
+- Launcher (Mac): Updates gehen jetzt, wenn das Spiel auf einem exFAT- oder FAT-Laufwerk liegt.
+- Launcher: Nach „Disc-Abbild nicht gefunden“ merkt er sofort, wenn die fehlende Datei wieder da ist.
+- Launcher (Linux, Mac): Scrollen mit Mausrad oder Trackpad lief bei „natürlichem Scrollen“ falsch herum.
+- Launcher (Mac): Die Anzeige-Seite nennt jetzt die richtige Taste für Vollbild (Option+Return).
+- Ein falsches Disc-Abbild, das dem Spiel direkt übergeben wird, wird nicht mehr als deine Disc gespeichert.
+- Linux, Mac: Das Spiel merkt sich jetzt das Vollbild, wenn du es mit dem Knopf oder Kürzel des Fensters umschaltest.
+- Linux, Mac: Das Spiel zeichnet nicht mehr weiter, während sein Fenster minimiert ist.
+- Linux, Mac: Mit zwei oder mehr Controllern konnte das Abstecken eines Controllers die Tasten und das Rumpeln der
+  anderen durcheinanderbringen.
+- Mac: Volle Kämpfe konnten in Zeitlupe hängen bleiben, bei etwa 45 Bildern pro Sekunde.
+- Mac: Die Online-Meldungen kommen jetzt nach vorn, und Namen mit Anführungszeichen werden richtig angezeigt.
+- Online: Ein zweites Spiel zu hosten, ohne neu zu starten, konnte das Router-Ergebnis des ersten anzeigen.
+- Online: Trat ein Spieler genau dann bei oder ging, als der Host Start drückte, konnte das Match mit Spielern
+  beginnen, die einander nicht erreichen.
+- Online: Reißt nur die Verbindung zwischen zwei Spielern ab, verlässt jetzt einer von ihnen das Match statt beide.
+- Online: Eine beschädigte oder doppelte Startnachricht kann das Spiel nicht mehr abstürzen lassen.
+- Online: Eine sehr große Eingabeverzögerung konnte das Spiel einfrieren. Jetzt ist bei 15 Bildern Schluss.
+- Online: Mit 5 oder 6 Spielern konnte ein Death Match mit GHOSTS das Spiel kaputtmachen.
+- Online: Deine GHOSTS-Wahl in BATTLE SELECT ging nach TEAM SELECT verloren.
 
 ## 0.4.0 - 2026-11-23
 
-### Added
-- Online play for up to 4 players, each on their own PC with the whole screen. Press ONLINE on the main menu:
-  QUICK MATCH puts you in a game with other players, and HOST GAME gives you a short room code that your
-  friends type into JOIN GAME. No router setup or IP addresses needed.
-- A waiting room inside the game shows who has joined, how good their connection is and who is ready. The host
-  then picks the battle, every player picks a colour, and the host starts. Every team gets five stars.
-- A first Mac version for Apple Silicon Macs (M1 or later), with the same sharp graphics and the same launcher,
-  and online play with Windows PCs. Still experimental.
-- Linux now has the launcher too: choose your disc, change settings, read the patch notes and press Play. It
-  also keeps the game up to date for you.
+### Neu
+- Online-Spiel für bis zu 4 Spieler, jeder an seinem eigenen PC mit dem ganzen Bildschirm. Drück im Hauptmenü auf
+  ONLINE: QUICK MATCH bringt dich in ein Spiel mit anderen, und HOST GAME gibt dir einen kurzen Raumcode, den deine
+  Freunde bei JOIN GAME eintippen. Keine Router-Einstellungen und keine IP-Adressen nötig.
+- Ein Warteraum im Spiel zeigt, wer beigetreten ist, wie gut die Verbindung ist und wer bereit ist. Dann wählt der
+  Host den Kampf, jeder Spieler eine Farbe, und der Host startet. Jedes Team bekommt fünf Sterne.
+- Eine erste Mac-Version für Macs mit Apple Silicon (M1 oder neuer), mit derselben scharfen Grafik, demselben
+  Launcher und Online-Spiel mit Windows-PCs. Noch experimentell.
+- Linux hat jetzt auch den Launcher: Disc wählen, Einstellungen ändern, Patch-Notes lesen und auf „Spielen“
+  drücken. Er hält das Spiel auch für dich aktuell.
 
-### Changed
-- Online: if a player leaves or loses the connection, the others keep playing and a short message says who
-  left. If the host leaves, the game ends for everyone. Everyone needs this version to play together.
-- Online: smoother games, with fewer short pauses.
-- Online: the radar map is hidden, so nobody can see where the other players are.
-- The main menu no longer starts a demo battle when you leave it alone. It waits for you.
+### Geändert
+- Online: Geht ein Spieler oder verliert er die Verbindung, spielen die anderen weiter, und eine kurze Meldung
+  sagt, wer gegangen ist. Geht der Host, endet das Spiel für alle. Alle brauchen diese Version, um zusammen zu
+  spielen.
+- Online: flüssigere Spiele mit weniger kurzen Pausen.
+- Online: Die Radarkarte ist versteckt, so sieht niemand, wo die anderen Spieler sind.
+- Das Hauptmenü startet keinen Demo-Kampf mehr, wenn du es in Ruhe lässt. Es wartet auf dich.
 
-### Fixed
-- At high frame rates, a buddy turning round quickly no longer breaks up into black spikes, and thin bright
-  lines no longer flicker across water.
-- Widescreen: the ground and scenery at the left and right edges of the screen no longer go missing.
-- Linux: the game window shows the Team Buddies icon instead of a blank one.
+### Behoben
+- Bei hohen Bildraten zerfällt ein Buddy, der sich schnell umdreht, nicht mehr in schwarze Zacken, und dünne helle
+  Linien flimmern nicht mehr über das Wasser.
+- Breitbild: Boden und Landschaft am linken und rechten Bildrand fehlen nicht mehr.
+- Linux: Das Spielfenster zeigt das Team-Buddies-Symbol statt eines leeren.
 
 ## 0.3.0 - 2026-11-02
 
-From this version on, the Windows launcher updates itself. Coming from 0.1.0 or 0.2.0, unzip this one over
-your old folder once; your settings and saves stay.
+Ab dieser Version aktualisiert sich der Windows-Launcher selbst. Wer von 0.1.0 oder 0.2.0 kommt, entpackt diese
+Version einmal über den alten Ordner; Einstellungen und Spielstände bleiben.
 
-### Added
-- FPS counter: press Shift+F10 in game (or turn it on in the launcher under Settings > Display) to see your
-  frame rate in the top-left corner.
-- The Windows launcher now updates itself. When a new version is out, click "Update now" and it downloads and
-  installs it for you; your settings and saves stay as they are. You can turn the check off in Settings > Game.
-- Pick your screen resolution for Fullscreen in the launcher (Settings > Display).
-- Resolution can now match your screen: pick the first choice under Settings > Graphics > Resolution and the
-  game draws the picture just sharp enough to fill your screen (or your window, even when you resize it).
-- Volume now goes up to 200% for when the game is too quiet.
-- Discord status: your Discord profile shows you're playing Team Buddies and whether you're in the menus or in
-  a battle. You can turn it off in Settings > Game.
+### Neu
+- FPS-Zähler: Drück im Spiel Umschalt+F10 (oder schalte ihn im Launcher unter Einstellungen > Anzeige ein), dann
+  steht deine Bildrate oben links.
+- Der Windows-Launcher aktualisiert sich jetzt selbst. Ist eine neue Version da, klick auf „Jetzt updaten“, und er
+  lädt sie herunter und installiert sie; Einstellungen und Spielstände bleiben, wie sie sind. Die Suche nach
+  Updates kannst du unter Einstellungen > Spiel abschalten.
+- Die Bildschirmauflösung für das Vollbild wählst du im Launcher (Einstellungen > Anzeige).
+- Die Auflösung kann sich jetzt nach deinem Bildschirm richten: Wähl die erste Möglichkeit unter Einstellungen >
+  Grafik > Auflösung, dann zeichnet das Spiel das Bild gerade so scharf, dass es deinen Bildschirm füllt (oder
+  dein Fenster, auch wenn du es größer oder kleiner ziehst).
+- Die Lautstärke geht jetzt bis 200 %, für den Fall, dass das Spiel zu leise ist.
+- Discord-Status: Dein Discord-Profil zeigt, dass du Team Buddies spielst und ob du im Menü oder im Kampf bist.
+  Abschalten kannst du das unter Einstellungen > Spiel.
 
-### Fixed
-- The buddies' feet no longer flicker or break apart while walking at higher frame rates.
-- The launcher's Wide and Stretch buttons (Settings > Display > Aspect) were mixed up; each now picks what it says.
+### Behoben
+- Die Füße der Buddies flimmern oder zerfallen beim Laufen mit höheren Bildraten nicht mehr.
+- Die Knöpfe „Breit“ und „Strecken“ im Launcher (Einstellungen > Anzeige > Seitenverhältnis) waren vertauscht;
+  jetzt wählt jeder, was draufsteht.
 
 ## 0.2.0 - 2026-10-31
 
-The Linux version is new and **experimental**: it has been tested under WSL (Mesa's llvmpipe) and, as the
-same code, on Windows' Vulkan driver, but not yet on Linux hardware; reports with `teambuddies.log` are
-welcome. The Windows version plays exactly as 0.1.0.
+Die Linux-Version ist neu und **experimentell**: Getestet wurde sie unter WSL (mit Mesas llvmpipe) und, als
+derselbe Code, mit dem Vulkan-Treiber von Windows, aber noch nicht auf echter Linux-Hardware; Berichte mit
+`teambuddies.log` sind willkommen. Die Windows-Version spielt genau wie 0.1.0.
 
-### Added
-- Linux version (x86-64, glibc 2.35+): an SDL3 platform layer (window, fullscreen, sound, keyboard,
-  controllers, disc file dialog, crash and hang stacks in the log) in `runtime/sdl/`, built with `build.sh`
-  (GCC or Clang). The C++ runtime is linked in and `libSDL3.so.0` is found next to the game.
-- Vulkan hardware renderer through SDL GPU: the Direct3D 11 renderer's features (1x–8x, FXAA/MSAA/SSAA,
-  xBR, HD text, in-between frames, resolution changes while playing) with the same shaders as SPIR-V. A
-  presenter does the aspect, smooth output and vsync (mailbox when vsync is off); without Vulkan the
-  software renderer is used and its frames still go through the GPU when one is there. Tested with Mesa's
-  llvmpipe on Linux and on an NVIDIA GPU (`build.bat sdl`): the same RAM fingerprints as Direct3D 11, and
-  screenshots that differ only in sub-pixel rounding, MSAA edge blending and the HD letters' mip filtering.
-- Online play on Linux: `netplay.cpp` runs on POSIX sockets; the router port forward is a small UPnP IGD
-  client (SSDP discovery, SOAP `AddPortMapping`, lease fallback for IGD 2, removal at the end, timeouts and
-  size limits on every step); F9 asks Host / Join with message boxes and the address with `zenity` or
-  `kdialog`, then restarts the game into the session; Esc gives up while connecting.
-- Keyboard and Xbox button prompts on Linux, drawn without GDI+: the same shapes and a small bold stroke
-  alphabet sized to Arial Black's letters.
-- `tools/package_linux.sh <version> <source url>`: `dist/TeamBuddies-<version>-linux-x86_64.tar.gz` from an
-  explicit file list, its line added to `dist/SHA256SUMS.txt` (which `package_release.ps1` now also keeps
-  instead of overwriting).
-- `runtime/shaders/gpu.hlsl` and `present.hlsl` are the one source of both renderers'
-  shaders; `tools/build_shaders.py` writes the HLSL includes for Direct3D 11 and the SPIR-V (DXC, HLSL 2018
-  rules as FXC uses), with each shader's texture and constant slots read from the SPIR-V and checked.
-- `build.bat sdl`: `build\TeamBuddiesSDL.exe`, a Windows test build of the Linux code paths (not shipped).
-- Test hooks: `TB_RAM_TRACE=from:to` logs the cycle count and a RAM fingerprint at every vblank in that
-  range; `TB_UPNP_LOCATION=<url>` skips the UPnP discovery (a stand-in gateway); `TB_ICON_DUMP=<file.png>`
-  saves the button prompt atlas.
+### Neu
+- Linux-Version (x86-64, glibc 2.35+): eine SDL3-Plattformschicht (Fenster, Vollbild, Ton, Tastatur, Controller,
+  Dateidialog für die Disc, Absturz- und Hänger-Stacks im Log) in `runtime/sdl/`, gebaut mit `build.sh` (GCC oder
+  Clang). Die C++-Laufzeit ist fest eingebunden, und `libSDL3.so.0` wird neben dem Spiel gefunden.
+- Vulkan-Hardware-Renderer über SDL GPU: die Funktionen des Direct3D-11-Renderers (1x–8x, FXAA/MSAA/SSAA, xBR,
+  HD-Text, Zwischenbilder, Auflösungswechsel im laufenden Spiel) mit denselben Shadern als SPIR-V. Ein Presenter
+  übernimmt Seitenverhältnis, weiche Ausgabe und V-Sync (Mailbox, wenn V-Sync aus ist); ohne Vulkan läuft der
+  Software-Renderer, und seine Bilder gehen trotzdem über die GPU, wenn eine da ist. Getestet mit Mesas llvmpipe
+  unter Linux und auf einer NVIDIA-GPU (`build.bat sdl`): dieselben RAM-Fingerabdrücke wie mit Direct3D 11, und
+  Screenshots, die sich nur in der Subpixel-Rundung, der MSAA-Kantenmischung und dem Mip-Filter der
+  HD-Buchstaben unterscheiden.
+- Online-Spiel unter Linux: `netplay.cpp` läuft auf POSIX-Sockets; die Portfreigabe am Router ist ein kleiner
+  UPnP-IGD-Client (SSDP-Suche, SOAP `AddPortMapping`, Lease-Ausweichweg für IGD 2, Entfernen am Ende, Zeitlimits
+  und Größengrenzen bei jedem Schritt); F9 fragt Host / Join mit Meldungsfenstern und die Adresse mit `zenity`
+  oder `kdialog` ab und startet das Spiel dann in der Sitzung neu; Esc gibt beim Verbinden auf.
+- Tastatur- und Xbox-Tastenhinweise unter Linux, ohne GDI+ gezeichnet: dieselben Formen und ein kleines, fettes
+  Strich-Alphabet in der Größe der Buchstaben von Arial Black.
+- `tools/package_linux.sh <version> <quell-url>`: `dist/TeamBuddies-<version>-linux-x86_64.tar.gz` aus einer
+  festen Dateiliste; seine Zeile kommt in `dist/SHA256SUMS.txt` (die `package_release.ps1` jetzt auch behält,
+  statt sie zu überschreiben).
+- `runtime/shaders/gpu.hlsl` und `present.hlsl` sind die einzige Quelle der Shader beider Renderer;
+  `tools/build_shaders.py` schreibt die HLSL-Includes für Direct3D 11 und das SPIR-V (DXC, mit den Regeln von
+  HLSL 2018 wie bei FXC), wobei die Textur- und Konstanten-Slots jedes Shaders aus dem SPIR-V gelesen und geprüft
+  werden.
+- `build.bat sdl`: `build\TeamBuddiesSDL.exe`, ein Windows-Testbuild der Linux-Codepfade (wird nicht
+  ausgeliefert).
+- Test-Hooks: `TB_RAM_TRACE=von:bis` loggt in diesem Bereich bei jedem Vblank die Zyklenzahl und einen
+  RAM-Fingerabdruck; `TB_UPNP_LOCATION=<url>` überspringt die UPnP-Suche (ein Ersatz-Gateway);
+  `TB_ICON_DUMP=<datei.png>` speichert den Atlas der Tastenhinweise.
 
-### Changed
-- The hardware renderer's batching, CPU copy of VRAM, dirty tiles and HD letter atlas moved to `gpu_hw.h`,
-  shared by the Direct3D 11 and Vulkan backends; the Win32 parts of the platform code are in `platform.cpp`,
-  the rest in `platform_common.cpp`; file operations in `files.h`. The Windows build gives the same RAM
-  fingerprints and screenshots as 0.1.0 (default, MSAA, SSAA and FXAA settings checked; FXC compiles the
-  moved shaders to identical bytecode).
+### Geändert
+- Batching, CPU-Kopie des VRAM, schmutzige Kacheln und der HD-Buchstabenatlas des Hardware-Renderers liegen jetzt
+  in `gpu_hw.h`, gemeinsam für das Direct3D-11- und das Vulkan-Backend; die Win32-Teile des Plattformcodes sind in
+  `platform.cpp`, der Rest in `platform_common.cpp`, die Dateioperationen in `files.h`. Der Windows-Build liefert
+  dieselben RAM-Fingerabdrücke und Screenshots wie 0.1.0 (Standard-, MSAA-, SSAA- und FXAA-Einstellungen geprüft;
+  FXC kompiliert die verschobenen Shader zu identischem Bytecode).
 
-### Fixed
-- Direct3D 11: a batch of more than 131,072 vertices was cut mid-triangle; draws now take whole triangles.
+### Behoben
+- Direct3D 11: Ein Stapel mit mehr als 131.072 Vertices wurde mitten im Dreieck abgeschnitten; Zeichenaufrufe
+  nehmen jetzt nur ganze Dreiecke.
 
 ## 0.1.0 - 2026-10-30
 
-First public release. It contains no game data: you need your own USA disc (SLUS-00869). Everything below is
-in it; *Changed* and *Fixed* record the development before it.
+Erstes öffentliches Release. Es enthält keine Spieldaten: Du brauchst deine eigene USA-Disc (SLUS-00869). Alles
+unten steckt darin; *Geändert* und *Behoben* halten die Entwicklung davor fest.
 
-### Added
-- Static recompiler for the main executable and all code overlays (SYS, ENG, GAME, MNU, ROT, MPLR, TUTO).
-- Native runtime: HLE kernel (events, interrupt chains, memory card files), GTE, GPU, MDEC, SPU
-  (ADPCM, ADSR, reverb), CD-ROM (CUE/BIN, XA-ADPCM, CD-DA), DMA, timers.
-- Direct3D 11 renderer with 1x–8x internal resolution, widescreen hack, true color, texture
-  filtering; software renderer fallback.
-- Win32 window, XAudio2 audio, keyboard input, `teambuddies.ini` settings, hotkeys, screenshots.
-- Crash handler: unhandled exceptions write a symbolized stack to `teambuddies.log` and show a message.
-- Watchdog: a 3 s stall writes the main thread's stack to the log.
-- `log_level` 2: per-second status (speed, audio levels, interrupt state) and a console window.
-  Default builds are windowed-only (no console); the log file is capped at 32 MB.
-- Ready for a public repository and release: `LICENSE` (GPL-3.0-or-later), `licenses/` (SDL3 zlib, Hyllian's
-  xBR-lv2 MIT), `.gitignore` (no build output, recompiled code, disc files or images, local tooling) and
-  `.gitattributes`. `tools\package_release.ps1 -Version x.y.z -SourceUrl <repo>` builds the portable
-  `dist\TeamBuddies-x.y.z-win.zip` from an explicit file list (launcher, game, `SDL3.dll`, `README.txt` with a
-  quick start and the legal notice, `PLAYING.md`, `CHANGELOG.md`, licences) plus `SHA256SUMS.txt`; it refuses
-  a build older than its sources. Tested by unzipping it alone and running the game from there. The
-  executables name only their `.pdb` file (`/PDBALTPATH`), not the folder they were built in.
-  `extra_seeds.txt` holds the two functions found at run time (`build\misses.txt`), so a fresh checkout
-  recompiles the same code.
-- `frame_rate = 60` (F10, launcher Graphics tab): gameplay, which the game itself runs at 30 fps with one fixed
-  logic step per frame, is shown at 60 fps by drawing an in-between frame on every other vblank. Each frame's
-  primitives are recorded between buffer flips and matched to the previous frame's: unique ones first (which
-  also give the local motion), then equal ones in the order the game built its packets, then the nearest fit;
-  untextured faces must keep their shape and shading, and leftovers move with their neighbours so objects stay
-  whole. Matched primitives are redrawn halfway, at sub-pixel positions, into a separate target. Presentation
-  only: RAM fingerprints are identical with it on or off (safe online). Costs one vblank (16.7 ms) of delay;
-  hardware renderer only; 8x at 1080p still runs at 170+ fps unthrottled. Fast-moving small parts (feet) can
-  show small slivers on in-between frames.
-- Unlocked frame rate: `frame_rate = 120`, `144`, `165`, `240` (any 60–500) or `monitor`; the launcher's
-  Frame rate menu lists them with the monitor's refresh rate. After each vblank the emulator waits, and
-  in that time as many pictures are shown as the cap allows, each blended for the moment it reaches the
-  screen. Without V-Sync presents are spaced in time across vblanks, so rates that don't divide 60 average out;
-  with V-Sync the monitor paces them, at most its refresh rate. With V-Sync the picture runs one refresh later
-  and the frame before the previous one is kept, so a picture shown just after a vblank still has frames on
-  both sides. Measured in real time on a 144 Hz laptop (GTX 1650): `monitor` + V-Sync 143–145 pictures/s,
-  1383 of 1440 exactly one refresh apart; 120 + V-Sync 120; 144 and 240 without V-Sync 144 and 240. The game
-  keeps its speed (59.8–60 vblanks/s) and RAM fingerprints match the original frame rate exactly.
-  Hairline seams in the game's own models (dots at 4x even without it) can show as a faint line on some
-  in-between pictures.
-- Swap chain has three buffers: with one picture waiting for the next refresh the GPU no longer stalls the
-  emulator's own drawing.
-- Anti-aliasing (`anti_aliasing`, F1, launcher Graphics tab): FXAA over the picture at the internal
-  resolution; MSAA 2x/4x/8x renders the upscaled VRAM multisampled (polygon edges, HUD and text stay sharp);
-  SSAA 2x/4x/8x shades every sample, so textures and see-through edges are smoothed too. The multisampled VRAM
-  is averaged per 32x32 tile into the copy that textures, readbacks and the screen use; VRAM copies into it
-  are drawn, and in-between frames copy and resolve it sample by sample. Texture coordinates are taken at the
-  covered samples' centroid, which also removes the specks the original shows along some polygon seams.
-  Samples are capped so the VRAM stays within 512 MB (8x resolution: 4) and drop on GPUs that offer fewer.
-  RAM fingerprints are identical in every mode. Borderless 1080p, `monitor` + V-Sync on a GTX 1650 laptop:
-  4x resolution 141–144 pictures/s without AA, 139–143 with MSAA 4x, 118–123 with SSAA 8x; 8x resolution with
-  MSAA 123–128; the game keeps 60 vblanks/s in all of them.
-- Texture filtering `xbr` (`texture_filtering = off | bilinear | xbr`, F7 cycles, launcher Graphics tab;
-  `true`/`false` from older ini files still read): Hyllian's xBR-lv2 at any magnification redraws textures,
-  sprites and letters with smooth, hard edges instead of blocks or blur. Each primitive carries the box of
-  texels it uses, so neither filter reads past it (no bleeding from the next letter or picture in a page).
-  Texels whose side neighbours all match are returned as they are after 5 reads instead of 21: same picture,
-  1.5x faster. GTX 1650 laptop, 1080p, MSAA 4x, 240 fps cap: 190–197 pictures/s at 4x resolution, ~80 at 6x;
-  8x is more than that GPU can draw (the game slows down).
-- HD text (`hd_text`, on by default; launcher Graphics tab, which now packs seven rows): the game's letters and
-  the battle HUD's numbers (countdown, ammo, health) are redrawn from smooth reconstructions at 12x instead of
-  upscaled blocks, blur or xBR stairs. Six fonts (menu and briefing text 8, 12 and 16 texels high, the park
-  map's outlined labels, the HUD's 18- and 10-texel digits) are recognised per sprite by a hash of their palette
-  indices (`runtime/glyph_hashes.inc`, hashes only), wherever they sit in VRAM and in any palette that shades
-  between two colours; other letters, such as the park map's red-to-yellow titles, keep the texture filter. The
-  GPU reconstructs a letter the first time it is drawn (no CPU cost or stutter): coverage from the palette's
-  brightness, Catmull-Rom interpolation, the letter's edge at half coverage and an even dark rim; outlined
-  letters and digits get their outline as the smooth letter grown by a disc of the original width (1 or 2
-  texels), counters still see-through. Cells go into a 4096x4096 atlas with mip levels (43 MB). The original
-  palette and vertex colour still colour it, so fades and tints work. In-between frames draw the same letters;
-  RAM fingerprints are identical with it on or off (menus to battle).
-- An internal resolution above the window's is averaged down (area filter) instead of sampled, so it works
-  as supersampling; previously every 2nd or 3rd pixel was skipped. V-Sync moved to the launcher's Display tab.
-- `TeamBuddiesLauncher.exe`: Material 3 launcher (Direct2D/DirectWrite, no new dependencies) with Play,
-  Settings (Graphics, Display, Game, Controls tabs, reset per tab) and Patch notes (this file, embedded).
-  The Play page shows the disc (checked for SLUS-00869), connected controllers and saves (opens the
-  savedata folder), plus the keyboard and in-game keys. Settings are written atomically as they change;
-  the launcher hides while the game runs and returns, re-reading the ini, when it exits.
-- Display modes: window, borderless, exclusive fullscreen (`display`; the old `fullscreen` key is still read).
-- Aspect `wide` (fills the window's shape; the widescreen hack follows it, offline) and `pixels`
-  (whole-number scaling); F6 cycles all five.
-- `skip_intro`: Start is tapped through the logos, intro movies and title, so the game opens at the main menu.
-- `vibration` switch for controller rumble.
-- Saves as files: `savedata\SLUS-00869\<save name>.bin` holds each save's raw blocks (card 2 in `card2\`).
-  The game sees a memory card assembled from them; changed saves are written back half a second after the
-  game stops writing and at exit, the previous version kept in `backup\`. Old `.mcd` cards are split up on
-  first start and kept as `.mcd.migrated`; one that cannot be read is used as before.
-- App icon (a crate) for the game and the launcher; `tools\make_icon.ps1` draws it.
-- More test-only switches for unattended runs: `TB_TURBO=n` fast-forwards to vblank n and then runs in real
-  time, `TB_SHOT_VBLANK` captures consecutive presents (in-between frames too), `TB_PACE_LOG` logs present
-  timing. Scripted input replaces a plugged-in controller instead of adding to it (stick drift made runs
-  differ). `TB_HIDDEN` runs without a window, console, sound or error boxes at low CPU/GPU priority, so tests
-  don't disturb someone using the PC; `TB_KEYS="6400=F1"` presses hotkeys at given frames. `TB_RAM_DUMP` writes
-  main RAM and raw VRAM at a vblank; `tools/glyph_hashes.py` builds the HD text catalogue from four such dumps.
-  `TB_GPU_TRACE` logs call stacks at buffer flips and vblanks; `TB_POKE8` forces a RAM byte (used to measure
-  frame pacing: gameplay is a fixed 30 Hz step).
-- Online play for two players (experimental, work in progress): delay-based lockstep over UDP, peer to peer (`--host` / `--join`, or the
-  F9 dialog that restarts the game connected). Handshake checks protocol, build and disc; the host's
-  settings that change emulation and its memory cards are sent to the client (used in memory only);
-  input delay from the measured ping; redundant input packets tolerate loss; RAM fingerprint every
-  120 frames detects desyncs; UPnP port forward on the host; status popup with Cancel while connecting;
-  a dropped peer ends the session and the game continues offline. Tested with two local instances:
-  identical RAM and pixel-identical frames through a 2-player split-screen match, also with 20% loss.
-- Emulation determinism verified: identical RAM fingerprints across runs at different resolutions.
-- Button prompts follow the input device: menus show PlayStation, Xbox (A/B/X/Y, Menu) or keyboard
-  (Z/X/A/S, Enter) glyphs for the device used last; `button_icons` in the ini can pin one style.
-  The game's icons are recognised by a hash of their texels and redrawn from a high-resolution glyph
-  atlas (GDI+ at startup, mip-mapped), so they stay sharp at every internal resolution.
+### Neu
+- Statischer Recompiler für das Hauptprogramm und alle Code-Overlays (SYS, ENG, GAME, MNU, ROT, MPLR, TUTO).
+- Native Laufzeit: HLE-Kernel (Events, Interrupt-Ketten, Speicherkartendateien), GTE, GPU, MDEC, SPU (ADPCM,
+  ADSR, Hall), CD-ROM (CUE/BIN, XA-ADPCM, CD-DA), DMA, Timer.
+- Direct3D-11-Renderer mit 1x–8x interner Auflösung, Breitbild-Hack, Echtfarben und Texturfilter;
+  Software-Renderer als Rückfallebene.
+- Win32-Fenster, Ton über XAudio2, Tastatureingabe, Einstellungen in `teambuddies.ini`, Hotkeys, Screenshots.
+- Absturz-Handler: Unbehandelte Ausnahmen schreiben einen Stack mit Symbolen in `teambuddies.log` und zeigen eine
+  Meldung.
+- Watchdog: Hängt das Spiel 3 s, schreibt er den Stack des Hauptthreads ins Log.
+- `log_level` 2: Status jede Sekunde (Tempo, Tonpegel, Interrupt-Zustand) und ein Konsolenfenster. Normale
+  Builds laufen nur im Fenster (keine Konsole); die Logdatei ist auf 32 MB begrenzt.
+- Bereit für ein öffentliches Repository und Release: `LICENSE` (GPL-3.0-or-later), `licenses/` (SDL3 zlib,
+  Hyllians xBR-lv2 MIT), `.gitignore` (keine Build-Ausgabe, kein neu kompilierter Code, keine Disc-Dateien oder
+  Abbilder, keine lokalen Werkzeuge) und `.gitattributes`. `tools\package_release.ps1 -Version x.y.z -SourceUrl
+  <repo>` baut das portable `dist\TeamBuddies-x.y.z-win.zip` aus einer festen Dateiliste (Launcher, Spiel,
+  `SDL3.dll`, `README.txt` mit Schnellstart und Rechtshinweis, `PLAYING.md`, `CHANGELOG.md`, Lizenzen) plus
+  `SHA256SUMS.txt`; einen Build, der älter ist als seine Quellen, lehnt es ab. Getestet, indem das Zip allein
+  entpackt und das Spiel von dort gestartet wurde. Die Programme nennen nur ihre `.pdb`-Datei (`/PDBALTPATH`),
+  nicht den Ordner, in dem sie gebaut wurden. `extra_seeds.txt` enthält die zwei zur Laufzeit gefundenen
+  Funktionen (`build\misses.txt`), so kompiliert ein frischer Checkout denselben Code.
+- `frame_rate = 60` (F10, Grafik-Reiter des Launchers): Das Spielgeschehen, das das Spiel selbst mit 30 fps und
+  einem festen Logikschritt pro Bild laufen lässt, wird mit 60 fps gezeigt, indem bei jedem zweiten Vblank ein
+  Zwischenbild gezeichnet wird. Die Primitive jedes Bildes werden zwischen den Puffertauschen aufgezeichnet und
+  denen des vorigen Bildes zugeordnet: zuerst die einmaligen (die auch die örtliche Bewegung liefern), dann
+  gleiche in der Reihenfolge, in der das Spiel seine Pakete gebaut hat, dann die nächstbeste Passung;
+  untexturierte Flächen müssen Form und Schattierung behalten, und übrige bewegen sich mit ihren Nachbarn, damit
+  Objekte ganz bleiben. Zugeordnete Primitive werden auf halbem Weg, an Subpixel-Positionen, in ein eigenes Ziel
+  neu gezeichnet. Nur Darstellung: Die RAM-Fingerabdrücke sind mit und ohne identisch (online sicher). Kostet
+  einen Vblank (16,7 ms) Verzögerung; nur mit dem Hardware-Renderer; 8x bei 1080p läuft ungebremst noch mit über
+  170 fps. Schnelle kleine Teile (Füße) können auf Zwischenbildern kleine Splitter zeigen.
+- Freie Bildrate: `frame_rate = 120`, `144`, `165`, `240` (beliebig von 60 bis 500) oder `monitor`; das Menü
+  Bildrate im Launcher listet sie mit der Bildwiederholrate des Monitors auf. Nach jedem Vblank wartet der
+  Emulator, und in dieser Zeit werden so viele Bilder gezeigt, wie die Grenze erlaubt, jedes passend gemischt für
+  den Moment, in dem es den Bildschirm erreicht. Ohne V-Sync werden die Bilder zeitlich über die Vblanks verteilt,
+  so gleichen sich Raten aus, die 60 nicht teilen; mit V-Sync gibt der Monitor den Takt vor, höchstens seine
+  Bildwiederholrate. Mit V-Sync läuft das Bild eine Bildwiederholung später, und das vorvorige Bild bleibt
+  erhalten, so hat ein Bild direkt nach einem Vblank noch Bilder auf beiden Seiten. In Echtzeit gemessen auf einem
+  144-Hz-Laptop (GTX 1650): `monitor` + V-Sync 143–145 Bilder/s, 1383 von 1440 genau eine Bildwiederholung
+  auseinander; 120 + V-Sync 120; 144 und 240 ohne V-Sync 144 und 240. Das Spiel hält sein Tempo (59,8–60
+  Vblanks/s), und die RAM-Fingerabdrücke stimmen genau mit der Original-Bildrate überein. Haarfeine Nähte in den
+  Modellen des Spiels selbst (bei 4x auch ohne als Punkte zu sehen) können auf manchen Zwischenbildern als feine
+  Linie auftauchen.
+- Die Swap-Chain hat drei Puffer: Wartet ein Bild auf die nächste Bildwiederholung, bremst die GPU das eigene
+  Zeichnen des Emulators nicht mehr aus.
+- Kantenglättung (`anti_aliasing`, F1, Grafik-Reiter des Launchers): FXAA über das Bild in interner Auflösung;
+  MSAA 2x/4x/8x rendert das hochskalierte VRAM mit Multisampling (Polygonkanten; HUD und Text bleiben scharf);
+  SSAA 2x/4x/8x schattiert jedes Sample, so werden auch Texturen und durchsichtige Kanten geglättet. Das
+  VRAM mit Multisampling wird pro 32x32-Kachel in die Kopie gemittelt, die Texturen, Rücklesungen und der
+  Bildschirm nutzen; VRAM-Kopien hinein werden gezeichnet, und Zwischenbilder kopieren und lösen es Sample für
+  Sample auf. Texturkoordinaten werden am Schwerpunkt der bedeckten Samples genommen, was auch die Flecken
+  entfernt, die das Original an manchen Polygonnähten zeigt. Die Samples sind begrenzt, damit das VRAM unter
+  512 MB bleibt (bei 8x Auflösung: 4), und sinken auf GPUs, die weniger anbieten. Die RAM-Fingerabdrücke sind in
+  jedem Modus identisch. Randlos in 1080p, `monitor` + V-Sync auf einem Laptop mit GTX 1650: 4x Auflösung 141–144
+  Bilder/s ohne AA, 139–143 mit MSAA 4x, 118–123 mit SSAA 8x; 8x Auflösung mit MSAA 123–128; das Spiel hält in
+  allen 60 Vblanks/s.
+- Texturfilter `xbr` (`texture_filtering = off | bilinear | xbr`, F7 schaltet durch, Grafik-Reiter des
+  Launchers; `true`/`false` aus älteren Ini-Dateien wird weiter gelesen): Hyllians xBR-lv2 zeichnet Texturen,
+  Sprites und Buchstaben bei jeder Vergrößerung mit glatten, harten Kanten statt mit Blöcken oder Unschärfe neu.
+  Jedes Primitiv trägt den Rahmen der Texel mit, die es nutzt, so liest keiner der Filter darüber hinaus (kein
+  Überlaufen vom nächsten Buchstaben oder Bild auf der Seite). Texel, deren seitliche Nachbarn alle gleich sind,
+  kommen nach 5 statt 21 Lesezugriffen unverändert zurück: dasselbe Bild, 1,5-mal so schnell. Laptop mit GTX 1650,
+  1080p, MSAA 4x, Grenze bei 240 fps: 190–197 Bilder/s bei 4x Auflösung, etwa 80 bei 6x; 8x ist mehr, als diese
+  GPU zeichnen kann (das Spiel wird langsamer).
+- HD-Text (`hd_text`, standardmäßig an; im Grafik-Reiter des Launchers, der jetzt sieben Zeilen hat): Die
+  Buchstaben des Spiels und die Zahlen des Kampf-HUDs (Countdown, Munition, Gesundheit) werden aus glatten
+  Rekonstruktionen bei 12x neu gezeichnet statt als hochskalierte Blöcke, Unschärfe oder xBR-Treppen. Sechs
+  Schriften (Menü- und Briefing-Text mit 8, 12 und 16 Texeln Höhe, die umrandeten Beschriftungen der Parkkarte,
+  die Ziffern des HUDs mit 18 und 10 Texeln) werden pro Sprite an einem Hash ihrer Palettenindizes erkannt
+  (`runtime/glyph_hashes.inc`, nur Hashes), egal wo sie im VRAM liegen und in welcher Palette, die zwischen zwei
+  Farben schattiert; andere Buchstaben, etwa die rot-gelben Titel der Parkkarte, behalten den Texturfilter. Die
+  GPU rekonstruiert einen Buchstaben, wenn er zum ersten Mal gezeichnet wird (ohne CPU-Kosten oder Ruckler):
+  Deckung aus der Helligkeit der Palette, Catmull-Rom-Interpolation, die Kante des Buchstabens bei halber Deckung
+  und ein gleichmäßiger dunkler Rand; umrandete Buchstaben und Ziffern bekommen ihren Umriss als den glatten
+  Buchstaben, gewachsen um eine Scheibe in der Originalbreite (1 oder 2 Texel), Innenräume bleiben durchsichtig.
+  Die Zellen kommen in einen 4096x4096-Atlas mit Mip-Stufen (43 MB). Die Originalpalette und die Vertexfarbe
+  färben ihn weiter, so funktionieren Überblendungen und Tönungen. Zwischenbilder zeichnen dieselben Buchstaben;
+  die RAM-Fingerabdrücke sind mit und ohne identisch (vom Menü bis zum Kampf).
+- Eine interne Auflösung über der des Fensters wird heruntergemittelt (Flächenfilter) statt abgetastet, so wirkt
+  sie als Supersampling; vorher wurde jedes 2. oder 3. Pixel übersprungen. V-Sync ist in den Anzeige-Reiter des
+  Launchers umgezogen.
+- `TeamBuddiesLauncher.exe`: Launcher im Material-3-Stil (Direct2D/DirectWrite, keine neuen Abhängigkeiten) mit
+  Spielen, Einstellungen (Reiter Grafik, Anzeige, Spiel, Steuerung, Zurücksetzen pro Reiter) und Patch-Notes
+  (diese Datei, eingebettet). Die Spielseite zeigt die Disc (auf SLUS-00869 geprüft), angeschlossene Controller
+  und Spielstände (öffnet den Ordner savedata), dazu die Tastatur- und Spieltasten. Einstellungen werden bei jeder
+  Änderung atomar geschrieben; der Launcher verschwindet, während das Spiel läuft, kommt zurück, wenn es endet,
+  und liest dann die Ini neu.
+- Anzeigemodi: Fenster, randlos, exklusives Vollbild (`display`; der alte Schlüssel `fullscreen` wird weiter
+  gelesen).
+- Seitenverhältnis `wide` (füllt die Form des Fensters; der Breitbild-Hack folgt ihm, offline) und `pixels`
+  (ganzzahlige Skalierung); F6 schaltet durch alle fünf.
+- `skip_intro`: Start wird automatisch durch Logos, Introfilme und Titel getippt, so öffnet das Spiel direkt im
+  Hauptmenü.
+- Schalter `vibration` für das Rumpeln des Controllers.
+- Spielstände als Dateien: `savedata\SLUS-00869\<name des spielstands>.bin` enthält die rohen Blöcke jedes
+  Spielstands (Karte 2 in `card2\`). Das Spiel sieht eine daraus zusammengesetzte Speicherkarte; geänderte
+  Spielstände werden eine halbe Sekunde, nachdem das Spiel aufhört zu schreiben, und beim Beenden
+  zurückgeschrieben, die vorige Fassung bleibt in `backup\`. Alte `.mcd`-Karten werden beim ersten Start
+  aufgeteilt und als `.mcd.migrated` behalten; eine, die sich nicht lesen lässt, wird wie vorher benutzt.
+- App-Symbol (eine Kiste) für Spiel und Launcher; `tools\make_icon.ps1` zeichnet es.
+- Weitere Schalter nur für Tests ohne Aufsicht: `TB_TURBO=n` spult bis Vblank n vor und läuft dann in Echtzeit,
+  `TB_SHOT_VBLANK` nimmt aufeinanderfolgende Bilder auf (auch Zwischenbilder), `TB_PACE_LOG` loggt das Timing der
+  Bildausgabe. Eingaben per Skript ersetzen einen angeschlossenen Controller, statt dazuzukommen (Stick-Drift
+  machte Läufe unterschiedlich). `TB_HIDDEN` läuft ohne Fenster, Konsole, Ton oder Fehlerfenster mit niedriger
+  CPU- und GPU-Priorität, so stören Tests niemanden, der den PC gerade benutzt; `TB_KEYS="6400=F1"` drückt
+  Hotkeys bei bestimmten Bildern. `TB_RAM_DUMP` schreibt Haupt-RAM und rohes VRAM bei einem Vblank;
+  `tools/glyph_hashes.py` baut den HD-Text-Katalog aus vier solchen Dumps. `TB_GPU_TRACE` loggt Aufruf-Stacks bei
+  Puffertauschen und Vblanks; `TB_POKE8` erzwingt ein RAM-Byte (zum Messen des Bildtakts: Das Spielgeschehen ist
+  ein fester 30-Hz-Schritt).
+- Online-Spiel für zwei Spieler (experimentell, in Arbeit): verzögerungsbasierter Lockstep über UDP, Peer to Peer
+  (`--host` / `--join`, oder der F9-Dialog, der das Spiel verbunden neu startet). Der Handshake prüft Protokoll,
+  Build und Disc; die Einstellungen des Hosts, die die Emulation ändern, und seine Speicherkarten gehen an den
+  Client (nur im Speicher benutzt); Eingabeverzögerung aus dem gemessenen Ping; doppelt gesendete Eingabepakete
+  verkraften Verluste; ein RAM-Fingerabdruck alle 120 Bilder erkennt Abweichungen; UPnP-Portfreigabe beim Host;
+  Statusfenster mit Abbrechen beim Verbinden; ein verlorener Mitspieler beendet die Sitzung, und das Spiel geht
+  offline weiter. Getestet mit zwei lokalen Instanzen: identisches RAM und pixelgleiche Bilder durch ein
+  Splitscreen-Match für 2 Spieler, auch mit 20 % Paketverlust.
+- Determinismus der Emulation geprüft: identische RAM-Fingerabdrücke über Läufe mit verschiedenen Auflösungen.
+- Tastenhinweise folgen dem Eingabegerät: Menüs zeigen PlayStation-, Xbox- (A/B/X/Y, Menu) oder Tastatursymbole
+  (Z/X/A/S, Enter) für das zuletzt benutzte Gerät; `button_icons` in der Ini kann einen Stil festlegen. Die
+  Symbole des Spiels werden an einem Hash ihrer Texel erkannt und aus einem hochauflösenden Symbolatlas neu
+  gezeichnet (GDI+ beim Start, mit Mip-Stufen), so bleiben sie bei jeder internen Auflösung scharf.
 - `teambuddies.ini`: `button_icons`, `online_address`, `online_port`.
-- Controllers through SDL3 3.4: DualShock 4, DualSense, Switch Pro and others besides Xbox pads,
-  with hot-plugging and rumble. Replaces the XInput-only input.
-- Test-only environment variables for unattended runs: `TB_INPUT`, `TB_INPUT2` (scripted pads), `TB_FRAMES`,
+- Controller über SDL3 3.4: DualShock 4, DualSense, Switch Pro und andere neben Xbox-Pads, mit Hot-Plugging und
+  Rumpeln. Ersetzt die reine XInput-Eingabe.
+- Umgebungsvariablen nur für Tests ohne Aufsicht: `TB_INPUT`, `TB_INPUT2` (Pads per Skript), `TB_FRAMES`,
   `TB_SHOT_EVERY`, `TB_SHOT_AT`, `TB_SHOT_DIR`, `TB_INI`, `TB_CARD_DIR`, `TB_TURBO`, `TB_WATCH`, `TB_LOG`,
-  `TB_NET_LOSS`, `TB_NET_DESYNC`, `TB_VRAM_DUMP`, `TB_GPU_TRACE` (also logs untextured primitives, fills, VRAM
-  copies/transfers, display start and mask state).
+  `TB_NET_LOSS`, `TB_NET_DESYNC`, `TB_VRAM_DUMP`, `TB_GPU_TRACE` (loggt auch untexturierte Primitive, Füllungen,
+  VRAM-Kopien und -Übertragungen, Anzeigestart und Maskenzustand).
 
-### Changed
-- `README.md` is a short front page (download, features, getting started, legal notice, licence); settings,
-  controls and online play moved to `docs/PLAYING.md`, building and tests to `docs/BUILDING.md`, credits to
-  `docs/CREDITS.md`.
-- `teambuddies.ini` is written to a temp file and swapped in, so it cannot be left half-written.
-- Settings code moved to `runtime/settings.cpp`, shared by the game and the launcher; values are clamped on load.
-- Saves moved from `memcards\cardN.mcd` to `savedata\SLUS-00869\` (see Added).
+### Geändert
+- `README.md` ist eine kurze Startseite (Download, Funktionen, Einstieg, Rechtshinweis, Lizenz); Einstellungen,
+  Steuerung und Online-Spiel sind nach `docs/PLAYING.md` umgezogen, Bauen und Tests nach `docs/BUILDING.md`, die
+  Danksagungen nach `docs/CREDITS.md`.
+- `teambuddies.ini` wird erst in eine temporäre Datei geschrieben und dann ausgetauscht, so kann sie nicht halb
+  geschrieben zurückbleiben.
+- Der Einstellungscode liegt jetzt in `runtime/settings.cpp`, gemeinsam für Spiel und Launcher; Werte werden beim
+  Laden auf ihren Bereich begrenzt.
+- Spielstände sind von `memcards\cardN.mcd` nach `savedata\SLUS-00869\` umgezogen (siehe Neu).
 
-### Fixed
-- Texture filtering smeared the game's text: its letters and digits are 8x8 sprites, blown up 8x and blended.
-  Sprites under 32 texels wide or high are no longer filtered, so text and HUD numbers stay sharp; 3D textures
-  and larger 2D art (the main menu's 192x80 pictures) are still smoothed.
-- `build.bat` no longer fails after linking when `SDL3.dll` is in use (launcher or game open): it is copied
-  only when newer.
-- The log no longer calls `OutputDebugString` without a debugger: with another program listening for debug
-  output (seen while Valorant ran) every log line could stall the game for seconds.
-- Hardware renderer: menus drawn over the previous screen (e.g. OPTIONS over the main menu) and
-  missing flat-shaded shapes such as the volume bars. The GPU reset zeroed the draw state, which
-  marked every untextured primitive (including the game's full-screen clear) as a button glyph that
-  the shader then discarded. Regression from the button-prompt replacement.
-- Freeze/garbage after the mission briefing ("GET READY") when entering a level: hand-written
-  assembly in the 3D renderer branches into its caller's epilogue and returns two levels at once.
-  The recompiler now detects functions that restore `ra` without saving it, flags such non-local
-  returns, and every call site unwinds to the matching level (interpreter fallback too).
-- Memory card saves not recognised: non-blocking (`0x8000`) card `read`/`write` now return 0 like
-  the real kernel; the game looped on the byte count and overwrote the start of the loaded data.
-- Audio stopping for good when the output device is unplugged or the default device changes;
-  output is reopened automatically (also when no device was present at start).
-- Graphics device loss (driver reset) now shows a message instead of a frozen window.
-- Hybrid-graphics laptops: the discrete GPU is preferred (DXGI high-performance adapter, Optimus/PowerXpress exports).
-- Window minimized: the game no longer runs unthrottled with a frozen message loop.
-- Hang after the LOADING screen: CD sector interrupts are now buffered (up to 8 sectors) and CD
-  DMA never copies past the data actually waiting in the sector buffer.
-- "Insert controller into controller port 1": full DualShock emulation on SIO0 (digital/analog,
-  config mode, rumble to XInput).
-- CD-ROM interrupts not enabled at boot; CD data FIFO reset by a repeated read request.
-- Library code calling the kernel through patched A0/B0/C0 tables.
+### Behoben
+- Der Texturfilter verschmierte den Text des Spiels: Seine Buchstaben und Ziffern sind 8x8-Sprites, achtfach
+  vergrößert und gemischt. Sprites unter 32 Texeln Breite oder Höhe werden nicht mehr gefiltert, so bleiben Text
+  und HUD-Zahlen scharf; 3D-Texturen und größere 2D-Bilder (die 192x80-Bilder des Hauptmenüs) werden weiter
+  geglättet.
+- `build.bat` scheitert nach dem Linken nicht mehr, wenn `SDL3.dll` in Benutzung ist (Launcher oder Spiel offen):
+  Sie wird nur kopiert, wenn sie neuer ist.
+- Das Log ruft `OutputDebugString` ohne Debugger nicht mehr auf: Lauschte ein anderes Programm auf
+  Debug-Ausgaben (gesehen, während Valorant lief), konnte jede Logzeile das Spiel sekundenlang aufhalten.
+- Hardware-Renderer: Menüs, die über den vorigen Bildschirm gezeichnet werden (etwa OPTIONS über dem Hauptmenü),
+  und fehlende flach schattierte Formen wie die Lautstärkebalken. Das Zurücksetzen der GPU nullte den
+  Zeichenzustand, und das markierte jedes untexturierte Primitiv (auch das Löschen des ganzen Bildschirms durch
+  das Spiel) als Tastensymbol, das der Shader dann verwarf. Ein Rückschritt durch das Ersetzen der Tastenhinweise.
+- Einfrieren oder Datenmüll nach dem Missions-Briefing („GET READY“) beim Betreten eines Levels: Handgeschriebener
+  Assembler im 3D-Renderer springt in den Epilog seines Aufrufers und kehrt zwei Ebenen auf einmal zurück. Der
+  Recompiler erkennt jetzt Funktionen, die `ra` wiederherstellen, ohne es zu sichern, markiert solche
+  nicht-lokalen Rücksprünge, und jede Aufrufstelle wickelt bis zur passenden Ebene ab (auch im Rückfall auf den
+  Interpreter).
+- Spielstände auf der Speicherkarte wurden nicht erkannt: Nicht blockierendes (`0x8000`) `read`/`write` der Karte
+  gibt jetzt 0 zurück wie der echte Kernel; das Spiel lief in einer Schleife über die Byteanzahl und überschrieb
+  den Anfang der geladenen Daten.
+- Der Ton verstummte für immer, wenn das Ausgabegerät abgesteckt wurde oder sich das Standardgerät änderte; die
+  Ausgabe wird jetzt von selbst neu geöffnet (auch wenn beim Start kein Gerät da war).
+- Ein Verlust des Grafikgeräts (Treiber-Reset) zeigt jetzt eine Meldung statt eines eingefrorenen Fensters.
+- Laptops mit Hybridgrafik: Die dedizierte GPU wird bevorzugt (DXGI-Hochleistungsadapter, Exporte für Optimus
+  und PowerXpress).
+- Minimiertes Fenster: Das Spiel läuft nicht mehr ungebremst mit eingefrorener Nachrichtenschleife.
+- Hänger nach dem LOADING-Bildschirm: CD-Sektor-Interrupts werden jetzt gepuffert (bis zu 8 Sektoren), und
+  CD-DMA kopiert nie über die Daten hinaus, die wirklich im Sektorpuffer warten.
+- „Insert controller into controller port 1“: volle DualShock-Emulation auf SIO0 (digital/analog, Config-Modus,
+  Rumpeln über XInput).
+- CD-ROM-Interrupts waren beim Start nicht freigegeben; der CD-Daten-FIFO wurde durch eine wiederholte
+  Leseanforderung zurückgesetzt.
+- Bibliothekscode, der den Kernel über gepatchte A0/B0/C0-Tabellen aufruft.
