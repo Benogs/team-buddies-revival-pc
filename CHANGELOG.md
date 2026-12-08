@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.0.26 - 2026-12-08
+
+### Changed
+- The launcher has a new look: the Play page opens with the four teams around a stack of crates in a green light,
+  Play glows (brighter under the mouse), the cards are lit from above, the keys look like key caps, and soft green
+  lights sit behind every page. Online this version plays with 0.0.25 (the game's code is the same).
 
 ### Added
 - A private one-file build for your own backup: `python tools/make_bundle.py <your disc .cue or .bin> <out.exe>`
@@ -9,11 +14,6 @@
   itself: no disc to pick, no install. It does not update itself; make it again for a new version. It holds your
   disc, so keep it for yourself: never share or publish it. Its launcher shows only the game and Play at the bottom:
   there is no other disc to choose.
-
-### Changed
-- The launcher has a new look: the Play page opens with the four teams around a stack of crates in a green light,
-  Play glows (brighter under the mouse), the cards are lit from above, the keys look like key caps, and soft green
-  lights sit behind every page.
 
 ## 0.0.25 - 2026-12-07
 
