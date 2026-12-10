@@ -5,3 +5,5 @@
 {0x967C6E91B375507Eull, ICON_SQUARE, 32, 16},
 {0x4D9494067B2F85DFull, ICON_TRIANGLE, 32, 16},
 {0x2352695AD76068C9ull, ICON_START, 48, 16},    // grey wedge ("CONTINUE")
+{0x61CD5F67E2F6C640ull, ICON_L1, 32, 10},       // world screen and awards: "<- L1" (switch world / page)
+{0x5098F046A07DC101ull, ICON_R1, 32, 10},       // "R1 ->"

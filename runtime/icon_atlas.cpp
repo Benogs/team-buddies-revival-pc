@@ -45,8 +45,25 @@ static void label(Graphics& g, const wchar_t* text, float cx, float cy, float si
     g.FillPath(&br, &p);
 }
 
+// Xbox bumper (the game's L1 / R1 tags): a dark rounded bar with LB / RB
+static void draw_bumper(Graphics& g, int id, float w, float h) {
+    float m = 12, x = m, y = m, bw = w - 2 * m, bh = h - 2 * m;
+    GraphicsPath body;
+    rounded_rect(body, x, y, bw, bh, bh * 0.42f);
+    SolidBrush fill(Color(255, 52, 52, 56));
+    Pen rim(Color(255, 12, 12, 12), 12);
+    g.FillPath(&fill, &body);
+    g.DrawPath(&rim, &body);
+    GraphicsPath shine;
+    rounded_rect(shine, x + bw * 0.08f, y + bh * 0.08f, bw * 0.84f, bh * 0.30f, bh * 0.15f);
+    SolidBrush light(Color(60, 255, 255, 255));
+    g.FillPath(&light, &shine);
+    label(g, id == ICON_L1 ? L"LB" : L"RB", w / 2, h / 2, 140, Color(255, 240, 240, 240), Color(255, 10, 10, 10), 14);
+}
+
 // Xbox: dark round button, coloured letter (like the controller), Menu button for Start
 static void draw_xbox(Graphics& g, int id, float w, float h) {
+    if (id == ICON_L1 || id == ICON_R1) { draw_bumper(g, id, w, h); return; }
     // body fills the sprite like the game's own oval icons; Start keeps a round button
     float bw = id == ICON_START ? std::min(w, h) - 16 : w - 16, bh = h - 16, x = (w - bw) / 2, y = (h - bh) / 2;
     float d = std::min(bw, bh);
@@ -115,7 +132,7 @@ void icon_atlas_build() {
                 g.SetClip(RectF((float)(id * CELL), (float)(row * CELL), (float)CELL, (float)CELL));
                 g.TranslateTransform((float)(id * CELL), (float)(row * CELL));
                 g.ScaleTransform(1.0f / a, 1.0f);
-                bool known = id <= ICON_START;
+                bool known = id <= ICON_START || id == ICON_L1 || id == ICON_R1; // the prompts icon_hashes.inc knows
                 if (known && row == 0) draw_xbox(g, id, w, h);
                 if (known && row == 1) known = draw_key(g, id, w, h);
                 has[row][id] = known;

@@ -173,6 +173,16 @@ bool draw_xbox(Cell& c, int id, float w, float h) {
     const Color dark = rgb(10, 10, 10);
     switch (id) {
     case ICON_CROSS: case ICON_CIRCLE: case ICON_SQUARE: case ICON_TRIANGLE: case ICON_START: break;
+    case ICON_L1: case ICON_R1: { // the game's L1 / R1 tags: a dark rounded bar with LB / RB (bumpers)
+        const float m = 12, bx = m, by = m, bw2 = w - 2 * m, bh2 = h - 2 * m, r = bh2 * 0.42f;
+        c.paint(rgb(52, 52, 56), [&](float px, float py) { return rounded_rect(px, py, bx, by, bw2, bh2, r); });
+        c.paint(rgb(12, 12, 12), [&](float px, float py) { return std::fabs(rounded_rect(px, py, bx, by, bw2, bh2, r)) - 6; });
+        c.paint(rgb(255, 255, 255, 60), [&](float px, float py) {
+            return rounded_rect(px, py, bx + bw2 * 0.08f, by + bh2 * 0.08f, bw2 * 0.84f, bh2 * 0.30f, bh2 * 0.15f);
+        });
+        label(c, id == ICON_L1 ? "LB" : "RB", w / 2, h / 2, 140, rgb(240, 240, 240), dark, 14);
+        return true;
+    }
     default: return false;
     }
     c.paint(rgb(52, 52, 56), [&](float px, float py) { return ellipse(px, py, x, y, bw, bh); });

@@ -1,5 +1,15 @@
 # Änderungen
 
+## 0.0.30 - 2026-12-10
+
+### Behoben
+- **Welt wechseln:** Auf der Weltkarte der Story stehen oben „◄ L1“ und „R1 ►“, damit wechselst du die Welt. Auch
+  im Auswertungsbildschirm nach einem Level steht „◄ L1“, dort blätterst du damit zur Statistik. Bisher zeigte
+  das Spiel dort das PlayStation-Zeichen „L1“, und man wusste nicht, welche Taste das ist. Jetzt steht dort wie bei
+  den anderen Knöpfen deine Taste: auf der Tastatur die belegte Taste (sonst F für L1 und Shift für R1), am
+  Xbox-Controller LB und RB.
+- Online spielt 0.0.30 weiter mit 0.0.29 zusammen.
+
 ## 0.0.29 - 2026-12-10
 
 ### Neu
