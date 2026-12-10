@@ -15,6 +15,8 @@
 //   4. Building views 3 and 4 takes no emulated time (view_build_begin): with them a step of the match took longer
 //      than its 2 vblanks, so matches of 4 ran in slow motion. No event runs inside such a build; when it is done the
 //      clock is put back. Every machine does this alike (part of the online protocol, netplay.cpp PROTO).
+//   5. The story for two (coop.cpp): both players are in one team; a player without a buddy (dead, none free yet)
+//      sees the partner's view until it has one again. No series there.
 // Offline nothing changes: without a session the layout and the clock are left alone and no primitive is left out.
 #include "psx.h"
 #include "platform_common.h"
@@ -344,7 +346,7 @@ void online_series_menus() {
 
 void view_match_step() {
     if (step_log()) log_step();
-    if (netplay_active()) series_step();
+    if (netplay_active() && !g_coop) series_step(); // the story for two is no battle of the series
     // six players without a session (six.cpp's test harness): one view on screen as online
     const bool test = g_six && six_match_step() && !netplay_active();
     if (netplay_active() || netplay_ghosts() || test) {
@@ -357,6 +359,11 @@ void view_match_step() {
     }
     // also after a session that ended in mid-match: this machine keeps its own team until the menus
     s_local = test ? six_view() : (u32)netplay_local_slot();
+    // the story for two (coop.cpp): while this player has no buddy, the partner's view (drawing only)
+    if (g_coop && s_local < 2) {
+        const u32 p = rd32(links() + 12 * s_local + 8), u = in_ram(p) ? rd32(p) : 0;
+        if (!in_ram(u) || rd32(u + 612) != p) s_local ^= 1;
+    }
 }
 
 void view_build_begin(u32 view) {

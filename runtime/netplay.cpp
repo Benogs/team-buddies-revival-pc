@@ -92,7 +92,7 @@ const u32 MAGIC = 0x504E4254; // "TBNP"
 // 16: the match server as input referee (ref_sync)
 // 17: Battle Hill's map variant redrawn, and with 3 or 4 players too (six.cpp: variant)
 // 18: the right stick turns the camera, sets its angle and aims (aim.cpp: the mouse, camera_stick, camera_angle)
-const u16 PROTO = 19; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
+const u16 PROTO = 20; // 4: the frames of a load take no input (netplay_sync); 5: views 3 and 4 take no time (online_view.cpp);
                       // 6: up to six players (six.cpp); 7: the teams' bases drawn for every battle (six.cpp: bases_online)
                       // 8: 5 or 6 players: more land on Chocks Wahay! (six.cpp: six_more_land)
                       // 9: 5 or 6 players: the emulated CPU gets more time per vblank (SIX_CPI)
@@ -105,6 +105,8 @@ const u16 PROTO = 19; // 4: the frames of a load take no input (netplay_sync); 5
                       //     six.cpp MAPS: its bases 5 and 6)
                       // 19: one primitive buffer of twice the size for every frame, the cameras lifted when a frame
                       //     fills much of it (draw_buffer.cpp, aim.cpp: LIFT)
+                      // 20: two players: HOME, where player 1 picks the story for two or the battles (online_menu.cpp);
+                      //     the story's levels with both players in team 1 (coop.cpp)
 const double SIX_CPI = 1.0; // 5-6 players: the session's CPU, cycles per instruction (the console: 2; 1.5 can hang a load)
 const int DEFAULT_PORT = 7845;
 const int MAX_PLAYERS = 6;   // 5 and 6: g_six, a second multitap in port 2 (six.cpp, sio.cpp)
@@ -2818,15 +2820,16 @@ static void frame_step() {
 
 // The session's start. Nothing here waits for anyone: what a frame gets depends on the frame and the game's own
 // state alone, so every machine arrives at the same frame in the same state, each in its own time. Player 1 taps
-// START through the logos, the movies and the title; the menus' flow (online_menu.cpp) then goes on to BATTLE SELECT.
+// START through the logos, the movies and the title; the menus' flow (online_menu.cpp) then goes on to BATTLE SELECT
+// (two players: it stops on HOME, where player 1 picks the story or the battles).
 // False: the warp ended at this frame (on every machine), the lockstep goes on from it.
 static bool warp_frame() {
     receive(); // a player leaving; the others' packets are their own made-up pads, or wait in the ring
     if (s_active) check_hashes();
     if (!s_active) return true;
     const NetInput neutral = {0, 0x80, 0x80, 0x80, 0x80};
-    if (online_flow_at_battle() || s_frame >= WARP_CAP) {
-        if (!online_flow_at_battle()) plog("netplay: the menus were not reached: the players' own buttons from here\n");
+    if (online_flow_at_battle() || online_flow_home() || s_frame >= WARP_CAP) {
+        if (!online_flow_at_battle() && !online_flow_home()) plog("netplay: the menus were not reached: the players' own buttons from here\n");
         // as at power-on: the first `delay` frames have no input from anyone yet
         for (u32 f = s_frame; f < s_frame + (u32)s_delay; f++)
             for (int j = 0; j < s_players; j++) store(j, f, neutral);

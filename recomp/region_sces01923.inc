@@ -33,7 +33,10 @@ static const RegionAddr k_region_addrs[] = {
     {"ENG", 0x8006E050u, 0x8007039Cu},
     {"ENG", 0x8006E230u, 0x8007057Cu},
     {"ENG", 0x8006E274u, 0x800705C0u},
+    {"ENG", 0x8006E494u, 0x800707E0u},
+    {"ENG", 0x8006E5D4u, 0x80070920u},
     {"ENG", 0x8006E600u, 0x8007094Cu},
+    {"ENG", 0x8006E764u, 0x80070AB0u},
     {"ENG", 0x8006EC10u, 0x80070F5Cu},
     {"ENG", 0x8006EC18u, 0x80070F64u},
     {"ENG", 0x8006ED48u, 0x80071094u},
@@ -72,7 +75,13 @@ static const RegionAddr k_region_addrs[] = {
     {"ENG", 0x8009D0FCu, 0x8009F4B0u},
     {"ENG", 0x8009DAF8u, 0x8009FEACu},
     {"ENG", 0x8009DBB8u, 0x8009FF6Cu},
+    {"ENG", 0x8009DC30u, 0x8009FFE4u},
+    {"ENG", 0x8009DDC0u, 0x800A0174u},
     {"ENG", 0x8009DED4u, 0x800A0288u},
+    {"ENG", 0x8009DF58u, 0x800A030Cu},
+    {"ENG", 0x8009DF98u, 0x800A034Cu},
+    {"ENG", 0x8009DFACu, 0x800A0360u},
+    {"ENG", 0x8009E0B4u, 0x800A0468u},
     {"ENG", 0x8009E530u, 0x800A08E4u},
     {"ENG", 0x8009E574u, 0x800A0928u},
     {"ENG", 0x8009E5C4u, 0x800A0978u},
@@ -192,6 +201,7 @@ static const RegionAddr k_region_addrs[] = {
     {"ROT", 0x800C2750u, 0x800C4A64u},
     {"ROT", 0x800C282Cu, 0x800C4B40u},
     {"ROT", 0x800C87D0u, 0x800CAB44u}, // aligned in changed function 800C8218
+    {"SYS", 0x80039C64u, 0x8003A89Cu},
     {"SYS", 0x80039DB4u, 0x8003A9ECu}, // aligned in changed function 80039CE0
     {"SYS", 0x80039DC0u, 0x8003A9F8u}, // aligned in changed function 80039CE0
     {"SYS", 0x80039DE8u, 0x8003AA20u}, // aligned in changed function 80039CE0

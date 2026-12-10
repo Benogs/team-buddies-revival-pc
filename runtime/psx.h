@@ -440,6 +440,9 @@ void prims_check();                       // draw_buffer.cpp, DrawOTag: how much
 void prims_use(u32& used, u32& room);     // draw_buffer.cpp: that use and the room a frame has (0, 0: none)
 void prims_last_use(u32& used, u32& room); // draw_buffer.cpp: the same for the last frame the game finished
 void prims_battle();                      // draw_buffer.cpp: a battle begins (its peak starts anew)
+void coop_step(CPU* c);                   // coop.cpp: a step of the match loop (the story for two)
+void coop_reset();                        // coop.cpp: soft reset
+extern bool g_coop;                       // coop.cpp: this match is a story level for two
 bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
 void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape)
 void online_menu_test_input(int frame);     // TB_TEXT (test harness)
@@ -449,6 +452,7 @@ void online_flow_post(CPU* c);              // and after it
 void online_flow_reset();                   // the machine was reset
 bool online_flow_idle();                    // not in the menus it runs (the boot, the title, a battle)
 bool online_flow_at_battle();               // BATTLE SELECT was reached
+bool online_flow_home();                    // two players on HOME: player 1 picks the story or the battles
 bool online_flow_party();                   // in BATTLE SELECT or TEAM SELECT of a session (not starting the battle)
 int online_team_player(int team, int players); // the player of a battle's team (-1: none), players in the session
 void online_series_menus();                 // online_view.cpp: the menus run in a session (a battle's result is due)

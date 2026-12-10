@@ -611,6 +611,8 @@ static struct { const char* img; u32 entry; const char* hook; } k_return_hooks[]
     {"MNU", 0x800CAB78u, "menu_mouse_sprite_end"},
     {"LNG", 0x800C4374u, "menu_mouse_lng_end"},
     {"SYS", 0x80041504u, "menu_mouse_ptext_end"},
+    // the match runner (its states until one is done): a co-op story level ends, the game is one player's again
+    {"SYS", 0x80039C64u, "coop_match_end"},
 };
 
 // More than four players (runtime/six.cpp, switch g_six). The game's tables hold four, so its code is patched
@@ -786,6 +788,22 @@ static Patch k_patches[] = {
     // ... a battle begins with them (its count set from the battle's ticks), and its clock shows the ticks left
     {"ENG", 0x800A25ACu, nullptr, "battle_time_begin();"},
     {"ENG", 0x800A0CF8u, nullptr, "c->r[3] = battle_time_shown(c->r[3]);"},
+    // the story mode for two (runtime/coop.cpp, g_coop): the level's units bind only player 1 (to team 1's first
+    // unit): the kind of unit from the level, as for one player; no player for team 2's first unit; team 2's units
+    // the computer's
+    {"ENG", 0x8006E494u, "(u32)mem_read16((c->r[4] + 2u))", "coop_one((u32)mem_read16((c->r[4] + 2u)))"},
+    {"ENG", 0x8006E5D4u, "c->r[20] < c->r[2]", "c->r[20] < coop_one(c->r[2])"},
+    {"ENG", 0x8006E764u, "c->r[20] < c->r[2]", "c->r[20] < coop_one(c->r[2])"},
+    // ... the switch (s3 the player, s2 its number, s0 the unit it would take): not the other player's unit; with
+    // none, the first free unit of team 1; player 2 may take team 1's units; player 2 does not become the leader
+    {"ENG", 0x8009DF58u, "c->r[2] & 0x300u", "coop_taken(c->r[2] & 0x300u, c->r[16], c->r[19])"},
+    {"ENG", 0x8009DF98u, "c->r[2] + 0u", "coop_first(c->r[2], c->r[18])"},
+    {"ENG", 0x8009DFACu, "mem_read32((c->r[2] + 52u))", "coop_owner(mem_read32((c->r[2] + 52u)), c->r[18])"},
+    {"ENG", 0x8009E0B4u, "mem_write32((c->r[3] + 28u), c->r[16]);", "if (coop_leads(c->r[18])) mem_write32((c->r[3] + 28u), c->r[16]);"},
+    // ... a player's unit dies (s4 the unit, s3 the player's number): the next unit the other player does not steer,
+    // and player 2 steers it as a player of team 1 (the owner check that makes it a human's unit)
+    {"ENG", 0x8009DC30u, "c->r[2] + 0u", "coop_next(c->r[2], c->r[20], c->r[19])"},
+    {"ENG", 0x8009DDC0u, "mem_read32((c->r[3] + 52u))", "coop_owner(mem_read32((c->r[3] + 52u)), c->r[19])"},
 };
 // code run at a function's entry, and after the call (jal) at an address
 struct Hook { const char* img; u32 addr; const char* code; int used; };
@@ -793,7 +811,7 @@ static Hook k_entry_hooks[] = {
     {"ENG", 0x8006E050u, "if (g_six) six_crates(c);"},
     {"ENG", 0x8006E230u, "if (g_six) six_before_spawn(c);"},
     {"ENG", 0x80078D0Cu, "if (g_six) six_kill_reset();"},
-    {"ENG", 0x800A1FD4u, "if (g_six) six_humans(c);"},
+    {"ENG", 0x800A1FD4u, "if (g_six) six_humans(c); else coop_setup(c);"},
     {"ENG", 0x800A2758u, "if (g_six) six_pad_index(c);"},
     {"ENG", 0x8009F6B4u, "aim_cameras_reset();"},   // a battle sets its cameras up: no turn added yet (aim.cpp)
     {"GAME", 0x800E118Cu, "if (g_six) six_unit();"},

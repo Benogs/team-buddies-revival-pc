@@ -1,5 +1,25 @@
 # Änderungen
 
+## 0.0.29 - 2026-12-10
+
+### Neu
+- **Story online zu zweit (Coop):** Seid ihr in einer Online-Sitzung zu zweit, landet ihr nach dem Start im
+  Hauptmenü. Dort wählt der Host:
+  - **SINGLE:** Ihr spielt zusammen die Story.
+  - **MULTI:** Es geht wie bisher in die Battle-Auswahl.
+
+  In der Story steuert der Host die Menüs, und der Spielstand landet auf seiner Memory Card. In den Levels seid ihr
+  beide im selben Team. Jeder steuert seinen eigenen Buddy und sieht seine eigene Sicht im Vollbild, mit eigener
+  Anzeige. Gelb und die anderen Gegner bleiben Computer.
+  - Zum Start bekommt Spieler 2 einen eigenen Buddy aus einer Kiste, falls das Team sonst nur einen hätte.
+  - Mit Dreieck wechselt jeder zu einem freien Buddy des Teams. Den Buddy des anderen schnappt ihr euch nie weg.
+  - Stirbt dein Buddy, übernimmst du den nächsten freien. Ist gerade keiner frei, schaust du bei deinem Partner
+    zu, bis wieder einer frei ist (zum Beispiel ein neuer aus einer Kiste).
+  - Nach dem Level sind die Menüs wieder für einen Spieler, und das nächste Level spielt ihr wieder zu zweit.
+  - Mit drei oder mehr Spielern geht es wie bisher direkt in die Battle-Auswahl. Die Trainingslevel bleiben für
+    einen Spieler.
+- Online spielt diese Version nur mit 0.0.29 zusammen. Updatet also beide.
+
 ## 0.0.28 - 2026-12-10
 
 ### Behoben

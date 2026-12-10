@@ -123,6 +123,7 @@ static void machine_reset(const std::vector<u8>& exe) {
     sio_reset();
     interp_reset();
     online_view_reset();
+    coop_reset();
     aim_reset();
     platform_common_reset();
     netplay_machine_reset(); // the session's settings, cards and input delay (or this machine's own again)

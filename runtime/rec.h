@@ -258,6 +258,16 @@ u32 battle_time_shown(u32 ticks); // the ticks the clock shows
 // online, the radar without the other players' units (online_view.cpp), from the recompiler's hooks
 void online_radar_mark(u32 ra, u32 pos);
 void online_radar_mark_end();
+// the story mode for two (coop.cpp), from the recompiler's patches and hooks
+extern bool g_coop;
+void coop_setup(CPU* c);                       // the match's setup (ENG 800A1FD4)
+u32 coop_one(u32 n);                           // the level's units: the teams whose first unit is a player's
+u32 coop_taken(u32 v, u32 u, u32 player);      // the switch: the unit's flags, or 1 when another player steers it
+u32 coop_first(u32 v, u32 idx);                // ... a player without a unit: which one
+u32 coop_owner(u32 owner, u32 idx);            // ... the player the unit's team belongs to
+bool coop_leads(u32 idx);                      // ... the unit becomes its team's leader
+u32 coop_next(u32 v, u32 dying, u32 idx);      // a player's unit died: the one the player gets
+void coop_match_end(CPU* c);                   // the match runner returns (SYS 80039C64)
 
 // ------------------------------------------------------------------ control flow
 void rt_call(CPU* c, u32 addr);                 // indirect / cross-overlay call

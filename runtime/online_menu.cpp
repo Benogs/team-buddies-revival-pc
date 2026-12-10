@@ -900,6 +900,7 @@ const int QUIET_FRAMES = 20;          // after a session ended in these screens 
 
 const int FLOW_HINT_X = 320, FLOW_HINT_Y = 222; // the line under the battle screen
 const int FLOW_TEAMS_HINT_Y = 229;                // under the team screen (where its lower stars ended at 227)
+const int FLOW_HOME_HINT_Y = 238;                 // under HOME's boxes (the lower ones end at 228)
 const int FLOW_TAG_DX = 129, FLOW_TAG_DY = -13; // HOST / READY / LEFT, from a team's corner: after its PLAYER n (the pictures
                                                 // are drawn after the frame's list, over anything put on them)
 // 5 or 6 players: the screen's four panels make way (online_ts_hide) for six of the port's, three to a row (a row of
@@ -913,8 +914,8 @@ const int SIX_Y[2] = {18, 120};       // a row's names
 const int SIX_PIC_DY = 14, SIX_PIC_W = 84, SIX_PIC_H = 54, SIX_ARROW_GAP = 6, SIX_TAG_DY = 5;
 const u32 FLASH = 0xFFFFFF, FLASH_STEP = 0x0A0A0A, FLASH_END = 0x80807F; // a new colour lights the picture up, as the screen's
 
-enum Phase { P_NONE, P_ENTER, P_BATTLE, P_TEAMS, P_GO };
-enum { DRAW_NONE, DRAW_BATTLE, DRAW_TEAMS };
+enum Phase { P_NONE, P_HOME, P_ENTER, P_BATTLE, P_TEAMS, P_GO };
+enum { DRAW_NONE, DRAW_BATTLE, DRAW_TEAMS, DRAW_HOME };
 struct Keys { u16 held = 0, edge = 0; }; // PAD_* bits: down now, and went down this menu frame
 struct Flow {
     Phase phase = P_NONE;
@@ -1105,13 +1106,14 @@ void flow_pre(CPU* c) {
     const Phase was = f.phase;
     switch (f.phase) {
     case P_NONE: break;
+    case P_HOME: if (state == 1) f.phase = P_ENTER; else if (state != 0) f.phase = P_NONE; break;
     case P_ENTER: if (state == 2) f.phase = P_BATTLE; else if (state > 2) f.phase = P_NONE; break;
     case P_BATTLE: if (state != 2) f.phase = P_NONE; break;
     case P_TEAMS: if (state == 2) f.phase = f.go ? P_GO : P_BATTLE; else if (state != 1) f.phase = P_NONE; break;
     case P_GO: if (state != 2) f.phase = P_NONE; break;
     }
     if (f.phase == P_NONE) {
-        if (state == 0) f.phase = P_ENTER;
+        if (state == 0) f.phase = n == 2 ? P_HOME : P_ENTER; // two: the story for two or the battles
         else if (state == 2) f.phase = P_BATTLE;
         else if (state == 1) { f.phase = P_TEAMS; memset(f.ready, 0, sizeof f.ready); memset(f.gone, 0, sizeof f.gone); }
         else { flow_off(c); return; } // a screen that is not part of this: the players' own buttons
@@ -1131,6 +1133,15 @@ void flow_pre(CPU* c) {
         return;
     }
     const Keys press_start{PAD_START, PAD_START};
+    if (state == 0 && f.phase == P_HOME) { // HOME, two players: player 1 picks SINGLE (the story, together) or MULTI
+        if (r16(HOME_SEL) > SEL_MULTI) w16(HOME_SEL, (u16)SEL_MULTI); // OPTIONS, CONTROL, ONLINE: not in a session
+        const u16 keep = (u16)(PAD_LEFT | PAD_RIGHT | PAD_CROSS);
+        out[0] = Keys{(u16)(in[0].held & keep), (u16)(in[0].edge & keep)};
+        if (r16(HOME_SEL) == SEL_MULTI) out[0].held &= (u16)~PAD_RIGHT, out[0].edge &= (u16)~PAD_RIGHT;
+        flow_apply(n, out);
+        f.draw = DRAW_HOME;
+        return;
+    }
     if (state == 0) { // HOME: on to MULTIPLAYER
         w16(HOME_SEL, (u16)SEL_MULTI);
         out[0] = Keys{PAD_CROSS, PAD_CROSS};
@@ -1339,6 +1350,10 @@ void flow_draw(CPU* c) {
     {
         Game g(c);
         if (what == DRAW_NONE) {}
+        else if (what == DRAW_HOME)
+            g.text(FONT8, FLOW_HINT_X, FLOW_HOME_HINT_Y,
+                   r16(HOME_SEL) == SEL_MULTI ? "PLAYER 1 PICKS  MULTI  A BATTLE" : "PLAYER 1 PICKS  SINGLE  THE STORY TOGETHER",
+                   F_CENTRED);
         else if (what == DRAW_BATTLE)
             g.text(FONT8, FLOW_HINT_X, FLOW_HINT_Y, "PLAYER 1 PICKS THE BATTLE", F_CENTRED);
         else if (g_six) { // five or six: the port's panels
@@ -1438,6 +1453,7 @@ bool online_flow_idle() { return f.phase == P_NONE; }
 bool online_no_stars() { return netplay_active(); }
 bool online_ts_hide(u32 ra) { return g_six && ((ra >= GAI(MNU, 0x800C7FA4u) && ra <= GAI(MNU, 0x800C8660u)) || (ra >= GAI(MNU, 0x800C877Cu) && ra <= GAI(MNU, 0x800C89D0u))); }
 bool online_flow_at_battle() { return f.phase >= P_BATTLE; }
+bool online_flow_home() { return f.phase == P_HOME; }
 bool online_flow_party() { return f.phase == P_BATTLE || f.phase == P_TEAMS; }
 int online_team_player(int team, int players) { // the menus' four teams by their pads; with 5 or 6, teams 5 and 6
     if (team < 0) return -1;
@@ -1545,6 +1561,7 @@ void online_menu_frame(CPU* c) {
         p.flush(s.screen == CLOSED ? 0 : OT_LEN - 1);
         if (!relink(env)) log_once("onlmenu_link", "online menu: the frame's list has no end\n");
     }
+    if (s.screen == CLOSED && f.draw == DRAW_HOME) flow_draw(c); // a session of two: the hint under the boxes
     netplay_room_list(s.screen == LIST || s.screen == CREATE); // asks the server only while these are open
     act(action);
 }
