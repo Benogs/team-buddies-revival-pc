@@ -1,5 +1,19 @@
 # Änderungen
 
+## 0.0.28 - 2026-12-10
+
+### Behoben
+- Das Spiel friert nicht mehr mitten im Level ein, weder im Story-Modus noch online. Ursache war eine flachere
+  Kamera (`camera_angle` unter 45°): Sie zeigt mehr von der Karte, und das Spiel schrieb dann mehr Grafik in seinen
+  Zeichenpuffer, als hineinpasst. Eine Prüfung gibt es im Original nicht, also landete der Rest in den Modellen des
+  Levels. Online traf es einen am schnellsten, weil jeder Rechner die Ansichten aller Spieler baut. Jetzt hat jedes
+  Bild doppelt so viel Platz (der Emulator zeichnet ein Bild sofort, die zweite Hälfte des Puffers ist frei). Wird es
+  trotzdem eng, geht die Kamera für alle ein Stück nach oben und danach langsam wieder auf deinen Winkel zurück.
+- Sollte der Zeichenpuffer doch einmal überlaufen, steht das im Log (`draw buffer: …`).
+
+### Geändert
+- Online spielt 0.0.28 nur mit 0.0.28 zusammen (der Spielcode zeichnet anders). Alle Mitspieler brauchen das Update.
+
 ## 0.0.27 - 2026-12-08
 
 ### Neu

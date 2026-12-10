@@ -436,6 +436,10 @@ int online_home(int xy[10]);                 // online_menu.cpp, for the mouse: 
 bool online_menu_screen_open();             // online_menu.cpp: the ONLINE screen covers HOME
 void menu_mouse_frame();                     // menu_mouse.cpp, at DrawOTag of the flip: the frame's words are complete
 void online_menu_frame(CPU* c);             // rt_call: DrawOTag of the flip (ra 0x8001C204), the frame's list linked
+void prims_check();                       // draw_buffer.cpp, DrawOTag: how much of the primitive buffer the frame used
+void prims_use(u32& used, u32& room);     // draw_buffer.cpp: that use and the room a frame has (0, 0: none)
+void prims_last_use(u32& used, u32& room); // draw_buffer.cpp: the same for the last frame the game finished
+void prims_battle();                      // draw_buffer.cpp: a battle begins (its peak starts anew)
 bool online_menu_typing();                  // the host address is being typed: the keyboard does not play the pad
 void online_menu_char(u32 ch, bool repeat); // a typed character (8 backspace, 13 enter, 27 escape)
 void online_menu_test_input(int frame);     // TB_TEXT (test harness)

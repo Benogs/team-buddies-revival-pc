@@ -690,6 +690,11 @@ static Patch k_patches[] = {
     {"SYS", 0x80042968u, "c->r[2] + 12u", "c->r[2] + 12u + (g_six ? six_options(c->r[4]) : 0u)"},
     {"SYS", 0x800427C8u, nullptr, "if (g_six) six_options_init();"},
     {"SYS", 0x80042CF4u, "< 0x4u", "< (g_six ? 6u : 4u)"},
+    // one primitive buffer of twice the size for every frame (runtime/draw_buffer.cpp): the start of a frame (SYS
+    // 8003BE74) leaves out the second buffer's offset. The GPU has drawn a list when DrawOTag returns (sched.cpp), so
+    // the game's double buffering is not needed, and a frame with a low camera no longer builds past its buffer into
+    // the level's models
+    {"SYS", 0x8003BE9Cu, "c->r[5] + c->r[3]", "c->r[5]"},
     {"SYS", 0x80042D08u, "c->r[2] + c->r[5]", "c->r[2] + c->r[5] + (g_six ? six_options(c->r[5]) : 0u)"},
     {"SYS", 0x80042D14u, nullptr, "if (g_six) six_camera_all(c->r[4]);"},
     // a battle's start puts every player's camera back to normal (ENG 800A1FD4 loop): players 5 and 6 too, or

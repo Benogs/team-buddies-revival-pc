@@ -123,6 +123,7 @@ void rt_call(CPU* c, u32 a) {
     if (c->r[31] == GA(0x8001C204u)) { // DrawOTag, the frame's list is linked
         menu_mouse_frame();   // menu_mouse.cpp: the frame's words, before online_menu.cpp adds its own
         online_menu_frame(c); // online_menu.cpp
+        prims_check();        // draw_buffer.cpp: the frame did not build past the primitive buffer
     }
     RecFn fn = rec_lookup(a);
     if (fn) {

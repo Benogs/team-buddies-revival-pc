@@ -30,6 +30,10 @@
 //     the tilt a player has made where it reads those (aim_camera_target, aim_camera_tilt). They are kept per view
 //     in RAM the game never uses (8000D000: TURNS, then TILTS, s32 each; six.cpp's RAM ends at 8000CE80) and
 //     cleared when a battle sets its cameras up (ENG 8009F6B4, aim_cameras_reset). Their math is integers only.
+//     8000D030 LIFT: a low camera shows more of the map, and the game's primitive buffer has no end check
+//     (draw_buffer.cpp). When the last frame used much of it, every camera goes up by LIFT units (never above the
+//     game's 45 degrees), and back down slowly once frames use less. LIFT (and 8000D034, the battle's frames so
+//     far) is emulated state like the tilts: every machine of a session computes the same.
 //   player, 316 bytes: +0 the unit it controls, +14 u16 its pad (port * 4 + multitap slot)
 //   unit, 932 bytes: +0x12 s16 where it faces (0: where a camera of yaw 0 looks, 1024: to its right)
 //   800BDF8C u32 the battle's state: 2 paused
@@ -52,6 +56,12 @@ const u32 BATTLE_STATE = GA(0x800BDF8Cu);
 const u32 PAUSE_PAGE = GA(0x800BC2A4u); // the pause menu's page: 0 its first (CONTINUE ... EXIT GAME)
 const u32 TURNS = 0x8000D000u;   // per view: the turn its player added to the camera's yaw, 0-4095
 const u32 TILTS = 0x8000D018u;   // per view: the tilt its player added to the camera's angle from above
+const u32 LIFT = 0x8000D030u;    // what the draw buffer adds to every tilt (towards above, units)
+const u32 LIFT_FRAMES = 0x8000D034u; // frames since the battle set its cameras up (the lift waits for LIFT_WAIT of them)
+const u32 LIFT_WAIT = 8;         // until then the game's second record can still hold where the buffers were set up
+// the lift: the share of the draw buffer the last frame used (in 1/20) and how fast every camera goes up or back down
+const u32 LIFT_HIGH = 15, LIFT_UP = 11, LIFT_DOWN = 8;   // past 75%: fast up; past 55%: up; below 40%: back down
+const s32 LIFT_FAST = 32, LIFT_STEP = 8, LIFT_BACK = 1, LIFT_MAX = 512; // units a frame (32: 2.8 degrees); at most 45 degrees
 inline u32 links() { return g_six ? 0x8000B000u : GA(0x800BB37Cu); }
 const u32 MAX_VIEWS = 6;
 const int TURN_FINE = 64, TURN_STEP = 8;   // the rx code: 1 unit a step up to 64, then 8
@@ -160,6 +170,10 @@ int pad_of(u32 slot) {
 }
 
 bool ram_ptr(u32 a) { return a >= 0x80000000u && a < 0x80200000u; }
+
+// a player's tilt with the draw buffer's lift: up by it, but not above the game's angle (0) unless the player's is
+s32 lifted(s32 tilt, s32 lift) { return std::min(tilt + lift, std::max(tilt, 0)); }
+bool s_lift_told; // the log has the first lift of this battle
 
 struct View { u32 view, camera, player; int pad; };
 int views(View (&out)[MAX_VIEWS]) {
@@ -330,6 +344,28 @@ void aim_match_step() { s_stepped = true; s_step_frame = g_dbg_frames; }
 // at once (its yaw, distance and height) and for good (what the camera's update adds to where it moves to)
 void aim_frame() {
     if (!in_battle()) return;
+    // the draw buffer: a frame that used much of it lifts every camera, until frames use less (draw_buffer.cpp)
+    u32 used, room;
+    prims_last_use(used, room);
+    // test harness, TB_LIFT_TEST=n: the room taken as an n-th of it (the lift then comes into play)
+    static const u32 room_div = hidden_run() && getenv("TB_LIFT_TEST") ? std::max(1, atoi(getenv("TB_LIFT_TEST"))) : 1;
+    room /= room_div;
+    s32 lift = (s32)mem_read32(LIFT);
+    const u32 frames = mem_read32(LIFT_FRAMES);
+    if (frames < LIFT_WAIT) mem_write32(LIFT_FRAMES, frames + 1);
+    if (room && frames >= LIFT_WAIT) {
+        const u32 part = (u32)((u64)used * 20 / room);
+        if (part >= LIFT_HIGH) lift += LIFT_FAST;
+        else if (part >= LIFT_UP) lift += LIFT_STEP;
+        else if (part < LIFT_DOWN && lift > 0) lift -= LIFT_BACK;
+        lift = std::clamp(lift, (s32)0, LIFT_MAX);
+        if (lift != (s32)mem_read32(LIFT)) mem_write32(LIFT, (u32)lift);
+        if (lift && !s_lift_told) {
+            s_lift_told = true;
+            plog("draw buffer: a frame used %u of %u bytes, the cameras go up a little (frame %llu)\n", used, room,
+                 (unsigned long long)g_dbg_frames);
+        }
+    }
     View v[MAX_VIEWS];
     const int n = views(v);
     for (int i = 0; i < n; i++) {
@@ -341,7 +377,7 @@ void aim_frame() {
             mem_write32(cam + 0x14, (mem_read32(cam + 0x14) + (u32)d) & 0xFFFu);
         }
         const u32 at = TILTS + v[i].view * 4;
-        const s32 old = (s32)mem_read32(at), want = decode_tilt(p.ry);
+        const s32 old = (s32)mem_read32(at), want = lifted(decode_tilt(p.ry), lift);
         if (want != old) {
             mem_write32(at, (u32)want);
             const s32 td = (s32)mem_read32(cam + 0x20), tu = -(s32)mem_read32(cam + 0x2C);
@@ -382,6 +418,10 @@ void aim_cameras_reset() {
         mem_write32(TURNS + v * 4, 0);
         mem_write32(TILTS + v * 4, 0);
     }
+    mem_write32(LIFT, 0);
+    mem_write32(LIFT_FRAMES, 0);
+    s_lift_told = false;
+    prims_battle();
 }
 
 // a unit's step, after the game turned it (ENG 80053F6C's call, s1 = the unit): a player's buddy faces where its

@@ -46,7 +46,7 @@ const u32 SPRITES = GAI(MNU, 0x800CDBC0u);    // 20 bytes per sprite: u16 clut, 
 const u32 FONT8 = GAI(MNU, 0x800CF3A8u), FONT16 = GAI(MNU, 0x800CF3ACu), FONT12 = GAI(MNU, 0x800CF3B0u); // -> {glyph table, u16 tpage, u16 clut}
 const u32 STRINGS = GA(0x80046B14u);    // -> the game's text, by byte offset
 const u32 DRAW_BUF = GA(0x80042F50u);   // -> frame buffer record: +0 next free primitive, +4 count, +56 draw env packet
-const u32 PRIM_BASE = GA(0x80042F54u), PRIM_SIZE = GA(0x80046B50u); // the two primitive buffers: first one, size of each
+const u32 PRIM_BASE = GA(0x80042F54u), PRIM_SIZE = GA(0x80046B50u); // the primitive buffers: their start, size of one
 const u32 OT = GA(0x8004B420u), OT_LEN = 2048; // ordering table: head (oldest), tail (newest) per depth; depth 0 last
 const u32 FN_SPRITE = GAI(MNU, 0x800CAB78u);  // (sprite, depth, x, y; rgb, 0, 0, centred)
 const u32 FN_TEXT = GAI(MNU, 0x800CB4B8u);    // (font, x, y, text; flags 2 centred, 8 cursor, 16 selected; rgb)
@@ -95,7 +95,7 @@ struct Prims {
         if (!ram_ptr(rec)) return false;
         const u32 base = r32(PRIM_BASE) & 0x1FFFFF, size = r32(PRIM_SIZE), next = r32(rec) & 0x1FFFFF;
         if (size == 0 || size > 0x40000 || next < base) return false;
-        end = next < base + size ? base + size : next < base + 2 * size ? base + 2 * size : 0;
+        end = next < base + 2 * size ? base + 2 * size : 0; // one buffer of both for every frame (draw_buffer.cpp)
         return ok = end != 0 && end <= 0x200000;
     }
     u32 alloc(u32 words) { // from the game's primitive buffer, like its own (0 = full)
