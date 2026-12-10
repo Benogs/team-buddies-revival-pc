@@ -121,6 +121,20 @@ static void set_fullscreen(bool on) {
     }
 }
 
+bool plat_ask_yes_no(const char* title, const char* text, const char*, const char*) {
+    auto wide = [](const char* s) {
+        std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), (int)w.size());
+        return w;
+    };
+    // exclusive fullscreen would hide the box: borderless while it is open
+    const bool exclusive = s_fullscreen && s_exclusive;
+    if (exclusive) set_exclusive(false);
+    const bool yes = MessageBoxW(s_hwnd, wide(text).c_str(), wide(title).c_str(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
+    if (exclusive && !yes) set_exclusive(true);
+    return yes;
+}
+
 void platform_toggle_fullscreen() {
     set_fullscreen(!s_fullscreen);
     g_settings.display = s_fullscreen ? s_full_mode : DISPLAY_WINDOW;
@@ -135,7 +149,7 @@ void platform_get_window_size(int& w, int& h) {
 
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_CLOSE: platform_request_quit(); return 0;
+    case WM_CLOSE: platform_close_window(); return 0;
     case WM_SIZE: resize_swapchain(); if (s_mouse_held) mouse_clip(); return 0;
     case WM_MOVE: if (s_mouse_held) mouse_clip(); break;
     case WM_ACTIVATE:

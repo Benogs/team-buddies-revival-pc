@@ -13,6 +13,11 @@ int plat_sleep_slack_us();            // how late plat_sleep_us may wake: the fr
 void plat_yield();                    // a spin-wait hint
 void plat_debug_out(const char* s);   // to an attached debugger, if any
 void plat_error_box(const char* s);   // a message box (never in hidden test runs)
+bool plat_ask_yes_no(const char* title, const char* text, const char* yes, const char* no); // UTF-8; a question over
+                                      // the game window, no preselected (Windows: its own Yes and No); true: yes
+// save_guard.cpp
+int story_progress_unsaved();         // the first team (1..3) whose story progress is on no memory card, else 0
+bool save_guard_allows_quit();        // none, or the player chose to quit anyway
 [[noreturn]] void plat_exit(int code);
 bool plat_focused();                  // the game window has the keyboard
 bool plat_key(int k);                 // key k (key_info(), keys.h) held right now
@@ -43,6 +48,7 @@ bool window_to_picture(int mx, int my, float& x, float& y); // a point of the wi
 void hotkey(int f, bool shift = false); // F1..F12 pressed (f = 1..12), with Shift held or not
 void poll_input();                    // keyboard, controllers and scripted input -> g_pads, at every pump
 void platform_request_quit();
+void platform_close_window();         // the window's close button, Alt+F4: asks first while story progress is unsaved
 bool platform_quit_requested();
 void platform_quit_if_requested();    // after a pump: saves and exits once the window was closed (or TB_FRAMES)
 bool platform_fast();                 // fast-forward (Tab) or a turbo test run: no pacing

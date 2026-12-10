@@ -304,6 +304,23 @@ bool card_write_frame(int slot, int frame, const u8* in) {
     return true;
 }
 
+// save_guard.cpp: the saves of this game on the cards that are folders on this machine; on_disk: there is such a card
+// (online, a client plays with the host's cards, in memory only)
+std::vector<std::vector<u8>> card_game_saves(bool& on_disk) {
+    std::vector<std::vector<u8>> out;
+    on_disk = false;
+    for (const Slot& sl : s_slot) {
+        if (sl.dir.empty() && sl.legacy.empty()) continue;
+        on_disk = true;
+        std::vector<Save> saves;
+        std::set<std::string> bad;
+        if (!parse(sl.img, saves, bad)) continue;
+        for (Save& v : saves)
+            if (v.name.find(kGameCode) != std::string::npos) out.push_back(std::move(v.data));
+    }
+    return out;
+}
+
 // online play: the host's cards are copied to the client and used there in memory only
 const std::vector<u8>& card_image(int slot) { return s_slot[slot].img; }
 void card_replace(int slot, const u8* data) {

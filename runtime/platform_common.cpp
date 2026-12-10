@@ -598,6 +598,14 @@ void platform_present_unlocked(int fps, bool (*draw)(double frac)) {
 // ---------------------------------------------------------------- input
 static bool s_quit;
 void platform_request_quit() { s_quit = true; }
+void platform_close_window() {
+    static bool asking; // a second click on the close button while its question is open
+    if (s_quit || asking) return;
+    asking = true;
+    const bool quit = save_guard_allows_quit();
+    asking = false;
+    if (quit) s_quit = true;
+}
 bool platform_quit_requested() { return s_quit; }
 
 void platform_quit_if_requested() {
@@ -720,6 +728,8 @@ void poll_input() {
             }
     }
     for (auto& k : keys) if (k.frame == frame) hotkey(k.f, k.shift);
+    static int close_at = getenv("TB_CLOSE_AT") ? atoi(getenv("TB_CLOSE_AT")) : 0; // the window closed (save_guard.cpp)
+    if (close_at > 0 && frame == close_at) platform_close_window();
     online_menu_test_input(frame); // TB_TEXT
     for (int pad = 0; pad < 4; pad++) {
         if (script[pad].empty()) continue;

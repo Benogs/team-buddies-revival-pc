@@ -268,6 +268,7 @@ void card_flush();  // at exit
 bool card_read_frame(int slot, int frame, u8* out128);
 bool card_write_frame(int slot, int frame, const u8* in128);
 bool card_present(int slot);
+std::vector<std::vector<u8>> card_game_saves(bool& on_disk); // this game's saves on the cards that are folders here
 
 // ------------------------------------------------------------------ platform
 bool platform_init();

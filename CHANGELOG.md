@@ -1,5 +1,15 @@
 # Änderungen
 
+## 0.0.31 - 2026-12-10
+
+### Neu
+- **Warnung beim Beenden:** Team Buddies speichert nie von selbst. Gespeichert wird nur im Hauptmenü unter
+  OPTIONS > SAVE, und bei der Frage danach ist NO vorausgewählt. Schließt du das Spiel mit geschafften Levels, die
+  noch auf keiner Memory Card sind, fragt der Port jetzt nach, ob du wirklich beenden willst. „Nein“ ist
+  vorausgewählt, dann geht das Spiel weiter und du kannst erst speichern. Ohne neuen Fortschritt beendet das Spiel
+  wie bisher sofort. Online fragt nur der Host, denn der Spielstand landet auf seiner Memory Card.
+- Online spielt 0.0.31 weiter mit 0.0.29 und 0.0.30 zusammen.
+
 ## 0.0.30 - 2026-12-10
 
 ### Behoben

@@ -46,6 +46,13 @@ int plat_sleep_slack_us() { return 250; } // nanosleep / mach_wait_until: usuall
 void plat_yield() { SDL_CPUPauseInstruction(); }
 void plat_debug_out(const char*) {}
 void plat_error_box(const char* s) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Team Buddies", s, s_window); }
+bool plat_ask_yes_no(const char* title, const char* text, const char* yes, const char* no) {
+    const SDL_MessageBoxButtonData b[2] = {{0, 1, yes}, // [yes] [no], no on Enter and Esc
+                                           {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, no}};
+    const SDL_MessageBoxData d = {SDL_MESSAGEBOX_WARNING | SDL_MESSAGEBOX_BUTTONS_LEFT_TO_RIGHT, s_window, title, text, 2, b, nullptr};
+    int choice = 0;
+    return SDL_ShowMessageBox(&d, &choice) && choice == 1;
+}
 void plat_exit(int code) {
     fflush(stdout);
     _Exit(code); // no static destructors: the audio and watchdog threads are still running
@@ -167,8 +174,14 @@ static void handle_event(const SDL_Event& e) {
         if (n) aim_mouse_wheel(n);
         break;
     }
+    // closing the window asks first while story progress is unsaved (save_guard.cpp); SDL_EVENT_QUIT comes from the
+    // system then (a signal, logging out), except macOS's Cmd+Q and Quit menu, which ask too
+#ifdef __APPLE__
     case SDL_EVENT_QUIT:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: platform_request_quit(); break;
+#else
+    case SDL_EVENT_QUIT: platform_request_quit(); break;
+#endif
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED: platform_close_window(); break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED: s_focus = true; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: s_focus = false; break;
     // full screen entered or left some other way (the title bar's button on macOS, a window manager's key)
@@ -429,6 +442,7 @@ bool platform_init() {
     const bool hidden = hidden_run();
     // test harness: hidden runs never open a window (the offscreen driver needs no display) and have no sound
     if (hidden) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0"); // the close button may be answered with "keep playing"
     g_gamepad_events_external = true;
     gamepad_init();
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
